@@ -212,7 +212,7 @@ function loggingApp(extra = ""): string {
     `const http = require("node:http");
 const agent = new http.Agent({ keepAlive: true, maxSockets: 16 });
 const get = (p) => new Promise((resolve, reject) => http.get({ host: "127.0.0.1", port: Number(process.env.PORT), path: p, agent }, (res) => { res.resume(); res.on("end", resolve); }).on("error", reject));
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/missing") { res.statusCode = 404; return res.end("no"); }
   if (url.pathname === "/hang") return;
@@ -348,4 +348,23 @@ test("requestLog: a registered process with no log, or a log that doesn't parse,
   assert.equal(requestLog([1], new Map<number, unknown>([[1, { ...ok, uncounted: ["http2"] }]])).state, "transport_uncounted");
   assert.equal(requestLog([1], new Map<number, unknown>([[1, { ...ok, overflow: true }]])).state, "request_log_lost");
   assert.equal(requestLog([], new Map()).state, "ok");
+});
+
+test("an upgrade (a WebSocket) is one line, with no status, ended when its socket closes", async () => {
+  const command = await loggingCommand(`server.on("upgrade", (req, socket) => socket.end("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: x\\r\\n\\r\\n"));`);
+  const port = Number(command.env.PORT);
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec" }, async () => {
+    await new Promise<void>((resolve, reject) => {
+      const req = require("node:http").request({ host: "127.0.0.1", port, path: "/socket?x=1", headers: { Connection: "Upgrade", Upgrade: "x" } });
+      req.on("upgrade", (_res: unknown, socket: { destroy(): void }) => (socket.destroy(), resolve()));
+      req.on("error", reject);
+      req.end();
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    return 0;
+  });
+  const log = coverage.requests!;
+  assert.equal(log.state, "ok");
+  assert.deepEqual(log.lines.map((l) => [l.path, l.status, l.endMs !== null]), [["/socket", null, true]]);
+  assert.equal(log.inFlight, 0);
 });
