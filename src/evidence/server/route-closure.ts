@@ -244,16 +244,18 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
 
   // In ADMISSION_FLAGS' order, as the codec's bitmask reads back.
   const admission = (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config"] as const).filter((flag) => admitted.has(flag));
-  if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true };
+  const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
+  if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true, unplaced };
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();
-  const flagsOf = (id: string, unplaced: boolean): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : []), ...(unplaced ? ["unplaced" as const] : [])];
-  const out: RouteBuild[] = routes.map((e) => ({
+  const flagsOf = (id: string): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : [])];
+  // A route Peeps can't place is no `route:` entity: the recording names it by its qualification cause instead.
+  const out: RouteBuild[] = routes.filter((e) => e.pattern !== null).map((e) => ({
     id: e.id,
     closure: sorted(closures.get(e.id)),
     outputs: sorted(outputs.get(e.id)),
     consumers: sorted(consumers.get(e.id)),
-    flags: flagsOf(e.id, e.pattern === null),
+    flags: flagsOf(e.id),
   }));
   out.sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
-  return { routes: out, admission, closureBudgetExceeded: false };
+  return { routes: out, admission, closureBudgetExceeded: false, unplaced };
 }

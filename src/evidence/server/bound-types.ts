@@ -73,7 +73,7 @@ export type IsolationFlag = (typeof ISOLATION_FLAGS)[number];
 
 /** A route's closure as the build gives it (A2): `route-closure.ts`. */
 export interface RouteBuild {
-  /** The `route:` entity id; for a route Peeps can't place (`unplaced`), its built entry's `out:` id, as the fingerprint keys it. */
+  /** The `route:` entity id. */
   id: string;
   /** The `file:`/`fn:` ids in its build closure: entry chunk sources, its `.nft.json` server chunks' sources, traced workspace sources. */
   closure: string[];
@@ -100,6 +100,11 @@ export interface RouteClosures {
   /** From the build; `transport_uncounted` comes from the recording's request log (A1), never from here. */
   admission: AdmissionFlag[];
   closureBudgetExceeded: boolean;
+  /**
+   * Built entries of routes Peeps can't place, such as an intercepting route: never a
+   * `routes[]` record. Any here gives the recording the `route_unplaced` qualification cause.
+   */
+  unplaced: string[];
 }
 
 /**

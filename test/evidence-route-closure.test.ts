@@ -100,9 +100,11 @@ test("routes that run the same server action consume each other", () => {
   assert.deepEqual(route(all, "route:/w").consumers, ["route:/sso"]);
 });
 
-test("an intercepting route is unplaced: its built entry's id, flagged", () => {
-  const photo = route(closures(build()), "out:server/app/(.)photo/[id]/page.js");
-  assert.deepEqual(photo.flags, ["unplaced"]);
+test("an intercepting route is never a routes[] record: it is named as unplaced, for the route_unplaced cause", () => {
+  const all = closures(build());
+  assert.ok(all.routes.every((r) => r.id.startsWith("route:")), all.routes.map((r) => r.id).join(", "));
+  assert.deepEqual(all.unplaced, ["server/app/(.)photo/[id]/page.js"]);
+  assert.deepEqual(closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js" })))).unplaced, []);
 });
 
 test("admission: a plain build admits everything", () => {
