@@ -73,7 +73,7 @@ const clientsOf = (facts: FileFacts): Set<string> => (facts.data.fetchClients ??
  * server fetching its own absolute URL is the same route, whatever the host. Null with no
  * path to read.
  */
-function fetchedPath(literal: string): Fetched | null {
+export function fetchedPath(literal: string): Fetched | null {
   const address = literal.replace(/^(?:https?:)?\/\/[^/]*/, "").replace(/^\$\{x\}(?=\/)/, "");
   if (!address.startsWith("/")) return null;
   const raw = address.split(/[?#]/)[0]!;
@@ -97,7 +97,7 @@ function dotless(path: string): string {
 }
 
 /** The address in a call's first argument, however it's written, with `${x}` for what's computed. */
-function addressOf(node: ts.Expression | undefined): string | null {
+export function addressOf(node: ts.Expression | undefined): string | null {
   if (!node) return null;
   if (ts.isStringLiteralLike(node)) return node.text;
   // A literal interpolation is its text (`${""}`, `${"../status"}`); anything else is `${x}`.
