@@ -164,3 +164,12 @@ test("a dependency bundled into a route's chunk is not in its closure; Next's te
   assert.ok(w.closure.some((id) => id.includes("build/templates/app-page.js")), w.closure.join(", "));
   assert.ok(w.closure.includes("file:src/app/w/page.tsx"));
 });
+
+test("the client chunks and stylesheets a client reference manifest names are in the closure, with or without /_next/", () => {
+  for (const prefix of ["/_next/", "", "7:"]) {
+    const all = closures(
+      build((files) => files.set("server/app/sso/page_client-reference-manifest.js", `globalThis.__RSC_MANIFEST["/sso/page"] = {"entryCSSFiles":{"x":[{"path":"${prefix}static/chunks/${BASE.hash}c3.css"}]}};`)),
+    );
+    assert.ok(route(all, "route:/sso").closure.includes("file:src/app/globals.css"), prefix);
+  }
+});

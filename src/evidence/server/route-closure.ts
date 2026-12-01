@@ -109,7 +109,8 @@ function keysOf(index: ScriptIndex | undefined, into: Set<string>): void {
 function clientChunks(input: BuildInput, entry: string): string[] {
   const text = input.read(entry.replace(/\.js$/, "_client-reference-manifest.js"));
   if (text === null) return [];
-  return [...new Set([...text.matchAll(/"\/_next\/(static\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]!))];
+  // Turbopack writes `/_next/static/…` and bare `static/…`; webpack can prefix a chunk id (`7:static/…`).
+  return [...new Set([...text.matchAll(/"(?:\/_next\/)?(?:[^":/]+:)?(static\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]!))];
 }
 
 /** The page a built output is, and the route that built it. */
