@@ -1,135 +1,160 @@
 /**
- * The shapes the v3 recording carries about routes, tests and their state (PQA-3201,
- * BUILD-PLAN §2.1, §2.3), shared by the build side (route closures, A2; test bounds and
- * attribution, A4–A7) and the state side (store reach, guards, isolation, A9–A11). Types
- * only: the codec owns their wire numbering (u8 codes and bits, from the S1 golden), so a
- * renumbering there changes nothing here.
+ * The codec version 3 vocabularies and shapes (PQA-3201 verified selection, BUILD-PLAN §2.1,
+ * §2.3), shared by the build side (route closures, A2; test bounds and attribution, A4–A7),
+ * the state side (store reach, guards, isolation, A9–A11) and the codec. Each vocabulary is
+ * Peeps' list in `src/lib/repo-backed/impact-evidence.ts`, copied as it is there: a bit or a
+ * code on the wire is a position in its list, so the lists only ever grow at the end, on both
+ * sides together.
  *
- * Every id is a plaintext entity id as the fingerprint names it (`route:/c/[id]`,
- * `file:app/c/page.tsx`, `fn:server:…`, `out:server/app/c.html`); `hash.ts` keys them before
- * anything leaves the job.
+ * Every id is a plaintext entity id as the fingerprint names it (`route:/c/:id`,
+ * `file:app/c/page.tsx`, `fn:server:…`, `out:server/app/c.html`) until `hash.ts` keys it,
+ * before anything leaves the job.
  */
 
-/** Why evidence can't bound what a change reaches or a test observes (BUILD-PLAN §3.1). */
-export type QualificationCause =
-  | "harness_unbound"
-  | "route_unexplained"
-  | "request_log_lost"
-  | "transport_uncounted"
-  | "served_unexplained"
-  | "build_changed"
-  | "build_unreadable"
-  | "trace_config"
-  | "route_unplaced"
-  | "opaque_dispatch"
-  | "output_unowned"
-  | "change_routing"
-  | "closure_over_budget"
-  | "effects_unbounded"
-  | "exact_base_incomplete"
-  | "isolation_unproven";
+/** A route's `flags` u8. */
+export const ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"] as const;
+export type RouteFlag = (typeof ROUTE_FLAGS)[number];
 
-/** A route's flags (fingerprint v3 `routes[].flags`). */
-export interface RouteFlags {
-  /** Its closure requests an address the scanner can't read: it could reach any route. */
-  opaqueDispatch: boolean;
-  /** Next prerenders it: its output is built, not served fresh. */
-  prerendered: boolean;
-  /** A route Peeps can't place, such as an intercepting route. */
-  unplaced: boolean;
-}
+/** How a route's closure uses a store: its `storeAccess` u8. */
+export const STORE_ACCESS = ["reader", "writer", "handle", "registers"] as const;
+export type StoreAccess = (typeof STORE_ACCESS)[number];
 
-/** How a route's closure touches one store (fingerprint v3 `routes[].storeAccess`). */
-export type StoreAccess = "reader_only" | "writer" | "handle" | "registers_on_first_use";
+/** A route's `guards` u8. */
+export const GUARD_FLAGS = ["shared_state", "late_store_take", "background_work"] as const;
+export type GuardFlag = (typeof GUARD_FLAGS)[number];
 
-/** The three state guards over a route's reachable effect paths (fingerprint v3 `routes[].guards`, A10). */
-export interface GuardFlags {
-  /** Module-level mutable state: a top-level `let`/`var`, a `new Map/Set`, an empty literal, a mutated top-level literal. */
-  sharedState: boolean;
-  /** A store acquired after an `await`, directly or through a sync helper. */
-  lateStoreTake: boolean;
-  /** Un-awaited scheduling. */
-  backgroundWork: boolean;
-}
+/** The fingerprint's `admission` u8: what keeps a project out of verified selection. */
+export const ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted"] as const;
+export type AdmissionFlag = (typeof ADMISSION_FLAGS)[number];
 
-/** What the whole build admits, before any route (fingerprint v3 `admission`). */
-export interface AdmissionFlags {
-  middleware: boolean;
-  proxy: boolean;
-  /** `outputFileTracingIncludes`/`Excludes`: the trace lists aren't the closures. */
-  tracingConfig: boolean;
-  manifestsUnreadable: boolean;
-  /** `basePath`, rewrites, i18n: a request's path isn't its route's. */
-  routingConfig: boolean;
-  /** The app took requests the request log can't count (A1): set from the recording, never from the build. */
-  transportUncounted: boolean;
-}
+/** The harness binding's components, in BUILD-PLAN §2.1's order. */
+export const HARNESS_COMPONENTS = ["app_start", "environment", "fixtures", "project", "matrix", "workers", "retries"] as const;
+export type HarnessComponent = (typeof HARNESS_COMPONENTS)[number];
 
-/** One route's build closure and what it owns (fingerprint v3 `routes[]`, the build side: A2). */
-export interface RouteClosure {
-  /** `route:<pattern>`; for a route Peeps can't place (`flags.unplaced`), its built entry's `out:` id, as the fingerprint keys it. */
-  route: string;
+/**
+ * Why a recording, a test or a change can't be verified (BUILD-PLAN §3.1). A recording's
+ * `qualification` stores a code as its position plus one (0 is qualified); a member's
+ * unqualified bound stores its position.
+ */
+export const QUALIFICATION_CAUSES = [
+  "harness_unbound",
+  "route_unexplained",
+  "request_log_lost",
+  "transport_uncounted",
+  "served_unexplained",
+  "build_changed",
+  "build_unreadable",
+  "trace_config",
+  "route_unplaced",
+  "opaque_dispatch",
+  "output_unowned",
+  "change_routing",
+  "closure_over_budget",
+  "effects_unbounded",
+  "exact_base_incomplete",
+  "isolation_unproven",
+] as const;
+export type QualificationCause = (typeof QUALIFICATION_CAUSES)[number];
+
+/** Why a test's bound is every route (BUILD-PLAN §3.4): its destination comes from a response, a script, or an address Peeps can't read. */
+export const ALL_ROUTES_CAUSES = ["response", "script", "address"] as const;
+export type AllRoutesCause = (typeof ALL_ROUTES_CAUSES)[number];
+
+/** One attempt's isolation evidence: its u8. */
+export const ISOLATION_FLAGS = [
+  /** The reset answered 200 as the attempt's first own-host request. */
+  "reset_first",
+  "teardown_verified",
+  /** Outstanding work drained or confined. */
+  "work_drained",
+  "non_overlapping",
+] as const;
+export type IsolationFlag = (typeof ISOLATION_FLAGS)[number];
+
+/** A route's closure as the build gives it (A2): `route-closure.ts`. */
+export interface RouteBuild {
+  /** The `route:` entity id; for a route Peeps can't place (`unplaced`), its built entry's `out:` id, as the fingerprint keys it. */
+  id: string;
   /** The `file:`/`fn:` ids in its build closure: entry chunk sources, its `.nft.json` server chunks' sources, traced workspace sources. */
   closure: string[];
   /** The `out:` ids it owns. */
   outputs: string[];
-  /** The `route:` ids whose closure calls this route: own-host server `fetch`, client→route calls, server actions, cache and prerender consumers. */
+  /** The `route:` ids whose closure calls this route: own-host server `fetch`, client→route calls, server actions. */
   consumers: string[];
-  flags: RouteFlags;
+  flags: RouteFlag[];
 }
 
-/**
- * One route's state (fingerprint v3 `routes[].stores`, `storeAccess`, `guards`, the state
- * side: A9, A10). Apart from its closure so neither side fills the other's fields with a
- * default that reads as evidence.
- */
+/** A route's state (A9, A10): the stores its closure touches and its guards. */
 export interface RouteState {
-  /** `route:<pattern>`. */
-  route: string;
-  /** Store ids its closure touches, each with how. */
-  stores: Array<{ store: string; access: StoreAccess }>;
-  guards: GuardFlags;
+  /** Strictly ascending by id. */
+  stores: Array<{ id: string; access: StoreAccess }>;
+  guards: GuardFlag[];
 }
 
-/** Every route's closure, and what the build admits (fingerprint v3 `routes`, `admission`, `closureBudgetExceeded`). */
+/** One `route:` entity's record in fingerprint v3: its build closure and its state. */
+export type RouteClosure = RouteBuild & RouteState;
+
+/** Every route's closure from the build, and what the build admits (A2). */
 export interface RouteClosures {
-  routes: RouteClosure[];
-  admission: AdmissionFlags;
+  routes: RouteBuild[];
+  /** From the build; `transport_uncounted` comes from the recording's request log (A1), never from here. */
+  admission: AdmissionFlag[];
   closureBudgetExceeded: boolean;
 }
 
-/** What a test can observe (footprints v3 member `bound` and `boundState`). */
+/**
+ * One harness component's keyed digest. A component the inventory doesn't carry is left
+ * out (omitted from the comparison); `digest` is null only for an input that is present but
+ * unreadable.
+ */
+export interface HarnessDigest {
+  component: HarnessComponent;
+  /** 16 lowercase hex characters, or null for unreadable. */
+  digest: string | null;
+}
+
+/** What a test can observe. Only a verified bound names routes. */
 export type TestBound =
   | { state: "verified"; routes: string[] }
-  | { state: "all_routes"; cause: QualificationCause }
+  | { state: "all_routes"; cause: AllRoutesCause }
   | { state: "unqualified"; cause: QualificationCause };
 
-/** One attempt's isolation evidence (footprints v3 member `isolation`, A11), keyed by `(retry, repeatEachIndex)`. */
 export interface AttemptIsolation {
   retry: number;
   repeatEachIndex: number;
-  /** The first own-host request in the attempt's window is the reset POST, answered 200. */
-  resetFirst: boolean;
-  /** Its contexts were closed before the next reset. */
-  teardownVerified: boolean;
-  /** No request from its window was in flight when the next reset started, or its late work is confined to the dropped store. */
-  drained: boolean;
-  /** No overlap with another attempt. */
-  nonOverlapping: boolean;
+  flags: IsolationFlag[];
 }
 
-/** The seven harness components a fingerprint binds (fingerprint v3 `harness`), in wire order. */
-export type HarnessComponent = "app_start" | "environment" | "fixtures" | "playwright_project" | "matrix_leg" | "workers" | "retries";
-
-/**
- * Each component's 8-byte digest in hex, an HMAC under the project key. A component the
- * `--list --reporter=json` config doesn't carry is absent, and left out of the comparison on
- * both sides; `unknown` is only for an input present but unreadable.
- */
-export type HarnessBinding = Partial<Record<HarnessComponent, string | "unknown">>;
-
-/** The stores a test, with its fixtures, hooks and teardown, can write and read (footprints v3 member `effects`, A9). */
+/** The stores a test, with its fixtures, hooks and teardown, can write and read. */
 export interface TestEffects {
   writes: string[];
   reads: string[];
+}
+
+/** A test identity in a recording's unfiltered discovery: the dictionary string `JSON.stringify([path, titlePath, project, repeat])`. */
+export interface InventoryIdentity {
+  path: string;
+  titlePath: string[];
+  /** The Playwright project's name; the empty string for the unnamed one. */
+  project: string;
+  repeat: number;
+}
+
+/** One Playwright invocation of a recording job, and what it served unexplained. */
+export interface RecordedInvocation {
+  /** Its member runs, never empty; a run is in one invocation at most. */
+  runs: string[];
+  /** Route tokens the app served that no member's request explains. */
+  excess: string[];
+  servedUnexplained: boolean;
+}
+
+/** Whether a recording qualifies for verified selection, and if not, where. */
+export interface RecordingQualification {
+  /** Null when it qualifies. */
+  cause: QualificationCause | null;
+  /** The member run the cause is about, when one is. */
+  run: string | null;
+  /** The `file:` id the cause is about, when one is. */
+  file: string | null;
 }

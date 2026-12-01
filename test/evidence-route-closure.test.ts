@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 
 import { fingerprintBuild } from "../src/evidence/fingerprint/rules";
 import { routeClosures, type RouteRequests } from "../src/evidence/server/route-closure";
-import type { RouteClosure } from "../src/evidence/server/bound-types";
+import type { RouteBuild } from "../src/evidence/server/bound-types";
 import { BASE, chunk, nextBuild } from "./support/next-build";
 
 const P = "turbopack:///[project]/";
@@ -35,9 +35,9 @@ function closures(files: Map<string, string>, requests?: ReadonlyMap<string, Rou
   return routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint, requests, budget });
 }
 
-const route = (all: { routes: RouteClosure[] }, id: string) => {
-  const found = all.routes.find((r) => r.route === id);
-  assert.ok(found, `${id} in ${all.routes.map((r) => r.route).join(", ")}`);
+const route = (all: { routes: RouteBuild[] }, id: string) => {
+  const found = all.routes.find((r) => r.id === id);
+  assert.ok(found, `${id} in ${all.routes.map((r) => r.id).join(", ")}`);
   return found!;
 };
 
@@ -75,8 +75,8 @@ test("a route owns its built html, rsc and meta outputs; a prerendered dynamic p
   );
   assert.deepEqual(route(all, "route:/sso").outputs, ["out:server/app/sso.html", "out:server/app/sso.meta", "out:server/app/sso.rsc"]);
   assert.deepEqual(route(all, "route:/items/:id").outputs, ["out:server/app/items/one.html"]);
-  assert.equal(route(all, "route:/sso").flags.prerendered, true);
-  assert.equal(route(all, "route:/items/:id").flags.prerendered, true);
+  assert.deepEqual(route(all, "route:/sso").flags, ["prerendered"]);
+  assert.deepEqual(route(all, "route:/items/:id").flags, ["prerendered"]);
 });
 
 test("a literal own-host request in a route's closure makes it a consumer of the route it meets; a computed one sets opaque", () => {
@@ -84,10 +84,10 @@ test("a literal own-host request in a route's closure makes it a consumer of the
   const all = closures(build(), requests);
   assert.deepEqual(route(all, "route:/sso").consumers, ["route:/api/items"]);
   assert.deepEqual(route(all, "route:/api/items").consumers, []);
-  assert.equal(route(all, "route:/api/items").flags.opaqueDispatch, false);
+  assert.deepEqual(route(all, "route:/api/items").flags, []);
   const opaque = closures(build(), new Map([["src/app/api/items/route.ts", { paths: [], opaque: true }]]));
-  assert.equal(route(opaque, "route:/api/items").flags.opaqueDispatch, true);
-  assert.equal(route(opaque, "route:/sso").flags.opaqueDispatch, false);
+  assert.deepEqual(route(opaque, "route:/api/items").flags, ["opaque_dispatch"]);
+  assert.ok(!route(opaque, "route:/sso").flags.includes("opaque_dispatch"));
 });
 
 test("routes that run the same server action consume each other", () => {
@@ -102,26 +102,26 @@ test("routes that run the same server action consume each other", () => {
 
 test("an intercepting route is unplaced: its built entry's id, flagged", () => {
   const photo = route(closures(build()), "out:server/app/(.)photo/[id]/page.js");
-  assert.equal(photo.flags.unplaced, true);
+  assert.deepEqual(photo.flags, ["unplaced"]);
 });
 
 test("admission: a plain build admits everything", () => {
-  assert.deepEqual(closures(build()).admission, { middleware: false, proxy: false, tracingConfig: false, manifestsUnreadable: false, routingConfig: false, transportUncounted: false });
+  assert.deepEqual(closures(build()).admission, []);
   assert.equal(closures(build()).closureBudgetExceeded, false);
 });
 
 test("admission: middleware, proxy, tracing config, unreadable manifests and routing config each set their bit", () => {
   const bit = (extra: (files: Map<string, string>) => void) => closures(build(extra)).admission;
-  assert.equal(bit((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: { "/": { name: "middleware", files: ["server/middleware.js"] } }, functions: {} }))).middleware, true);
-  assert.equal(bit((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: {}, functions: {} }))).middleware, false);
-  assert.equal(bit((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: { "/": { name: "proxy", files: ["server/proxy.js"] } }, functions: {} }))).proxy, true);
-  assert.equal(bit((f) => f.set("required-server-files.json", JSON.stringify({ config: { outputFileTracingIncludes: { "/api/*": ["./data/**"] } } }))).tracingConfig, true);
-  assert.equal(bit((f) => f.set("required-server-files.json", JSON.stringify({ config: { outputFileTracingExcludes: {}, outputFileTracingIncludes: {} } }))).tracingConfig, false);
-  assert.equal(bit((f) => f.set("server/app-paths-manifest.json", "{not json")).manifestsUnreadable, true);
-  assert.equal(bit((f) => f.set("server/app/sso/page.js.nft.json", "{not json")).manifestsUnreadable, true);
-  assert.equal(bit((f) => f.set("routes-manifest.json", JSON.stringify({ version: 3, basePath: "/docs", rewrites: [] }))).routingConfig, true);
-  assert.equal(bit((f) => f.set("routes-manifest.json", JSON.stringify({ version: 3, basePath: "", rewrites: { beforeFiles: [{ source: "/a", destination: "/b" }], afterFiles: [], fallback: [] } }))).routingConfig, true);
-  assert.equal(bit((f) => f.set("routes-manifest.json", JSON.stringify({ version: 3, basePath: "", rewrites: [], i18n: { locales: ["en", "fr"], defaultLocale: "en" } }))).routingConfig, true);
+  assert.equal(bit((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: { "/": { name: "middleware", files: ["server/middleware.js"] } }, functions: {} }))).includes("middleware"), true);
+  assert.equal(bit((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: {}, functions: {} }))).includes("middleware"), false);
+  assert.equal(bit((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: { "/": { name: "proxy", files: ["server/proxy.js"] } }, functions: {} }))).includes("proxy"), true);
+  assert.equal(bit((f) => f.set("required-server-files.json", JSON.stringify({ config: { outputFileTracingIncludes: { "/api/*": ["./data/**"] } } }))).includes("tracing_config"), true);
+  assert.equal(bit((f) => f.set("required-server-files.json", JSON.stringify({ config: { outputFileTracingExcludes: {}, outputFileTracingIncludes: {} } }))).includes("tracing_config"), false);
+  assert.equal(bit((f) => f.set("server/app-paths-manifest.json", "{not json")).includes("manifests_unreadable"), true);
+  assert.equal(bit((f) => f.set("server/app/sso/page.js.nft.json", "{not json")).includes("manifests_unreadable"), true);
+  assert.equal(bit((f) => f.set("routes-manifest.json", JSON.stringify({ version: 3, basePath: "/docs", rewrites: [] }))).includes("routing_config"), true);
+  assert.equal(bit((f) => f.set("routes-manifest.json", JSON.stringify({ version: 3, basePath: "", rewrites: { beforeFiles: [{ source: "/a", destination: "/b" }], afterFiles: [], fallback: [] } }))).includes("routing_config"), true);
+  assert.equal(bit((f) => f.set("routes-manifest.json", JSON.stringify({ version: 3, basePath: "", rewrites: [], i18n: { locales: ["en", "fr"], defaultLocale: "en" } }))).includes("routing_config"), true);
 });
 
 test("a closure over its budget says so and gives no closures", () => {

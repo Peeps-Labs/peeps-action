@@ -22,7 +22,7 @@ import path from "node:path/posix";
 import { nextEntry } from "../../reach/adapters/next";
 import { surfaceMeetsPath } from "../../reach/match";
 import type { BuildInput, Fingerprint, ScriptIndex } from "../fingerprint/rules";
-import type { AdmissionFlags, RouteClosure, RouteClosures } from "./bound-types";
+import type { AdmissionFlag, RouteBuild, RouteClosures, RouteFlag } from "./bound-types";
 
 /** The own-host addresses one source file requests, as the reach scanner reads them. */
 export interface RouteRequests {
@@ -122,8 +122,8 @@ function outputPath(file: string): string | null {
 }
 
 export function routeClosures(input: RouteBuildInput): RouteClosures {
-  const admission: AdmissionFlags = { middleware: false, proxy: false, tracingConfig: false, manifestsUnreadable: false, routingConfig: false, transportUncounted: false };
-  const unreadable = () => (admission.manifestsUnreadable = true);
+  const admitted = new Set<AdmissionFlag>();
+  const unreadable = () => admitted.add("manifests_unreadable");
   const { fingerprint } = input;
   const files = new Set(input.files);
   const routes = entries(input, unreadable);
@@ -156,8 +156,8 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     const handlers = isRecord(middleware.value.middleware) ? Object.values(middleware.value.middleware) : [];
     for (const handler of handlers) {
       const name = isRecord(handler) ? handler.name : undefined;
-      if (name === "proxy" || (isRecord(handler) && Array.isArray(handler.files) && handler.files.some((f) => typeof f === "string" && /(?:^|\/)proxy\.js$/.test(f)))) admission.proxy = true;
-      else admission.middleware = true;
+      if (name === "proxy" || (isRecord(handler) && Array.isArray(handler.files) && handler.files.some((f) => typeof f === "string" && /(?:^|\/)proxy\.js$/.test(f)))) admitted.add("proxy");
+      else admitted.add("middleware");
     }
     // An edge route's chunks are the ones its function entry names, keyed by its app path (`/api/x/route`).
     const functions = isRecord(middleware.value.functions) ? middleware.value.functions : {};
@@ -233,24 +233,27 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   if (config.unreadable) unreadable();
   const next = isRecord(config.value) && isRecord(config.value.config) ? config.value.config : {};
   const experimental = isRecord(next.experimental) ? next.experimental : {};
-  admission.tracingConfig = [next.outputFileTracingIncludes, next.outputFileTracingExcludes, experimental.outputFileTracingIncludes, experimental.outputFileTracingExcludes].some(nonEmpty);
+  if ([next.outputFileTracingIncludes, next.outputFileTracingExcludes, experimental.outputFileTracingIncludes, experimental.outputFileTracingExcludes].some(nonEmpty)) admitted.add("tracing_config");
   const routing = json(input.read, "routes-manifest.json");
   if (routing.unreadable) unreadable();
   if (isRecord(routing.value)) {
     const { basePath, rewrites, i18n } = routing.value;
-    admission.routingConfig = (typeof basePath === "string" && basePath !== "") || (Array.isArray(rewrites) ? rewrites.length > 0 : isRecord(rewrites) && Object.values(rewrites).some(nonEmpty)) || isRecord(i18n);
+    if ((typeof basePath === "string" && basePath !== "") || (Array.isArray(rewrites) ? rewrites.length > 0 : isRecord(rewrites) && Object.values(rewrites).some(nonEmpty)) || isRecord(i18n)) admitted.add("routing_config");
   }
   if (!files.has("server/app-paths-manifest.json") && !files.has("server/pages-manifest.json")) unreadable();
 
+  // In ADMISSION_FLAGS' order, as the codec's bitmask reads back.
+  const admission = (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config"] as const).filter((flag) => admitted.has(flag));
   if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true };
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();
-  const out: RouteClosure[] = routes.map((e) => ({
-    route: e.id,
+  const flagsOf = (id: string, unplaced: boolean): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : []), ...(unplaced ? ["unplaced" as const] : [])];
+  const out: RouteBuild[] = routes.map((e) => ({
+    id: e.id,
     closure: sorted(closures.get(e.id)),
     outputs: sorted(outputs.get(e.id)),
     consumers: sorted(consumers.get(e.id)),
-    flags: { opaqueDispatch: opaque.has(e.id), prerendered: prerenderedRoutes.has(e.id), unplaced: e.pattern === null },
+    flags: flagsOf(e.id, e.pattern === null),
   }));
-  out.sort((a, b) => (a.route < b.route ? -1 : a.route > b.route ? 1 : 0));
+  out.sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
   return { routes: out, admission, closureBudgetExceeded: false };
 }
