@@ -6,8 +6,13 @@
 //
 // PQA-3201 A1: it also logs every physical HTTP request the process takes (one line per
 // `request` event, its status and end from the response's `finish`/`close`), and writes the
-// log beside the `taken-` marker at the same moments, tmp then rename, so a log is whole or
-// absent. SIGKILL leaves none. `request-log.ts` reads it; REQUEST_LOG_CAP there is the same.
+// log beside the `taken-` marker once, at exit, tmp then rename, so a log is whole or absent:
+// SIGKILL leaves none, even after a SIGTERM that started a graceful shutdown. Requests that
+// arrive as `checkContinue`, `checkExpectation`, `connect` or `upgrade` are lines too, once
+// each; a server that overrides `emit` itself, or one in a worker thread, isn't seen (a
+// documented limit). The action's readiness requests carry this invocation's nonce (the
+// `probe` file beside the markers) only when it asks for them to be marked.
+// `request-log.ts` reads the log; REQUEST_LOG_CAP there is the same.
 "use strict";
 const PROBE_HEADER = "x-peeps-probe";
 const REQUEST_LOG_CAP = 50000;
@@ -47,10 +52,35 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
   const uncounted = new Set();
   let inFlight = 0;
   let overflow = false;
+  let seq = 0;
+  const LOGGED = Symbol("peeps.logged");
+  const nonce = (() => {
+    try {
+      return fs.readFileSync(path.join(dir, "probe"), "utf8").trim() || null;
+    } catch {
+      return null;
+    }
+  })();
+  const pathOf = (target) => {
+    let p = target;
+    // Absolute form (`GET http://host/p`): its path.
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(p)) {
+      try {
+        p = new URL(p).pathname;
+      } catch {
+        p = "";
+      }
+    }
+    const query = p.indexOf("?");
+    return (query === -1 ? p : p.slice(0, query)).slice(0, 2048);
+  };
   const host = (value) => (typeof value === "string" ? value.slice(0, 256) : null);
   // One line per physical request. `res` is the response for a `request`; for an `upgrade`
-  // (a WebSocket) it is the socket, and the line ends when the socket closes, with no status.
+  // (a WebSocket) or a `connect` it is the socket, and the line ends when the socket closes,
+  // with no status. A request a listener re-emits (`checkContinue` → `request`) is one line.
   const onRequest = (req, res, upgrade) => {
+    if (!req || req[LOGGED]) return;
+    req[LOGGED] = true;
     // HTTP/2's compatibility requests share streams on one session: not one request per line.
     if (req.httpVersionMajor !== 1 || !res || typeof res.once !== "function") {
       uncounted.add(`http${req.httpVersionMajor}`);
@@ -60,12 +90,12 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
       overflow = true;
       return;
     }
-    const target = typeof req.url === "string" ? req.url : "";
-    const query = target.indexOf("?");
     const line = {
-      path: (query === -1 ? target : target.slice(0, query)).slice(0, 2048),
+      seq: seq++,
+      method: typeof req.method === "string" ? req.method.slice(0, 16) : "",
+      path: pathOf(typeof req.url === "string" ? req.url : ""),
       forwarded: host(req.headers["x-forwarded-host"]),
-      probe: req.headers[PROBE_HEADER] === "1",
+      probe: nonce !== null && req.headers[PROBE_HEADER] === nonce,
       startMs: Date.now(),
       status: null,
       endMs: null,
@@ -87,7 +117,8 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
   const emit = net.Server.prototype.emit;
   net.Server.prototype.emit = function (event, ...args) {
     try {
-      if (event === "request" || event === "upgrade") onRequest(args[0], args[1], event === "upgrade");
+      if (event === "request" || event === "checkContinue" || event === "checkExpectation") onRequest(args[0], args[1], false);
+      else if (event === "upgrade" || event === "connect") onRequest(args[0], args[1], true);
       // An HTTP/2 server's sessions and streams, however the app reads them.
       else if (event === "session" || event === "stream") uncounted.add("http2");
     } catch {
@@ -109,7 +140,7 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
   mark("pid");
   process.prependListener("SIGTERM", () => {
     take();
-    flush();
+    // No log yet: the app's own shutdown may still take requests, and only the exit's log is whole.
     // A listener replaces Node's default exit on SIGTERM: an app without its own handler
     // ends now, as it would have; one with a handler gets its chance first.
     if (process.listenerCount("SIGTERM") === 1) process.exit(143);

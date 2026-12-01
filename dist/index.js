@@ -1672,6 +1672,7 @@ function settleBuildDir(dir, snapshot) {
 
 // src/evidence/server/lifecycle.ts
 var import_node_child_process3 = require("node:child_process");
+var import_node_crypto5 = require("node:crypto");
 var import_node_fs6 = require("node:fs");
 var import_node_path12 = __toESM(require("node:path"));
 
@@ -1681,7 +1682,7 @@ var isNumOrNull = (v) => v === null || isNum(v);
 function rawLine(v) {
   if (typeof v !== "object" || v === null) return false;
   const l = v;
-  return typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs);
+  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs);
 }
 function rawLog(v) {
   if (typeof v !== "object" || v === null) return false;
@@ -1705,20 +1706,19 @@ function requestLog(started, logs) {
     overflow ||= log.overflow;
     uncounted ||= log.uncounted.length > 0;
     inFlight += log.inFlight;
-    for (const { probe: probe2, ...line } of log.lines) {
-      if (probe2) probes++;
+    for (const { probe, ...line } of log.lines) {
+      if (probe) probes++;
       else lines.push({ pid, ...line });
     }
   }
   if (uncounted) return { ...lost, state: "transport_uncounted", overflow };
   if (missing || overflow) return { ...lost, overflow };
-  lines.sort((a, b) => a.startMs - b.startMs || a.pid - b.pid);
+  lines.sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
   return { state: "ok", lines, probes, inFlight, overflow };
 }
 
 // src/evidence/server/lifecycle.ts
 var PROBE_HEADER = "x-peeps-probe";
-var probe = { [PROBE_HEADER]: "1" };
 var READY_TIMEOUT_MS = 18e4;
 var STOP_TIMEOUT_MS = 3e4;
 var say3 = (line) => console.log(`[peeps] ${line}`);
@@ -1783,6 +1783,12 @@ async function runInvocation(app, options, tests) {
   const at = [Date.now()];
   (0, import_node_fs6.rmSync)(options.dir, { recursive: true, force: true });
   (0, import_node_fs6.mkdirSync)(options.dir, { recursive: true, mode: 448 });
+  let probe = {};
+  if (options.probe) {
+    const nonce = (0, import_node_crypto5.randomBytes)(16).toString("hex");
+    (0, import_node_fs6.writeFileSync)(import_node_path12.default.join(options.dir, "probe"), nonce, { mode: 384 });
+    probe = { [PROBE_HEADER]: nonce };
+  }
   const env = { ...app.env, PEEPS_INVOCATION: options.kind };
   if (app.reset !== null && await shell(app.reset, app.cwd, env) !== 0) {
     say3(`app-reset failed before this ${options.kind} invocation: its server evidence reads partial`);
@@ -2919,7 +2925,7 @@ var import_node_util4 = require("node:util");
 
 // src/appium.ts
 var import_node_child_process7 = require("node:child_process");
-var import_node_crypto6 = require("node:crypto");
+var import_node_crypto7 = require("node:crypto");
 var import_node_fs10 = require("node:fs");
 var import_promises11 = require("node:fs/promises");
 var import_node_os5 = require("node:os");
@@ -2962,7 +2968,7 @@ var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 
 // src/pytest.ts
 var import_node_child_process6 = require("node:child_process");
-var import_node_crypto5 = require("node:crypto");
+var import_node_crypto6 = require("node:crypto");
 var import_node_fs9 = require("node:fs");
 var import_promises10 = require("node:fs/promises");
 var import_node_os4 = require("node:os");
@@ -3327,7 +3333,7 @@ function artifactName(rel, runIdByOutputDir) {
   const flat = (runId ? [runId, ...rest] : [dir, ...rest]).join("-").replace(/[^A-Za-z0-9._-]/g, "_");
   if (flat.length <= 200) return `data/${flat}`;
   const ext = import_node_path19.default.extname(flat);
-  return `data/${(0, import_node_crypto5.createHash)("sha1").update(rel).digest("hex")}${ext}`;
+  return `data/${(0, import_node_crypto6.createHash)("sha1").update(rel).digest("hex")}${ext}`;
 }
 async function* walkOutput(dir, rel = "") {
   let entries;
@@ -3835,7 +3841,7 @@ function stopOnSignal() {
 }
 async function writeWrapperConfig(configPath, options) {
   const ts = /\.[cm]?ts$/.test(configPath);
-  const wrapper = import_node_path20.default.join(import_node_path20.default.dirname(configPath), `.peeps-${(0, import_node_crypto6.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
+  const wrapper = import_node_path20.default.join(import_node_path20.default.dirname(configPath), `.peeps-${(0, import_node_crypto7.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
   const source = [
     "// Written by peeps-action for this run and removed after it; never committed.",
     'import { createRequire } from "node:module";',
@@ -4769,7 +4775,7 @@ ${output.slice(-2e3)}`);
 
 // src/tools.ts
 var import_node_child_process9 = require("node:child_process");
-var import_node_crypto7 = require("node:crypto");
+var import_node_crypto8 = require("node:crypto");
 var import_node_fs12 = require("node:fs");
 var import_promises14 = require("node:fs/promises");
 var import_node_os8 = require("node:os");
@@ -5177,7 +5183,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   }
   if (hashing.outOfTime()) return { kind: "file", sha256: null, reason: "time budget for digests spent" };
   try {
-    const hash = (0, import_node_crypto7.createHash)("sha256");
+    const hash = (0, import_node_crypto8.createHash)("sha256");
     for await (const chunk of (0, import_node_fs12.createReadStream)(abs)) hash.update(chunk);
     return { kind: "file", sha256: hash.digest("hex") };
   } catch (error) {
@@ -6026,7 +6032,7 @@ function playwrightJob(env) {
 }
 
 // src/attach.ts
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var import_promises16 = require("node:fs/promises");
 var import_node_os9 = require("node:os");
 var import_node_path24 = __toESM(require("node:path"));
@@ -6071,11 +6077,11 @@ return { default: withPeeps };
 `;
 }
 async function runAttachStart(env) {
-  const stateDir = import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)(), `peeps-attach-${(0, import_node_crypto8.randomUUID)()}`);
+  const stateDir = import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)(), `peeps-attach-${(0, import_node_crypto9.randomUUID)()}`);
   await (0, import_promises16.mkdir)(stateDir, { recursive: true, mode: 448 });
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
-  const configPath = import_node_path24.default.join(dir, `.peeps-attach-${(0, import_node_crypto8.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
+  const configPath = import_node_path24.default.join(dir, `.peeps-attach-${(0, import_node_crypto9.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
   const reporterPath = import_node_path24.default.join(__dirname, "reporter.js");
   try {
     await (0, import_promises16.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {
@@ -6197,10 +6203,10 @@ function listDir(dir) {
     return [];
   }
 }
-function missingBrowsersMessage(probe2, fs) {
-  if (probe2.browsers.length === 0) return null;
+function missingBrowsersMessage(probe, fs) {
+  if (probe.browsers.length === 0) return null;
   const list = fs.list ?? listDir;
-  const installs = probe2.browsers.map((b) => ({ ...b, install: installOf(b.executablePath) }));
+  const installs = probe.browsers.map((b) => ({ ...b, install: installOf(b.executablePath) }));
   for (const b of installs) {
     if (fs.exists(b.executablePath)) return null;
     if (b.name === "chromium" && b.install) {
@@ -6212,12 +6218,12 @@ function missingBrowsersMessage(probe2, fs) {
   const root = installs.find((b) => b.install)?.install?.root;
   const found = root ? list(root).filter((d) => BROWSER_DIR.test(d)).sort() : [];
   const where = root ? found.length > 0 ? ` ${root} has ${found.join(", ")}.` : ` ${root} has no Playwright browsers.` : "";
-  return `Playwright ${probe2.version} is installed, but none of its browsers (${expected}) are on this runner.${where} Run the job in mcr.microsoft.com/playwright:v${probe2.version}-jammy, the image for your @playwright/test version, or add \`npx playwright install --with-deps\` before the Peeps step. If your Playwright config launches a browser channel such as Chrome, you can ignore this.`;
+  return `Playwright ${probe.version} is installed, but none of its browsers (${expected}) are on this runner.${where} Run the job in mcr.microsoft.com/playwright:v${probe.version}-jammy, the image for your @playwright/test version, or add \`npx playwright install --with-deps\` before the Peeps step. If your Playwright config launches a browser channel such as Chrome, you can ignore this.`;
 }
 async function warnIfBrowsersMissing(workingDirectory, platform) {
-  const probe2 = await probePlaywright(workingDirectory);
-  if (!probe2) return;
-  const message = missingBrowsersMessage(probe2, { exists: import_node_fs13.existsSync });
+  const probe = await probePlaywright(workingDirectory);
+  if (!probe) return;
+  const message = missingBrowsersMessage(probe, { exists: import_node_fs13.existsSync });
   if (!message) return;
   console.log(platform === "github" ? `::warning title=Playwright browsers missing::${message}` : `[peeps] warning: ${message}`);
 }
