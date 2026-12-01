@@ -7,7 +7,7 @@
  * The contract with Peeps (its encoder hashes GitHub's file list the same way), pinned
  * by `test/fixtures/evidence/hash-vectors.json`:
  * - an id is HMAC-SHA256(key, `<kind>\0<value>`), its first 16 bytes in lowercase hex;
- * - a token is `<kind>:<id>` for `fn`, `file`, `css` and `out`; `table:r:<id>` and
+ * - a token is `<kind>:<id>` for `fn`, `file`, `css`, `out` and `store`; `table:r:<id>` and
  *   `table:w:<id>` both hash under `table`, so a table's two directions share one id;
  * - a route is hashed per segment (8 bytes, `route-segment\0<segment>`), so the server's
  *   segment matcher still meets `/orders/7` with `/orders/:id`. Per segment: split on
@@ -23,7 +23,8 @@ export const ROUTE_ENCODER_VERSION = 1;
 const KEY_BYTES = 32;
 const ID_HEX = 32;
 const SEGMENT_HEX = 16;
-const KINDS = new Set(["fn", "file", "css", "out"]);
+/** `store` (PQA-3201 A9): a store id, the fixed ones (`store:*`, `store:process:*`, …) keyed like any other (BUILD-PLAN §10). */
+const KINDS = new Set(["fn", "file", "css", "out", "store"]);
 
 /** The project key from lowercase hex or base64url (the two spellings masked), or null unless exactly 32 bytes. */
 export function parseProjectKey(text: unknown): Buffer | null {
@@ -53,6 +54,11 @@ export function tokenOf(key: Buffer, plain: string): string {
   if (kind === "route") return `route:${encodeMatcher(key, rest)}`;
   if (colon < 1 || !KINDS.has(kind)) throw new Error(`No token kind for ${kind || "an unnamed key"}`);
   return `${kind}:${keyedId(key, kind, rest)}`;
+}
+
+/** A test identity in a recording's inventory (PQA-3201 A2), as Peeps keys it: `test:` and the HMAC of `[path, titlePath, project, repeat]`. */
+export function identityToken(key: Buffer, identity: { path: string; titlePath: string[]; project: string; repeat: number }): string {
+  return `test:${keyedId(key, "test", JSON.stringify([identity.path, identity.titlePath, identity.project, identity.repeat]))}`;
 }
 
 /** A route a test requested, as its `route:` token. */

@@ -9,7 +9,9 @@
  * setup (the reset) and teardown both fall inside. A request belongs to the window its
  * start falls in. The bits mean something only on one worker: with more, or with a worker
  * count the config doesn't give, every attempt's bits are clear, and so they are when the
- * request log isn't whole. The log carries no method: the reset is its path, answered 200.
+ * request log isn't whole. The reset is a POST to its path, answered 200. Requests are ordered
+ * by start, then within one process by its own sequence; two processes starting in the same
+ * millisecond can't be ordered, so neither is first.
  */
 import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag } from "./bound-types";
 import type { RequestLine, RequestLog } from "./request-log";
@@ -44,17 +46,24 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
   const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
   const usable = options.workers === 1 && log.state === "ok" && options.resetPath !== null;
   if (!usable) return ran.map(({ testId, retry, repeatEachIndex }) => ({ testId, retry, repeatEachIndex, flags: [] }));
-  const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs);
+  const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
   const inWindow = (a: AttemptWindow) => lines.filter((l) => l.startMs >= a.beginMs && l.startMs <= a.endMs);
-  const isReset = (l: RequestLine | undefined) => l !== undefined && l.path === options.resetPath && l.status === 200;
+  const isReset = (l: RequestLine | undefined) => l !== undefined && l.method === "POST" && l.path === options.resetPath && l.status === 200;
+  // The first request of a window, when the log proves it: none started as early in another process.
+  const first = (own: RequestLine[]): RequestLine | undefined => {
+    const head = own.find((l) => !own.some((m) => m.startMs < l.startMs || (m.startMs === l.startMs && m.pid === l.pid && m.seq < l.seq)));
+    if (!head) return undefined;
+    return own.some((m) => m !== head && m.startMs === head.startMs && m.pid !== head.pid) ? undefined : head;
+  };
   return ran.map((a, index) => {
     const own = inWindow(a);
     const next = ran[index + 1];
     // Where the next attempt's clean state starts: its reset if it opened with one, else its begin.
     const nextOwn = next ? inWindow(next) : [];
-    const boundary = next ? (isReset(nextOwn[0]) ? nextOwn[0]!.startMs : next.beginMs) : Number.POSITIVE_INFINITY;
+    const nextFirst = first(nextOwn);
+    const boundary = next ? (isReset(nextFirst) ? nextFirst!.startMs : next.beginMs) : Number.POSITIVE_INFINITY;
     const flags = new Set<IsolationFlag>();
-    if (isReset(own[0])) flags.add("reset_first");
+    if (isReset(first(own))) flags.add("reset_first");
     // Nothing starts after the attempt ended and before the next one's reset: no context it left open sent anything.
     if (!lines.some((l) => l.startMs > a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
     // Everything the attempt started had ended by the next reset, or wrote only into the store the reset dropped.

@@ -236,7 +236,7 @@ async function loggingCommand(extra = "", over: Partial<AppCommand> = {}): Promi
 test("the request log has one line per physical request, with its status; readiness probes are marked and left out", async () => {
   const command = await loggingCommand();
   const base = command.readyUrl.replace("/ready", "");
-  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec" }, async () => {
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
     // Keep-alive: three requests on one connection are three lines.
     for (const p of ["/work?token=secret", "/missing", "/work"]) await (await fetch(base + p)).text();
     await (await fetch(base + "/work", { headers: { "x-forwarded-host": "bench.example.com" } })).text();
@@ -247,15 +247,19 @@ test("the request log has one line per physical request, with its status; readin
   const log = coverage.requests!;
   assert.equal(log.state, "ok", JSON.stringify(log));
   assert.deepEqual(
-    log.lines.map((l) => [l.path, l.status, l.forwarded]),
+    log.lines.map((l) => [l.method, l.path, l.status, l.forwarded]),
     [
-      ["/work", 200, null],
-      ["/missing", 404, null],
-      ["/work", 200, null],
-      ["/work", 200, "bench.example.com"],
-      ["/ready", 200, null],
+      ["GET", "/work", 200, null],
+      ["GET", "/missing", 404, null],
+      ["GET", "/work", 200, null],
+      ["GET", "/work", 200, "bench.example.com"],
+      ["GET", "/ready", 200, null],
     ],
   );
+  // One process: its sequence numbers order every line it took, probes included.
+  const seqs = log.lines.map((l) => l.seq);
+  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b));
+  assert.equal(new Set(seqs).size, seqs.length);
   assert.ok(log.probes >= 1, "the readiness check's requests are counted as probes");
   assert.ok(log.lines.every((l) => l.endMs !== null && l.endMs >= l.startMs));
   assert.deepEqual([log.inFlight, coverage.problems], [0, []]);
@@ -264,7 +268,7 @@ test("the request log has one line per physical request, with its status; readin
 test("the request log names a request still in flight when the app stops", async () => {
   const command = await loggingCommand();
   const base = command.readyUrl.replace("/ready", "");
-  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec" }, async () => {
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
     fetch(base + "/hang").catch(() => undefined);
     await new Promise((r) => setTimeout(r, 300));
     return 0;
@@ -336,8 +340,112 @@ test("the preload, the readiness check and the reader agree on the probe header 
   assert.ok(preload.includes(`const REQUEST_LOG_CAP = ${REQUEST_LOG_CAP};`));
 });
 
+/** An app that records every request's headers it saw, to `headers.log`. */
+const HEADERS = `server.prependListener("request", (req) => require("node:fs").appendFileSync("headers.log", JSON.stringify({ url: req.url, probe: req.headers["x-peeps-probe"] ?? null }) + "\\n"));`;
+const headersSeen = (cwd: string) => readFileSync(path.join(cwd, "headers.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { url: string; probe: string | null });
+
+test("by default the readiness check sends what it always sent: no probe header, and its requests are ordinary lines (sol #10)", async () => {
+  const command = await loggingCommand(HEADERS);
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec" }, async () => 0);
+  assert.ok(headersSeen(command.cwd).every((h) => h.probe === null), "no readiness request carried the header");
+  assert.equal(coverage.requests!.probes, 0);
+  assert.ok(coverage.requests!.lines.some((l) => l.path === "/ready"));
+});
+
+test("marked probes carry this invocation's own nonce: a test's request with the header name is still a line", async () => {
+  const command = await loggingCommand(HEADERS);
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
+    await (await fetch(command.readyUrl, { headers: { [PROBE_HEADER]: "1" } })).text();
+    return 0;
+  });
+  const seen = headersSeen(command.cwd);
+  const nonces = new Set(seen.filter((h) => h.probe !== null && h.probe !== "1").map((h) => h.probe));
+  assert.equal(nonces.size, 1, JSON.stringify(seen));
+  assert.match([...nonces][0]!, /^[0-9a-f]{32}$/);
+  assert.equal(coverage.requests!.lines.filter((l) => l.path === "/ready").length, 1, "the test's own /ready with header 1");
+  assert.ok(coverage.requests!.probes >= 1);
+});
+
+test("Expect: 100-continue handled by checkContinue is one line, and still one when its listener re-emits request (sol #8)", async () => {
+  for (const reemit of [false, true]) {
+    const command = await loggingCommand(
+      `server.on("checkContinue", (req, res) => { res.writeContinue(); ${reemit ? 'server.emit("request", req, res);' : 'req.resume(); req.on("end", () => res.end("continued"));'} });`,
+    );
+    const port = Number(command.env.PORT);
+    const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
+      await new Promise<void>((resolve, reject) => {
+        const req = require("node:http").request({ host: "127.0.0.1", port, path: "/upload", method: "POST", headers: { Expect: "100-continue", "Content-Length": "2" } }, (res: { resume(): void; on(e: string, f: () => void): void }) => (res.resume(), res.on("end", () => resolve())));
+        req.on("continue", () => req.end("hi"));
+        req.on("error", reject);
+      });
+      return 0;
+    });
+    assert.deepEqual(coverage.requests!.lines.map((l) => [l.method, l.path, l.status]), [["POST", "/upload", 200]], `re-emit ${reemit}`);
+  }
+});
+
+test("a CONNECT request is one line, with its method (sol #8)", async () => {
+  const command = await loggingCommand(`server.on("connect", (req, socket) => socket.end("HTTP/1.1 200 Connection Established\\r\\n\\r\\n"));`);
+  const port = Number(command.env.PORT);
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
+    await new Promise<void>((resolve, reject) => {
+      const req = require("node:http").request({ host: "127.0.0.1", port, method: "CONNECT", path: "example.com:443" });
+      req.on("connect", (_res: unknown, socket: { destroy(): void }) => (socket.destroy(), resolve()));
+      req.on("error", reject);
+      req.end();
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    return 0;
+  });
+  assert.deepEqual(coverage.requests!.lines.map((l) => [l.method, l.status, l.endMs !== null]), [["CONNECT", null, true]]);
+});
+
+test("an absolute-form request target is logged as its path (opus #14)", async () => {
+  const command = await loggingCommand();
+  const port = Number(command.env.PORT);
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
+    await new Promise<void>((resolve) => {
+      const socket = require("node:net").connect(port, "127.0.0.1", () => socket.write("GET http://example.com/abs/path?q=1 HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"));
+      socket.resume();
+      socket.on("close", () => resolve());
+    });
+    return 0;
+  });
+  assert.deepEqual(coverage.requests!.lines.map((l) => l.path), ["/abs/path"]);
+});
+
+test("a graceful shutdown cut short by SIGKILL leaves no log to trust: request_log_lost (sol #8)", async () => {
+  // The app's own SIGTERM handler never finishes: the stop times out and kills the group.
+  const command = await loggingCommand(`process.on("SIGTERM", () => {});`);
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true, stopTimeoutMs: 1_000 }, async () => {
+    await (await fetch(command.readyUrl.replace("/ready", "/work"))).text();
+    return 0;
+  });
+  assert.ok(coverage.problems.includes("killed"), JSON.stringify(coverage.problems));
+  assert.equal(coverage.requests!.state, "request_log_lost");
+});
+
+test("the request log changes no upload bytes: the footprints payload is the same with and without it (opus #16)", async () => {
+  const { footprintsRecording } = await import("../src/evidence/recording");
+  const { encodePayload } = await import("../src/evidence/codec");
+  const command = await loggingCommand();
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec" }, async () => {
+    await (await fetch(command.readyUrl.replace("/ready", "/work"))).text();
+    return 0;
+  });
+  assert.ok(coverage.requests!.lines.length > 0);
+  const key = Buffer.alloc(32, 3);
+  const bytes = (c: typeof coverage) => {
+    const fp = serverFootprint(c, new Map(), command.cwd);
+    const members = [{ run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: fp.keys, paths: [], partial: fp.partial, reasons: fp.reasons, layers: fp.partial.length > 0 ? (["server"] as const) : undefined }] }];
+    return Buffer.from(encodePayload(footprintsRecording(key, { layers: ["server"], measured: ["code"], loadedFiles: fp.loaded, members: members as never, codecVersion: 2 }))).toString("hex");
+  };
+  assert.equal(bytes(coverage), bytes({ ...coverage, requests: undefined }));
+  assert.equal(bytes({ ...coverage, requests: { ...coverage.requests!, state: "request_log_lost" } }), bytes({ ...coverage, requests: undefined }));
+});
+
 test("requestLog: a registered process with no log, or a log that doesn't parse, is lost; probes are counted apart", () => {
-  const line = (path: string, probe = false) => ({ path, forwarded: null, probe, startMs: 1, status: 200, endMs: 2 });
+  const line = (path: string, probe = false) => ({ seq: 0, method: "GET", path, forwarded: null, probe, startMs: 1, status: 200, endMs: 2 });
   const ok = { complete: true, overflow: false, uncounted: [], inFlight: 0, lines: [line("/a"), line("/ready", true), line("/b")] };
   const both = requestLog([1, 2], new Map<number, unknown>([[1, ok], [2, { ...ok, lines: [line("/c")] }]]));
   assert.equal(both.state, "ok");
@@ -353,7 +461,7 @@ test("requestLog: a registered process with no log, or a log that doesn't parse,
 test("an upgrade (a WebSocket) is one line, with no status, ended when its socket closes", async () => {
   const command = await loggingCommand(`server.on("upgrade", (req, socket) => socket.end("HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: x\\r\\n\\r\\n"));`);
   const port = Number(command.env.PORT);
-  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec" }, async () => {
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
     await new Promise<void>((resolve, reject) => {
       const req = require("node:http").request({ host: "127.0.0.1", port, path: "/socket?x=1", headers: { Connection: "Upgrade", Upgrade: "x" } });
       req.on("upgrade", (_res: unknown, socket: { destroy(): void }) => (socket.destroy(), resolve()));

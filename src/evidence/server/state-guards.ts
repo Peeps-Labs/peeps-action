@@ -12,16 +12,16 @@
  *
  * A route whose entry can't be read trips all three. Pure.
  */
-import { GUARD_FLAGS, type GuardFlag, type RouteState } from "./bound-types";
-import { reachRoute, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
+import { GUARD_FLAGS, type GuardFlag, type RouteClosures, type RouteState } from "./bound-types";
+import { reachRoute, routeEntries, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
 
-export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree): Array<{ route: string; guards: GuardFlag[] }> {
-  return routeStates(routes, tree).map(({ route, guards }) => ({ route, guards }));
+export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string; guards: GuardFlag[] }> {
+  return routeStates(routes, tree, options).map(({ route, guards }) => ({ route, guards }));
 }
 
 /** Each route's state: its stores (A9) and its guards (A10, in vocabulary order), from one walk. */
-export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree): Array<{ route: string } & RouteState> {
-  const program = new StoreProgram(tree);
+export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState> {
+  const program = new StoreProgram(tree, options);
   return routes.map((route) => {
     const reached = reachRoute(program, route);
     const tripped: Record<GuardFlag, boolean> = reached.unreadable
@@ -29,4 +29,14 @@ export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree
       : { shared_state: reached.guards.shared, late_store_take: reached.guards.late, background_work: reached.guards.background };
     return { route: route.route, stores: reached.stores, guards: GUARD_FLAGS.filter((flag) => tripped[flag]) };
   });
+}
+
+/**
+ * The build's route states (fingerprint v3 `routes[].stores`, `guards`): every route's, from
+ * the entries its closure holds. None when middleware or a proxy refuses route mode: every
+ * test runs there, so no state is read and nothing is walked (A2 reads no closure either).
+ */
+export function routeStatesFor(closures: RouteClosures, tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState> | null {
+  if (closures.admission.some((flag) => flag === "middleware" || flag === "proxy")) return null;
+  return routeStates(closures.routes.map(routeEntries), tree, options);
 }

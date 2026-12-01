@@ -9,8 +9,20 @@ const RESET = "/api/bench/test-reset";
 const ALL = ["reset_first", "teardown_verified", "work_drained", "non_overlapping"];
 
 const attempt = (testId: string, beginMs: number, endMs: number, over: Partial<AttemptWindow> = {}): AttemptWindow => ({ testId, retry: 0, repeatEachIndex: 0, beginMs, endMs, status: "passed", ...over });
-const line = (path: string, startMs: number, endMs: number | null, status: number | null = 200): RequestLine => ({ pid: 1, path, forwarded: null, status, startMs, endMs });
-const log = (lines: RequestLine[], state: RequestLog["state"] = "ok"): RequestLog => ({ state, lines: [...lines].sort((a, b) => a.startMs - b.startMs), probes: 0, inFlight: 0, overflow: false });
+let seq = 0;
+/** A request line; the reset path is a POST unless told otherwise. */
+const line = (path: string, startMs: number, endMs: number | null, status: number | null = 200, over: Partial<RequestLine> = {}): RequestLine => ({
+  pid: 1,
+  seq: seq++,
+  method: path === RESET ? "POST" : "GET",
+  path,
+  forwarded: null,
+  status,
+  startMs,
+  endMs,
+  ...over,
+});
+const log = (lines: RequestLine[], state: RequestLog["state"] = "ok"): RequestLog => ({ state, lines: [...lines].sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq), probes: 0, inFlight: 0, overflow: false });
 const flags = (out: ReturnType<typeof attemptIsolation>) => Object.fromEntries(out.map((a) => [`${a.testId}#${a.retry}`, a.flags]));
 
 /** Two attempts, each resetting first and finishing its requests before the next reset. */
@@ -123,4 +135,18 @@ test("attempt records become windows; one with no begin time has no window and g
     { testId: "c", runId: "r", retry: 0, passed: true, har: null },
   ];
   assert.deepEqual(windowsOf(records), [{ testId: "a", retry: 0, repeatEachIndex: 1, beginMs: 100, endMs: 200, status: "passed" }]);
+});
+
+test("the reset is a POST: a GET to its path that answers 200 doesn't count", () => {
+  const out = attemptIsolation([attempt("a", 100, 200)], log([line(RESET, 101, 102, 200, { method: "GET" })]), { resetPath: RESET, workers: 1 });
+  assert.equal(out[0]!.flags.includes("reset_first"), false);
+});
+
+test("first by each process's own order: in one millisecond, one process's sequence decides; two processes tie, and a tie proves nothing", () => {
+  const sameProcess = [line(RESET, 101, 105, 200, { pid: 7, seq: 10 }), line("/c/x", 101, 103, 200, { pid: 7, seq: 11 })];
+  assert.equal(attemptIsolation([attempt("a", 100, 200)], log(sameProcess), { resetPath: RESET, workers: 1 })[0]!.flags.includes("reset_first"), true);
+  const reversed = [line(RESET, 101, 105, 200, { pid: 7, seq: 11 }), line("/c/x", 101, 103, 200, { pid: 7, seq: 10 })];
+  assert.equal(attemptIsolation([attempt("a", 100, 200)], log(reversed), { resetPath: RESET, workers: 1 })[0]!.flags.includes("reset_first"), false);
+  const twoProcesses = [line(RESET, 101, 105, 200, { pid: 7, seq: 1 }), line("/c/x", 101, 103, 200, { pid: 8, seq: 1 })];
+  assert.equal(attemptIsolation([attempt("a", 100, 200)], log(twoProcesses), { resetPath: RESET, workers: 1 })[0]!.flags.includes("reset_first"), false);
 });

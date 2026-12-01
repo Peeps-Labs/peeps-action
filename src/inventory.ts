@@ -20,7 +20,16 @@ import type { PeepsClient } from "./peeps";
 const execFileAsync = promisify(execFile);
 
 export interface PlaywrightList {
-  config: { rootDir?: string; projects?: Array<{ name: string; dependencies?: string[]; teardown?: string }>; globalSetup?: string | string[] | null; shard?: { current: number; total: number } | null };
+  config: {
+    rootDir?: string;
+    configFile?: string;
+    /** Resolved, as the `--list` (with `CI=1`) resolved it. */
+    workers?: number;
+    projects?: Array<{ name: string; dependencies?: string[]; teardown?: string; retries?: number; use?: { baseURL?: string; extraHTTPHeaders?: Record<string, string> } }>;
+    globalSetup?: string | string[] | null;
+    globalTeardown?: string | string[] | null;
+    shard?: { current: number; total: number } | null;
+  };
   suites: PlaywrightSuite[];
 }
 export interface PlaywrightSuite {
@@ -102,7 +111,7 @@ export async function listTests(env: RunnerEnv, extraArgs: string[] = []): Promi
 
 /** The JSON report's projects, with the dependencies and teardown it leaves out. */
 function withProjectLinks(list: PlaywrightList, file: string): PlaywrightList {
-  let links: Array<{ name: string; dependencies?: string[]; teardown?: string }>;
+  let links: Array<{ name: string; dependencies?: string[]; teardown?: string; use?: { baseURL?: string; extraHTTPHeaders?: Record<string, string> } }>;
   try {
     links = JSON.parse(readFileSync(file, "utf8")) as typeof links;
   } catch {
@@ -111,7 +120,7 @@ function withProjectLinks(list: PlaywrightList, file: string): PlaywrightList {
   const byName = new Map(links.map((link) => [link.name, link]));
   const projects = (list.config.projects ?? []).map((project) => {
     const link = byName.get(project.name);
-    return link ? { ...project, dependencies: link.dependencies ?? [], ...(link.teardown ? { teardown: link.teardown } : {}) } : project;
+    return link ? { ...project, dependencies: link.dependencies ?? [], ...(link.teardown ? { teardown: link.teardown } : {}), ...(link.use ? { use: link.use } : {}) } : project;
   });
   return { ...list, config: { ...list.config, projects } };
 }

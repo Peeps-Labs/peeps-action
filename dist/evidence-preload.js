@@ -32,8 +32,31 @@ if (dir && (process.env.NODE_V8_COVERAGE === dir || requestsOnly) && require("no
   const uncounted = /* @__PURE__ */ new Set();
   let inFlight = 0;
   let overflow = false;
+  let seq = 0;
+  const LOGGED = Symbol("peeps.logged");
+  const nonce = (() => {
+    try {
+      return fs.readFileSync(path.join(dir, "probe"), "utf8").trim() || null;
+    } catch {
+      return null;
+    }
+  })();
+  const pathOf = (target) => {
+    let p = target;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(p)) {
+      try {
+        p = new URL(p).pathname;
+      } catch {
+        p = "";
+      }
+    }
+    const query = p.indexOf("?");
+    return (query === -1 ? p : p.slice(0, query)).slice(0, 2048);
+  };
   const host = (value) => typeof value === "string" ? value.slice(0, 256) : null;
   const onRequest = (req, res, upgrade) => {
+    if (!req || req[LOGGED]) return;
+    req[LOGGED] = true;
     if (req.httpVersionMajor !== 1 || !res || typeof res.once !== "function") {
       uncounted.add(`http${req.httpVersionMajor}`);
       return;
@@ -42,12 +65,12 @@ if (dir && (process.env.NODE_V8_COVERAGE === dir || requestsOnly) && require("no
       overflow = true;
       return;
     }
-    const target = typeof req.url === "string" ? req.url : "";
-    const query = target.indexOf("?");
     const line = {
-      path: (query === -1 ? target : target.slice(0, query)).slice(0, 2048),
+      seq: seq++,
+      method: typeof req.method === "string" ? req.method.slice(0, 16) : "",
+      path: pathOf(typeof req.url === "string" ? req.url : ""),
       forwarded: host(req.headers["x-forwarded-host"]),
-      probe: req.headers[PROBE_HEADER] === "1",
+      probe: nonce !== null && req.headers[PROBE_HEADER] === nonce,
       startMs: Date.now(),
       status: null,
       endMs: null
@@ -69,7 +92,8 @@ if (dir && (process.env.NODE_V8_COVERAGE === dir || requestsOnly) && require("no
   const emit = net.Server.prototype.emit;
   net.Server.prototype.emit = function(event, ...args) {
     try {
-      if (event === "request" || event === "upgrade") onRequest(args[0], args[1], event === "upgrade");
+      if (event === "request" || event === "checkContinue" || event === "checkExpectation") onRequest(args[0], args[1], false);
+      else if (event === "upgrade" || event === "connect") onRequest(args[0], args[1], true);
       else if (event === "session" || event === "stream") uncounted.add("http2");
     } catch {
       overflow = true;
@@ -88,7 +112,6 @@ if (dir && (process.env.NODE_V8_COVERAGE === dir || requestsOnly) && require("no
   mark("pid");
   process.prependListener("SIGTERM", () => {
     take();
-    flush();
     if (process.listenerCount("SIGTERM") === 1) process.exit(143);
     setTimeout(() => process.exit(143), 5e3).unref();
   });

@@ -1,0 +1,120 @@
+/** The harness a fingerprint binds (PQA-3201 A2, BUILD-PLAN §2.1): seven keyed digests, compared base to head by Peeps. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { envNamesIn, harnessDigests, harnessEnvNames, type HarnessInput } from "../src/evidence/harness";
+
+const key = Buffer.alloc(32, 7);
+const other = Buffer.alloc(32, 8);
+
+const base: HarnessInput = {
+  appStart: { start: "npm start", readyUrl: "http://localhost:3000/api/health" },
+  env: { names: ["BENCH_URL", "BENCH_TEST_RESET"], values: { BENCH_URL: "http://localhost:3000", BENCH_TEST_RESET: "1" } },
+  fixtures: [{ file: "bench-tests/fixtures.ts", bytes: "export const test = base.extend({});" }],
+  projects: [{ name: "chromium", dependencies: [], use: { baseURL: "http://localhost:3000" } }],
+  matrix: { leg: "e2e", values: null },
+  workers: 1,
+  retries: [{ project: "chromium", retries: 2 }],
+};
+
+const digest = (input: HarnessInput, k = key) => Object.fromEntries(harnessDigests(k, input).map((d) => [d.component, d.digest]));
+
+test("every component the inputs carry has a 16-hex keyed digest, in HARNESS_COMPONENTS' order", () => {
+  const all = harnessDigests(key, base);
+  assert.deepEqual(all.map((d) => d.component), ["app_start", "environment", "fixtures", "project", "matrix", "workers", "retries"]);
+  for (const d of all) assert.match(d.digest!, /^[0-9a-f]{16}$/);
+  assert.deepEqual(harnessDigests(key, base), all, "deterministic");
+  assert.notDeepEqual(digest(base, other), digest(base), "keyed: another project's key gives other digests");
+});
+
+test("each component changes only its own digest", () => {
+  const was = digest(base);
+  const changes: Array<[string, HarnessInput]> = [
+    ["app_start", { ...base, appStart: { ...base.appStart!, start: "npm run start:test" } }],
+    ["environment", { ...base, env: { names: base.env === "unreadable" ? [] : base.env.names, values: { BENCH_URL: "http://localhost:3000", BENCH_TEST_RESET: "0" } } }],
+    ["fixtures", { ...base, fixtures: [{ file: "bench-tests/fixtures.ts", bytes: "export const test = base.extend({ x: 1 });" }] }],
+    ["project", { ...base, projects: [{ name: "chromium", dependencies: ["setup"], use: { baseURL: "http://localhost:3000" } }] }],
+    ["matrix", { ...base, matrix: { leg: "e2e", values: { shard: "2/4" } } }],
+    ["workers", { ...base, workers: 2 }],
+    ["retries", { ...base, retries: [{ project: "chromium", retries: 0 }] }],
+  ];
+  for (const [component, input] of changes) {
+    const now = digest(input);
+    for (const c of Object.keys(was)) assert.equal(now[c] === was[c], c !== component, `${component} changed ${c}`);
+  }
+});
+
+test("an unset variable hashes as unset, apart from an empty one", () => {
+  const unset = digest({ ...base, env: { names: ["A"], values: {} } }).environment;
+  const empty = digest({ ...base, env: { names: ["A"], values: { A: "" } } }).environment;
+  assert.notEqual(unset, empty);
+});
+
+test("a value the --list JSON lacks is left out, never unknown; an unreadable input is null", () => {
+  const without = harnessDigests(key, { ...base, workers: undefined, retries: undefined, projects: undefined });
+  assert.deepEqual(without.map((d) => d.component), ["app_start", "environment", "fixtures", "matrix"]);
+  const unreadable = digest({ ...base, env: "unreadable", fixtures: "unreadable" });
+  assert.deepEqual([unreadable.environment, unreadable.fixtures], [null, null]);
+});
+
+test("the order inputs arrive in changes nothing", () => {
+  const shuffled: HarnessInput = {
+    ...base,
+    env: { names: ["BENCH_TEST_RESET", "BENCH_URL", "BENCH_URL"], values: base.env === "unreadable" ? {} : base.env.values },
+    fixtures: [{ file: "z.ts", bytes: "b" }, { file: "a.ts", bytes: "a" }],
+    projects: [{ name: "b" }, { name: "a" }],
+  };
+  const sorted: HarnessInput = { ...shuffled, env: { names: ["BENCH_TEST_RESET", "BENCH_URL"], values: shuffled.env === "unreadable" ? {} : shuffled.env.values }, fixtures: [{ file: "a.ts", bytes: "a" }, { file: "z.ts", bytes: "b" }], projects: [{ name: "a" }, { name: "b" }] };
+  assert.deepEqual(harnessDigests(key, shuffled), harnessDigests(key, sorted));
+});
+
+test("envNamesIn: static process.env names, dotted or bracketed with a literal; a computed one is dynamic", () => {
+  assert.deepEqual(envNamesIn(`const a = process.env.BENCH_URL; const b = process.env["BENCH_LAB_TOKEN"]; const c = process.env['X_Y'];`), { names: ["BENCH_LAB_TOKEN", "BENCH_URL", "X_Y"], dynamic: false });
+  assert.deepEqual(envNamesIn("const v = process.env[name];"), { names: [], dynamic: true });
+  assert.deepEqual(envNamesIn("const { A, B: b } = process.env;"), { names: ["A", "B"], dynamic: false });
+  assert.deepEqual(envNamesIn("export const x = 1;"), { names: [], dynamic: false });
+});
+
+test("harnessEnvNames: the action's extraEnv and the names the sources reference, without CI's own", () => {
+  assert.deepEqual(harnessEnvNames(["PEEPS_EXTRA", "MY_FLAG"], ["GITHUB_SHA", "RUNNER_OS", "ACTIONS_ID", "CI", "PEEPS_TOKEN", "BENCH_URL", "CIRCLE"]), ["BENCH_URL", "CIRCLE", "MY_FLAG"]);
+});
+
+test("harnessSources: fixture modules a spec reaches, global setup and teardown, and the env names of the config graph", () => {
+  const { harnessSources } = require("../src/evidence/harness-sources") as typeof import("../src/evidence/harness-sources");
+  const repo = new Map<string, string>([
+    ["playwright.config.ts", `import { defineConfig } from "@playwright/test";\nimport { url } from "./config/url";\nexport default defineConfig({ workers: process.env.CI ? 1 : undefined, use: { baseURL: url } });`],
+    ["config/url.ts", `export const url = process.env.BENCH_URL ?? "http://localhost:3000";`],
+    ["tests/fixtures.ts", `import { test as base } from "@playwright/test";\nimport { token } from "./token";\nexport const test = base.extend({ admin: async ({}, use) => use(token) });`],
+    ["tests/token.ts", `export const token = process.env.BENCH_ADMIN_TOKEN;`],
+    ["tests/a.spec.ts", `import { test } from "./fixtures";\nimport { helper } from "./helper";\ntest("a", async () => { process.env.ONLY_IN_A_SPEC; });`],
+    ["tests/helper.ts", `export const helper = () => process.env[name];`],
+    ["tests/setup.ts", `export default async () => { process.env.SETUP_ONLY; };`],
+  ]);
+  const read = (file: string) => {
+    const text = repo.get(file);
+    if (text === undefined) throw new Error(`no ${file}`);
+    return text;
+  };
+  const got = harnessSources({ files: [...repo.keys()], read, config: "playwright.config.ts", specs: ["tests/a.spec.ts"], globalSetups: ["tests/setup.ts"] });
+  assert.deepEqual(got.fixtures, ["tests/fixtures.ts", "tests/setup.ts"]);
+  assert.deepEqual(got.envNames, ["BENCH_ADMIN_TOKEN", "BENCH_URL", "CI", "SETUP_ONLY"]);
+  assert.deepEqual(got.dynamic, []);
+  assert.equal(got.unreadable, false);
+  assert.equal(harnessSources({ files: [], read, config: "missing.config.ts", specs: [], globalSetups: [] }).unreadable, true);
+});
+
+test("harnessJobOf: the app start, the suite's config and setup repo-relative, and the --list's resolved workers, retries and projects (PQA-3201 A2)", () => {
+  const { harnessJobOf } = require("../src/report") as typeof import("../src/report");
+  const env = { workspace: "/repo", app: { start: "npm start", readyUrl: "http://localhost:3000", reset: null } } as never;
+  const list = {
+    config: { configFile: "/repo/e2e/playwright.config.ts", workers: 1, globalSetup: "./setup.ts", globalTeardown: null, projects: [{ name: "chromium", dependencies: [], retries: 2, use: { baseURL: "http://localhost:3000" } }] },
+    suites: [],
+  };
+  const job = harnessJobOf(env, list, "/repo/e2e", ["e2e/a.spec.ts"]);
+  assert.deepEqual(job.appStart, { start: "npm start", readyUrl: "http://localhost:3000" });
+  assert.deepEqual(job.suite, { config: "e2e/playwright.config.ts", specs: ["e2e/a.spec.ts"], globalSetups: ["e2e/setup.ts"] });
+  assert.deepEqual([job.workers, job.retries], [1, [{ project: "chromium", retries: 2 }]]);
+  assert.deepEqual(job.projects, [{ name: "chromium", dependencies: [], use: { baseURL: "http://localhost:3000" } }]);
+  // A project the JSON gave no retries for leaves retries out, never a guess.
+  assert.equal(harnessJobOf(env, { ...list, config: { ...list.config, projects: [{ name: "x" }] } }, "/repo/e2e", []).retries, undefined);
+});
