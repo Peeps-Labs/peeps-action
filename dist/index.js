@@ -1674,6 +1674,51 @@ function settleBuildDir(dir, snapshot) {
 var import_node_child_process3 = require("node:child_process");
 var import_node_fs6 = require("node:fs");
 var import_node_path12 = __toESM(require("node:path"));
+
+// src/evidence/server/request-log.ts
+var isNum = (v) => typeof v === "number" && Number.isFinite(v);
+var isNumOrNull = (v) => v === null || isNum(v);
+function rawLine(v) {
+  if (typeof v !== "object" || v === null) return false;
+  const l = v;
+  return typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs);
+}
+function rawLog(v) {
+  if (typeof v !== "object" || v === null) return false;
+  const l = v;
+  return l.complete === true && typeof l.overflow === "boolean" && Array.isArray(l.uncounted) && l.uncounted.every((u) => typeof u === "string") && isNum(l.inFlight) && Array.isArray(l.lines) && l.lines.every(rawLine);
+}
+function requestLog(started, logs) {
+  const lost = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
+  const lines = [];
+  let probes = 0;
+  let inFlight = 0;
+  let overflow = false;
+  let uncounted = false;
+  let missing = false;
+  for (const pid of started) {
+    const log = logs.get(pid);
+    if (!rawLog(log)) {
+      missing = true;
+      continue;
+    }
+    overflow ||= log.overflow;
+    uncounted ||= log.uncounted.length > 0;
+    inFlight += log.inFlight;
+    for (const { probe: probe2, ...line } of log.lines) {
+      if (probe2) probes++;
+      else lines.push({ pid, ...line });
+    }
+  }
+  if (uncounted) return { ...lost, state: "transport_uncounted", overflow };
+  if (missing || overflow) return { ...lost, overflow };
+  lines.sort((a, b) => a.startMs - b.startMs || a.pid - b.pid);
+  return { state: "ok", lines, probes, inFlight, overflow };
+}
+
+// src/evidence/server/lifecycle.ts
+var PROBE_HEADER = "x-peeps-probe";
+var probe = { [PROBE_HEADER]: "1" };
 var READY_TIMEOUT_MS = 18e4;
 var STOP_TIMEOUT_MS = 3e4;
 var say3 = (line) => console.log(`[peeps] ${line}`);
@@ -1721,9 +1766,17 @@ function readInvocationCoverage(dir, problems) {
       unreadable++;
     }
   }
+  const logs = /* @__PURE__ */ new Map();
+  for (const pid of pids("log-")) {
+    try {
+      logs.set(pid, JSON.parse((0, import_node_fs6.readFileSync)(import_node_path12.default.join(dir, `log-${pid}.json`), "utf8")));
+    } catch {
+    }
+  }
   (0, import_node_fs6.rmSync)(dir, { recursive: true, force: true });
   const covered = [...new Set(names.filter((n) => n.startsWith("coverage-")).map((n) => Number(n.split("-")[1])).filter(Number.isInteger))];
-  return { started: pids("pid-"), taken: pids("taken-"), covered, files, unreadable, problems };
+  const started = pids("pid-");
+  return { started, taken: pids("taken-"), covered, files, unreadable, problems, requests: requestLog(started, logs) };
 }
 async function runInvocation(app, options, tests) {
   const problems = [];
@@ -1737,7 +1790,7 @@ async function runInvocation(app, options, tests) {
   }
   await options.startAfter?.catch(() => void 0);
   try {
-    if ((await fetch(app.readyUrl, { signal: AbortSignal.timeout(2e3) })).ok) {
+    if ((await fetch(app.readyUrl, { headers: probe, signal: AbortSignal.timeout(2e3) })).ok) {
       say3(`something already answers ${app.readyUrl} before the app starts: this ${options.kind} invocation's server evidence reads partial`);
       problems.push("ready_before_start");
     }
@@ -1774,7 +1827,7 @@ async function runInvocation(app, options, tests) {
     async () => {
       if (exited) return true;
       try {
-        return (await fetch(app.readyUrl, { signal: AbortSignal.timeout(5e3) })).ok;
+        return (await fetch(app.readyUrl, { headers: probe, signal: AbortSignal.timeout(5e3) })).ok;
       } catch {
         return false;
       }
@@ -1938,6 +1991,18 @@ function settleBuild(build) {
   if (changed.length > 0) say4(`the app rewrote ${changed.length} built file(s) (${changed.slice(0, 3).join(", ")}): later runs' server evidence reads partial`);
   return changed.length > 0;
 }
+function servedLine(name, coverage) {
+  const log = coverage.requests;
+  if (!log) return null;
+  if (log.state === "request_log_lost") return `${name}: the app's request log was lost${log.overflow ? " (over its cap)" : ""}`;
+  if (log.state === "transport_uncounted") return `${name}: the app took requests Peeps can't count, such as HTTP/2`;
+  const inFlight = log.inFlight > 0 ? `, ${log.inFlight} still in flight at the stop` : "";
+  return `${name}: the app served ${log.lines.length} request(s), ${log.probes} readiness probe(s) left out${inFlight}`;
+}
+var served = (name, coverage) => {
+  const line = servedLine(name, coverage);
+  if (line) say4(line);
+};
 var timing = (name, t) => t && say4(`${name}: reset ${(t.resetMs / 1e3).toFixed(1)} s, ready ${(t.readyMs / 1e3).toFixed(1)} s, tests ${(t.testsMs / 1e3).toFixed(1)} s, stop ${(t.stopMs / 1e3).toFixed(1)} s`);
 async function runAmbient(input2) {
   const invoke = input2.invoke ?? runInvocation;
@@ -1963,7 +2028,9 @@ async function recordServer(input2) {
   const taint = (fp) => ({ ...fp, partial: ["code"], reasons: [...fp.reasons, "build_dir_changed"] });
   let ambient;
   let deferred = () => {
-    ambient = footprint(ambientRun.read());
+    const coverage = ambientRun.read();
+    served("ambient", coverage);
+    ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say4(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
   const flush = () => {
@@ -2004,7 +2071,9 @@ async function recordServer(input2) {
     const read = run.read ?? (() => run.coverage);
     flush();
     deferred = () => {
-      const mapped = footprint(read());
+      const coverage = read();
+      served(label, coverage);
+      const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say4(`${label}: server evidence partial (${own.reasons.join(", ")})`);
       for (const [id, { count, file }] of after) {
@@ -6128,10 +6197,10 @@ function listDir(dir) {
     return [];
   }
 }
-function missingBrowsersMessage(probe, fs) {
-  if (probe.browsers.length === 0) return null;
+function missingBrowsersMessage(probe2, fs) {
+  if (probe2.browsers.length === 0) return null;
   const list = fs.list ?? listDir;
-  const installs = probe.browsers.map((b) => ({ ...b, install: installOf(b.executablePath) }));
+  const installs = probe2.browsers.map((b) => ({ ...b, install: installOf(b.executablePath) }));
   for (const b of installs) {
     if (fs.exists(b.executablePath)) return null;
     if (b.name === "chromium" && b.install) {
@@ -6143,12 +6212,12 @@ function missingBrowsersMessage(probe, fs) {
   const root = installs.find((b) => b.install)?.install?.root;
   const found = root ? list(root).filter((d) => BROWSER_DIR.test(d)).sort() : [];
   const where = root ? found.length > 0 ? ` ${root} has ${found.join(", ")}.` : ` ${root} has no Playwright browsers.` : "";
-  return `Playwright ${probe.version} is installed, but none of its browsers (${expected}) are on this runner.${where} Run the job in mcr.microsoft.com/playwright:v${probe.version}-jammy, the image for your @playwright/test version, or add \`npx playwright install --with-deps\` before the Peeps step. If your Playwright config launches a browser channel such as Chrome, you can ignore this.`;
+  return `Playwright ${probe2.version} is installed, but none of its browsers (${expected}) are on this runner.${where} Run the job in mcr.microsoft.com/playwright:v${probe2.version}-jammy, the image for your @playwright/test version, or add \`npx playwright install --with-deps\` before the Peeps step. If your Playwright config launches a browser channel such as Chrome, you can ignore this.`;
 }
 async function warnIfBrowsersMissing(workingDirectory, platform) {
-  const probe = await probePlaywright(workingDirectory);
-  if (!probe) return;
-  const message = missingBrowsersMessage(probe, { exists: import_node_fs13.existsSync });
+  const probe2 = await probePlaywright(workingDirectory);
+  if (!probe2) return;
+  const message = missingBrowsersMessage(probe2, { exists: import_node_fs13.existsSync });
   if (!message) return;
   console.log(platform === "github" ? `::warning title=Playwright browsers missing::${message}` : `[peeps] warning: ${message}`);
 }

@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spanAt } from "../browser/rules";
 import type { ScriptIndex } from "../fingerprint/rules";
+import type { RequestLog } from "./request-log";
 
 /** One script of a V8 coverage file (`NODE_V8_COVERAGE`), as V8 writes it. */
 export interface V8Script {
@@ -40,6 +41,11 @@ export interface InvocationCoverage {
   unreadable: number;
   /** What went wrong around the app, named: `reset_failed`, `not_ready`, `app_exited`, … */
   problems: string[];
+  /**
+   * Every request the app's processes took (PQA-3201 A1). Not part of the footprint: it is
+   * logged, and only v3 evidence relies on it.
+   */
+  requests?: RequestLog;
 }
 
 export interface ServerFootprint {

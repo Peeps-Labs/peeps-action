@@ -1,6 +1,8 @@
 "use strict";
 
 // src/evidence/server/preload.cjs
+var PROBE_HEADER = "x-peeps-probe";
+var REQUEST_LOG_CAP = 5e4;
 var dir = process.env.PEEPS_SERVER_COVERAGE;
 if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads").isMainThread) {
   const fs = require("node:fs");
@@ -25,11 +27,72 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
     } catch {
     }
   };
+  const lines = [];
+  const uncounted = /* @__PURE__ */ new Set();
+  let inFlight = 0;
+  let overflow = false;
+  const host = (value) => typeof value === "string" ? value.slice(0, 256) : null;
+  const onRequest = (req, res, upgrade) => {
+    if (req.httpVersionMajor !== 1 || !res || typeof res.once !== "function") {
+      uncounted.add(`http${req.httpVersionMajor}`);
+      return;
+    }
+    if (lines.length >= REQUEST_LOG_CAP) {
+      overflow = true;
+      return;
+    }
+    const target = typeof req.url === "string" ? req.url : "";
+    const query = target.indexOf("?");
+    const line = {
+      path: (query === -1 ? target : target.slice(0, query)).slice(0, 2048),
+      forwarded: host(req.headers["x-forwarded-host"]),
+      probe: req.headers[PROBE_HEADER] === "1",
+      startMs: Date.now(),
+      status: null,
+      endMs: null
+    };
+    lines.push(line);
+    inFlight++;
+    let done = false;
+    const end = (finished) => {
+      if (done) return;
+      done = true;
+      inFlight--;
+      line.endMs = Date.now();
+      if (finished) line.status = res.statusCode;
+    };
+    if (!upgrade) res.once("finish", () => end(true));
+    res.once("close", () => end(false));
+  };
+  const net = require("node:net");
+  const emit = net.Server.prototype.emit;
+  net.Server.prototype.emit = function(event, ...args) {
+    try {
+      if (event === "request" || event === "upgrade") onRequest(args[0], args[1], event === "upgrade");
+      else if (event === "session" || event === "stream") uncounted.add("http2");
+    } catch {
+      overflow = true;
+    }
+    return emit.call(this, event, ...args);
+  };
+  const flush = () => {
+    try {
+      const file = path.join(dir, `log-${process.pid}.json`);
+      const tmp = `${file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ complete: true, overflow, uncounted: [...uncounted], inFlight, lines }));
+      fs.renameSync(tmp, file);
+    } catch {
+    }
+  };
   mark("pid");
   process.prependListener("SIGTERM", () => {
     take();
+    flush();
     if (process.listenerCount("SIGTERM") === 1) process.exit(143);
     setTimeout(() => process.exit(143), 5e3).unref();
   });
-  process.on("exit", take);
+  process.on("exit", () => {
+    take();
+    flush();
+  });
 }

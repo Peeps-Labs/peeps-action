@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { fingerprintBuild } from "../src/evidence/fingerprint/rules";
 import type { InvocationCoverage } from "../src/evidence/server/rules";
-import { groupsOf, recordServer, specFilter, type Invoke } from "../src/evidence/server/record";
+import { groupsOf, recordServer, servedLine, specFilter, type Invoke } from "../src/evidence/server/record";
 import { BASE, nextBuild } from "./support/next-build";
 
 const build = nextBuild(BASE);
@@ -202,4 +202,19 @@ test("a run's coverage is mapped while the next run's tests run, never while its
   });
   // ambient's map waits for a's tests, a's for b's; b's after the last run.
   assert.deepEqual(order, ["started ambient", "tests ambient", "started spec", "tests /s/a.spec.ts", "mapped", "started spec", "tests /s/b.spec.ts", "mapped", "mapped"]);
+});
+
+test("each run logs what the app served from its request log, and says when the log can't be trusted (A1)", () => {
+  const base = { started: [1], taken: [1], covered: [1], files: [], unreadable: 0, problems: [] };
+  const line = (path: string, endMs: number | null) => ({ pid: 1, path, forwarded: null, status: endMs === null ? null : 200, startMs: 1, endMs });
+  assert.equal(servedLine("a.spec.ts", base), null, "no log, no line: an app run without the A1 preload");
+  assert.equal(
+    servedLine("a.spec.ts", { ...base, requests: { state: "ok", lines: [line("/a", 2), line("/b", null)], probes: 3, inFlight: 1, overflow: false } }),
+    "a.spec.ts: the app served 2 request(s), 3 readiness probe(s) left out, 1 still in flight at the stop",
+  );
+  assert.equal(servedLine("ambient", { ...base, requests: { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: true } }), "ambient: the app's request log was lost (over its cap)");
+  assert.equal(
+    servedLine("ambient", { ...base, requests: { state: "transport_uncounted", lines: [], probes: 0, inFlight: 0, overflow: false } }),
+    "ambient: the app took requests Peeps can't count, such as HTTP/2",
+  );
 });

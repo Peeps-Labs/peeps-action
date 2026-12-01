@@ -3,7 +3,14 @@
 // while it lives: on SIGTERM, and on any exit that still runs JavaScript. Each process
 // registers first, so one that never took its coverage reads partial. Inert unless the
 // action set both variables to the same directory. Dependency-free, never throws.
+//
+// PQA-3201 A1: it also logs every physical HTTP request the process takes (one line per
+// `request` event, its status and end from the response's `finish`/`close`), and writes the
+// log beside the `taken-` marker at the same moments, tmp then rename, so a log is whole or
+// absent. SIGKILL leaves none. `request-log.ts` reads it; REQUEST_LOG_CAP there is the same.
 "use strict";
+const PROBE_HEADER = "x-peeps-probe";
+const REQUEST_LOG_CAP = 50000;
 const dir = process.env.PEEPS_SERVER_COVERAGE;
 // The main thread only: a worker shares the pid, and its take must not vouch for the main
 // thread's. V8 writes a worker's own coverage when it ends.
@@ -35,13 +42,81 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
       // Not taken: partial.
     }
   };
+  // Every HTTP server is a net.Server (http, https, http2): one wrap sees them all.
+  const lines = [];
+  const uncounted = new Set();
+  let inFlight = 0;
+  let overflow = false;
+  const host = (value) => (typeof value === "string" ? value.slice(0, 256) : null);
+  // One line per physical request. `res` is the response for a `request`; for an `upgrade`
+  // (a WebSocket) it is the socket, and the line ends when the socket closes, with no status.
+  const onRequest = (req, res, upgrade) => {
+    // HTTP/2's compatibility requests share streams on one session: not one request per line.
+    if (req.httpVersionMajor !== 1 || !res || typeof res.once !== "function") {
+      uncounted.add(`http${req.httpVersionMajor}`);
+      return;
+    }
+    if (lines.length >= REQUEST_LOG_CAP) {
+      overflow = true;
+      return;
+    }
+    const target = typeof req.url === "string" ? req.url : "";
+    const query = target.indexOf("?");
+    const line = {
+      path: (query === -1 ? target : target.slice(0, query)).slice(0, 2048),
+      forwarded: host(req.headers["x-forwarded-host"]),
+      probe: req.headers[PROBE_HEADER] === "1",
+      startMs: Date.now(),
+      status: null,
+      endMs: null,
+    };
+    lines.push(line);
+    inFlight++;
+    let done = false;
+    const end = (finished) => {
+      if (done) return;
+      done = true;
+      inFlight--;
+      line.endMs = Date.now();
+      if (finished) line.status = res.statusCode;
+    };
+    if (!upgrade) res.once("finish", () => end(true));
+    res.once("close", () => end(false));
+  };
+  const net = require("node:net");
+  const emit = net.Server.prototype.emit;
+  net.Server.prototype.emit = function (event, ...args) {
+    try {
+      if (event === "request" || event === "upgrade") onRequest(args[0], args[1], event === "upgrade");
+      // An HTTP/2 server's sessions and streams, however the app reads them.
+      else if (event === "session" || event === "stream") uncounted.add("http2");
+    } catch {
+      // A request the log may have missed: the log is refused, as one over its cap is.
+      overflow = true;
+    }
+    return emit.call(this, event, ...args);
+  };
+  const flush = () => {
+    try {
+      const file = path.join(dir, `log-${process.pid}.json`);
+      const tmp = `${file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ complete: true, overflow, uncounted: [...uncounted], inFlight, lines }));
+      fs.renameSync(tmp, file);
+    } catch {
+      // No log: this process's requests read lost, which is safe.
+    }
+  };
   mark("pid");
   process.prependListener("SIGTERM", () => {
     take();
+    flush();
     // A listener replaces Node's default exit on SIGTERM: an app without its own handler
     // ends now, as it would have; one with a handler gets its chance first.
     if (process.listenerCount("SIGTERM") === 1) process.exit(143);
     setTimeout(() => process.exit(143), 5_000).unref();
   });
-  process.on("exit", take);
+  process.on("exit", () => {
+    take();
+    flush();
+  });
 }
