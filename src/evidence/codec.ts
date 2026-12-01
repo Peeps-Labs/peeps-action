@@ -19,11 +19,40 @@
  * over the layers after `partial`, 0 exactly when `partial` is; a fingerprint, and
  * footprints without them, stay version 1, so each value has one encoding.
  * `decodePayload` refuses every other encoding, as Peeps' reader does.
+ *
+ * Version 3 (PQA-3201 verified selection, BUILD-PLAN §2.1) adds sections to both kinds, laid
+ * out in the header of Peeps' `recording-codec.ts`: the fingerprint's routes (closure,
+ * outputs, consumers, flags, stores, guards), admission, closure budget and harness; each
+ * footprints member's bound, isolation, producers and effects, then the inventory,
+ * contracts, invocations and qualification. A value without them keeps its version 1 or 2
+ * encoding. This encodes and decodes version 3 (its golden cases pass both ways), but writes
+ * it only once the writer constant says so and Peeps reads it.
  */
 import type { EvidenceKind } from "./port";
+import {
+  ADMISSION_FLAGS,
+  ALL_ROUTES_CAUSES,
+  GUARD_FLAGS,
+  HARNESS_COMPONENTS,
+  ISOLATION_FLAGS,
+  QUALIFICATION_CAUSES,
+  ROUTE_FLAGS,
+  STORE_ACCESS,
+  type AdmissionFlag,
+  type AttemptIsolation,
+  type HarnessDigest,
+  type InventoryIdentity,
+  type RecordedInvocation,
+  type RecordingQualification,
+  type RouteClosure,
+  type TestBound,
+  type TestEffects,
+} from "./server/bound-types";
 
 /** The newest version this writes; Peeps' preflight says which it reads (`collect.codecVersions`). */
 export const RECORDING_CODEC_VERSION = 2;
+/** The newest version this codec can encode and decode: Peeps' golden fixture's. Writing it waits on the writer above. */
+export const CODEC_FORMAT_VERSION = 3;
 /** In Peeps' order: a bitmask's bit is the index. */
 export const LAYERS = ["browser", "server", "worker_thread", "worker_process", "build", "database"] as const;
 export const EVIDENCE_KINDS: readonly EvidenceKind[] = ["code", "out", "css", "route", "table"];
@@ -45,16 +74,45 @@ export interface RecordedMember {
   /** Version 2: the layers its partial kinds hold for. Absent: every layer. */
   partialLayers?: Layer[];
   tokens: string[];
+  /** Version 3: every one of these, on every member, or none of them. */
+  bound?: TestBound;
+  /** Per attempt, keyed by `(retry, repeatEachIndex)`. */
+  isolation?: AttemptIsolation[];
+  /** The `file:` ids of the producer modules whose output the test follows. */
+  producers?: string[];
+  effects?: TestEffects;
 }
 
 export type RecordingBlob =
-  | { kind: "fingerprint"; entities: FingerprintEntity[]; global: string[] }
+  | {
+      kind: "fingerprint";
+      entities: FingerprintEntity[];
+      global: string[];
+      /** Version 3: all four, or none. One record per `route:` entity, every route. */
+      routes?: RouteClosure[];
+      admission?: AdmissionFlag[];
+      closureBudgetExceeded?: boolean;
+      harness?: HarnessDigest[];
+    }
   | {
       kind: "footprints";
       browser: { name: string; version: string } | null;
       universe: { layers: Layer[]; measured: EvidenceKind[]; loadedFiles: string[]; ambient: string[] };
       members: RecordedMember[];
+      /** Version 3: all four, or none, with every member's version 3 fields. The exact-base inventory. */
+      inventory?: InventoryIdentity[];
+      /** The member runs that are isolation-contract tests. */
+      contracts?: string[];
+      invocations?: RecordedInvocation[];
+      qualification?: RecordingQualification;
     };
+
+type Fingerprint = Extract<RecordingBlob, { kind: "fingerprint" }>;
+type Footprints = Extract<RecordingBlob, { kind: "footprints" }>;
+
+const FINGERPRINT_V3 = ["routes", "admission", "closureBudgetExceeded", "harness"] as const;
+const FOOTPRINTS_V3 = ["inventory", "contracts", "invocations", "qualification"] as const;
+const MEMBER_V3 = ["bound", "isolation", "producers", "effects"] as const;
 
 const MAGIC = [0x50, 0x51, 0x49, 0x52];
 const NO_LAYER = 255;
@@ -72,6 +130,57 @@ function ascending<T>(items: readonly T[], compare: (a: T, b: T) => number, what
   return sorted;
 }
 
+/** Whether `value` carries all of `fields` (true), none (false), or some (refused). */
+function carries(value: object, fields: readonly string[], what: string): boolean {
+  const present = fields.filter((field) => (value as Record<string, unknown>)[field] !== undefined).length;
+  if (present > 0 && present < fields.length) fail(`${what}: some version 3 fields without the rest`);
+  return present > 0;
+}
+
+/** An inventory identity's one dictionary string. */
+export function identityString(identity: InventoryIdentity): string {
+  return JSON.stringify([identity.path, identity.titlePath, identity.project, identity.repeat]);
+}
+
+function identityOf(entry: string): InventoryIdentity {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(entry);
+  } catch {
+    fail("bad identity");
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length !== 4 ||
+    typeof parsed[0] !== "string" ||
+    parsed[0] === "" ||
+    !Array.isArray(parsed[1]) ||
+    !parsed[1].every((title) => typeof title === "string") ||
+    typeof parsed[2] !== "string" ||
+    !Number.isSafeInteger(parsed[3]) ||
+    (parsed[3] as number) < 0
+  )
+    fail("bad identity");
+  const identity: InventoryIdentity = { path: parsed[0], titlePath: parsed[1], project: parsed[2], repeat: parsed[3] as number };
+  if (identityString(identity) !== entry) fail("non-canonical identity");
+  return identity;
+}
+
+/**
+ * Version 3 exactly when the version 3 sections are there; else version 2 exactly when
+ * footprints' members carry partial layers: all of them, or none.
+ */
+function versionOf(value: RecordingBlob): number {
+  if (value.kind === "fingerprint") return carries(value, FINGERPRINT_V3, "fingerprint") ? 3 : 1;
+  const v3 = carries(value, FOOTPRINTS_V3, "footprints");
+  for (const member of value.members) if (carries(member, MEMBER_V3, "member") !== v3) fail("version 3 fields on some members only");
+  const layered = value.members.filter((m) => m.partialLayers !== undefined).length;
+  if (layered > 0 && layered < value.members.length) fail("partial layers on some members only");
+  if (v3 && layered < value.members.length) fail("version 3 members without partial layers");
+  if (v3) return 3;
+  return layered > 0 ? 2 : 1;
+}
+
 function bitmask<T>(vocabulary: readonly T[], values: readonly T[], what: string): number {
   let mask = 0;
   for (const value of values) {
@@ -82,7 +191,13 @@ function bitmask<T>(vocabulary: readonly T[], values: readonly T[], what: string
   return mask;
 }
 
-export function encodePayload(value: RecordingBlob): Uint8Array {
+/**
+ * `version` is what Peeps reads (`Collect.codecVersion`, negotiated at preflight); `writer` is
+ * the newest this job writes (PQA-3201 A2: the negotiated version reaches every serializer).
+ * The payload is the value's one encoding, at the lowest version that holds it; a value that
+ * needs a version above either is refused, never sent.
+ */
+export function encodePayload(value: RecordingBlob, version: number = RECORDING_CODEC_VERSION, writer: number = RECORDING_CODEC_VERSION): Uint8Array {
   const bytes: number[] = [];
   const u8 = (n: number) => bytes.push(n);
   const varint = (n: number) => {
@@ -102,22 +217,33 @@ export function encodePayload(value: RecordingBlob): Uint8Array {
     bytes.push(...utf8);
   };
 
+  const needs = versionOf(value);
+  if (needs > Math.min(version, writer, CODEC_FORMAT_VERSION)) fail(`this value needs version ${needs}; Peeps reads ${version}, this writes ${writer}`);
   const strings =
     value.kind === "fingerprint"
-      ? [...value.entities.flatMap((e) => (e.file === null ? [e.id] : [e.id, e.file])), ...value.global]
-      : [...value.universe.loadedFiles, ...value.universe.ambient, ...value.members.flatMap((m) => m.tokens)];
+      ? [
+          ...value.entities.flatMap((e) => (e.file === null ? [e.id] : [e.id, e.file])),
+          ...value.global,
+          ...(value.routes ?? []).flatMap((r) => [r.id, ...r.closure, ...r.outputs, ...r.consumers, ...r.stores.map((store) => store.id)]),
+        ]
+      : [
+          ...value.universe.loadedFiles,
+          ...value.universe.ambient,
+          ...value.members.flatMap((m) => [...m.tokens, ...(m.bound?.state === "verified" ? m.bound.routes : []), ...(m.producers ?? []), ...(m.effects?.writes ?? []), ...(m.effects?.reads ?? [])]),
+          ...(value.inventory ?? []).map(identityString),
+          ...(value.invocations ?? []).flatMap((invocation) => invocation.excess),
+          ...(value.qualification?.file ? [value.qualification.file] : []),
+        ];
   const dictionary = [...new Set(strings)].sort(byBytes);
   const indexOf = new Map(dictionary.map((entry, index) => [entry, index]));
-  const indexList = (entries: readonly string[]) => {
-    const indexes = [...new Set(entries)].map((e) => indexOf.get(e)!).sort((a, b) => a - b);
+  const gaps = (indexes: readonly number[]) => {
     varint(indexes.length);
     indexes.forEach((index, i) => varint(i === 0 ? index : index - indexes[i - 1]! - 1));
   };
+  const indexList = (entries: readonly string[]) => gaps([...new Set(entries)].map((e) => indexOf.get(e)!).sort((a, b) => a - b));
 
   bytes.push(...MAGIC);
-  const layered = value.kind === "footprints" ? value.members.filter((m) => m.partialLayers !== undefined).length : 0;
-  if (value.kind === "footprints" && layered > 0 && layered < value.members.length) fail("partial layers on some members only");
-  u8(layered > 0 ? 2 : 1);
+  u8(needs);
   u8(value.kind === "fingerprint" ? 1 : 2);
   varint(dictionary.length);
   for (const entry of dictionary) string(entry);
@@ -135,6 +261,47 @@ export function encodePayload(value: RecordingBlob): Uint8Array {
       bytes.push(...Buffer.from(entity.valueHash, "hex"));
     }
     indexList(value.global);
+    if (needs === 3) {
+      const routes = ascending(value.routes!, (a, b) => byBytes(a.id, b.id), "route");
+      varint(routes.length);
+      for (const route of routes) {
+        varint(indexOf.get(route.id)!);
+        indexList(route.closure);
+        indexList(route.outputs);
+        indexList(route.consumers);
+        u8(bitmask(ROUTE_FLAGS, route.flags, "flags"));
+        const stores = ascending(route.stores, (a, b) => byBytes(a.id, b.id), "store");
+        varint(stores.length);
+        stores.forEach((store, i) => {
+          varint(indexOf.get(store.id)! - (i === 0 ? -1 : indexOf.get(stores[i - 1]!.id)!) - 1);
+          const access = STORE_ACCESS.indexOf(store.access);
+          if (access < 0) fail(`store access: unknown ${store.access}`);
+          u8(access);
+        });
+        u8(bitmask(GUARD_FLAGS, route.guards, "guards"));
+      }
+      u8(bitmask(ADMISSION_FLAGS, value.admission!, "admission"));
+      u8(value.closureBudgetExceeded ? 1 : 0);
+      const harness = ascending(
+        value.harness!.map((each) => {
+          const component = HARNESS_COMPONENTS.indexOf(each.component);
+          if (component < 0) fail(`harness: unknown ${each.component}`);
+          return { component, digest: each.digest };
+        }),
+        (a, b) => a.component - b.component,
+        "harness component",
+      );
+      varint(harness.length);
+      for (const each of harness) {
+        u8(each.component);
+        if (each.digest === null) u8(0);
+        else {
+          if (!/^[0-9a-f]{16}$/.test(each.digest)) fail("bad harness digest");
+          u8(1);
+          bytes.push(...Buffer.from(each.digest, "hex"));
+        }
+      }
+    }
     return new Uint8Array(bytes);
   }
 
@@ -164,6 +331,77 @@ export function encodePayload(value: RecordingBlob): Uint8Array {
       u8(bitmask(LAYERS, member.partialLayers, "partialLayers"));
     }
     indexList(member.tokens);
+    if (needs === 3) {
+      const bound = member.bound!;
+      indexList(bound.state === "verified" ? bound.routes : []);
+      if (bound.state === "verified") u8(0);
+      else if (bound.state === "all_routes") {
+        const cause = ALL_ROUTES_CAUSES.indexOf(bound.cause);
+        if (cause < 0) fail(`bound: unknown cause ${bound.cause}`);
+        u8(1);
+        u8(cause);
+      } else if (bound.state === "unqualified") {
+        const cause = QUALIFICATION_CAUSES.indexOf(bound.cause);
+        if (cause < 0) fail(`bound: unknown cause ${bound.cause}`);
+        u8(2);
+        u8(cause);
+      } else fail(`bound: unknown state ${(bound as { state: string }).state}`);
+      const isolation = ascending(member.isolation!, (a, b) => a.retry - b.retry || a.repeatEachIndex - b.repeatEachIndex, "isolation attempt");
+      varint(isolation.length);
+      for (const attempt of isolation) {
+        varint(attempt.retry);
+        varint(attempt.repeatEachIndex);
+        u8(bitmask(ISOLATION_FLAGS, attempt.flags, "isolation"));
+      }
+      indexList(member.producers!);
+      indexList(member.effects!.writes);
+      indexList(member.effects!.reads);
+    }
+  }
+  if (needs === 3) {
+    const position = new Map(members.map((member, i) => [member.run, i]));
+    const runList = (runs: readonly string[], what: string) => {
+      const positions = runs.map((run) => {
+        const at = position.get(run);
+        if (at === undefined) fail(`${what}: run ${run} isn't a member`);
+        return at;
+      });
+      gaps(ascending(positions, (a, b) => a - b, `${what} run`));
+    };
+    indexList(value.inventory!.map(identityString));
+    runList(value.contracts!, "contracts");
+    const invocations = value.invocations!.map((invocation) => {
+      if (invocation.runs.length === 0) fail("an invocation with no runs");
+      return { invocation, first: Math.min(...invocation.runs.map((run) => position.get(run) ?? -1)) };
+    });
+    invocations.sort((a, b) => a.first - b.first);
+    varint(invocations.length);
+    const seen = new Set<string>();
+    for (const { invocation } of invocations) {
+      for (const run of invocation.runs) {
+        if (seen.has(run)) fail(`invocation: run ${run} in two invocations`);
+        seen.add(run);
+      }
+      runList(invocation.runs, "invocation");
+      indexList(invocation.excess);
+      u8(invocation.servedUnexplained ? 1 : 0);
+    }
+    const { cause, run, file } = value.qualification!;
+    if (cause === null) {
+      if (run !== null || file !== null) fail("qualification: a qualified recording names a run or a file");
+      u8(0);
+    } else {
+      const code = QUALIFICATION_CAUSES.indexOf(cause);
+      if (code < 0) fail(`qualification: unknown cause ${cause}`);
+      u8(code + 1);
+    }
+    if (run === null) varint(0);
+    else {
+      const at = position.get(run);
+      if (at === undefined) fail(`qualification: run ${run} isn't a member`);
+      varint(at + 1);
+    }
+    varint(file === null ? 0 : indexOf.get(file)! + 1);
   }
   return new Uint8Array(bytes);
 }
@@ -213,7 +451,7 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
 
   if (Buffer.compare(Buffer.from(raw(MAGIC.length)), Buffer.from(MAGIC)) !== 0) fail("bad magic");
   const version = u8();
-  if (version < 1 || version > RECORDING_CODEC_VERSION) fail(`unknown version ${version}`);
+  if (version < 1 || version > CODEC_FORMAT_VERSION) fail(`unknown version ${version}`);
   const kind = u8();
   if (version === 2 && kind !== 2) fail("a version 2 fingerprint");
   const dictionary: string[] = [];
@@ -251,7 +489,8 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
       if (layer !== NO_LAYER && layer >= LAYERS.length) fail(`unknown layer ${layer}`);
       entities.push({ id: entry(id), file: file === 0 ? null : entry(file - 1), layer: layer === NO_LAYER ? null : LAYERS[layer]!, valueHash: Buffer.from(raw(8)).toString("hex") });
     }
-    value = { kind: "fingerprint", entities, global: indexList() };
+    const global = indexList();
+    value = version === 3 ? { kind: "fingerprint", entities, global, ...readFingerprintV3(u8, varint, raw, entry, indexList) } : { kind: "fingerprint", entities, global };
   } else if (kind === 2) {
     const present = u8();
     if (present > 1) fail("bad browser byte");
@@ -281,15 +520,151 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
       }
       const partialLayers = [...fromBitmask(LAYERS, u8(), "partialLayers")];
       if ((partialLayers.length === 0) !== (partial.length === 0)) fail("partial layers without partial kinds, or the reverse");
-      members.push({ run, attempts, partial, partialLayers, tokens: indexList() });
+      const tokens = indexList();
+      members.push({ run, attempts, partial, partialLayers, tokens, ...(version === 3 ? readMemberV3(u8, varint, indexList) : {}) });
     }
     // With no member to carry partial layers, version 1 is this value's one encoding.
     if (version === 2 && members.length === 0) fail("version 2 footprints with no members");
-    value = { kind: "footprints", browser, universe: { layers: [...layers], measured, loadedFiles, ambient }, members };
+    value = { kind: "footprints", browser, universe: { layers: [...layers], measured, loadedFiles, ambient }, members, ...(version === 3 ? readFootprintsV3(u8, varint, entry, indexList, members) : {}) };
   } else {
     fail(`unknown kind ${kind}`);
   }
   if (at !== bytes.length) fail("trailing bytes");
   if (used.includes(false)) fail("unreferenced dictionary entry");
   return value;
+}
+
+type ReadU8 = () => number;
+type ReadVarint = () => number;
+
+function readFingerprintV3(
+  u8: ReadU8,
+  varint: ReadVarint,
+  raw: (length: number) => Uint8Array,
+  entry: (index: number) => string,
+  indexList: () => string[],
+): Required<Pick<Fingerprint, (typeof FINGERPRINT_V3)[number]>> {
+  const fromBits = <T>(vocabulary: readonly T[], mask: number, what: string): T[] => {
+    if (mask >> vocabulary.length !== 0) fail(`${what}: unknown bit`);
+    return vocabulary.filter((_, index) => (mask & (1 << index)) !== 0);
+  };
+  const routes: RouteClosure[] = [];
+  const count = varint();
+  let previous = -1;
+  for (let i = 0; i < count; i++) {
+    const id = varint();
+    if (id <= previous) fail("routes out of order");
+    previous = id;
+    const closure = indexList();
+    const outputs = indexList();
+    const consumers = indexList();
+    const flags = fromBits(ROUTE_FLAGS, u8(), "flags");
+    const stores: RouteClosure["stores"] = [];
+    let store = -1;
+    const storeCount = varint();
+    for (let s = 0; s < storeCount; s++) {
+      store += varint() + 1;
+      const access = u8();
+      if (access >= STORE_ACCESS.length) fail(`store access: unknown ${access}`);
+      stores.push({ id: entry(store), access: STORE_ACCESS[access]! });
+    }
+    const guards = fromBits(GUARD_FLAGS, u8(), "guards");
+    routes.push({ id: entry(id), closure, outputs, consumers, flags, stores, guards });
+  }
+  const admission = fromBits(ADMISSION_FLAGS, u8(), "admission");
+  const budget = u8();
+  if (budget > 1) fail("bad closure budget byte");
+  const harness: HarnessDigest[] = [];
+  const components = varint();
+  let last = -1;
+  for (let i = 0; i < components; i++) {
+    const component = u8();
+    if (component >= HARNESS_COMPONENTS.length || component <= last) fail(`harness: bad component ${component}`);
+    last = component;
+    const known = u8();
+    if (known > 1) fail("bad harness digest byte");
+    harness.push({ component: HARNESS_COMPONENTS[component]!, digest: known === 1 ? Buffer.from(raw(8)).toString("hex") : null });
+  }
+  return { routes, admission, closureBudgetExceeded: budget === 1, harness };
+}
+
+function readMemberV3(u8: ReadU8, varint: ReadVarint, indexList: () => string[]): Required<Pick<RecordedMember, (typeof MEMBER_V3)[number]>> {
+  const routes = indexList();
+  const state = u8();
+  let bound: TestBound;
+  if (state === 0) bound = { state: "verified", routes };
+  else if (state === 1 || state === 2) {
+    if (routes.length > 0) fail("bound: routes on a bound that isn't verified");
+    const cause = u8();
+    const vocabulary = state === 1 ? ALL_ROUTES_CAUSES : QUALIFICATION_CAUSES;
+    if (cause >= vocabulary.length) fail(`bound: unknown cause ${cause}`);
+    bound = state === 1 ? { state: "all_routes", cause: ALL_ROUTES_CAUSES[cause]! } : { state: "unqualified", cause: QUALIFICATION_CAUSES[cause]! };
+  } else fail(`bound: unknown state ${state}`);
+  const isolation: AttemptIsolation[] = [];
+  const attempts = varint();
+  for (let i = 0; i < attempts; i++) {
+    const retry = varint();
+    const repeatEachIndex = varint();
+    const previous = isolation[i - 1];
+    if (previous && (retry < previous.retry || (retry === previous.retry && repeatEachIndex <= previous.repeatEachIndex))) fail("isolation attempts out of order");
+    const mask = u8();
+    if (mask >> ISOLATION_FLAGS.length !== 0) fail("isolation: unknown bit");
+    isolation.push({ retry, repeatEachIndex, flags: ISOLATION_FLAGS.filter((_, index) => (mask & (1 << index)) !== 0) });
+  }
+  const producers = indexList();
+  const writes = indexList();
+  const reads = indexList();
+  return { bound, isolation, producers, effects: { writes, reads } };
+}
+
+function readFootprintsV3(
+  u8: ReadU8,
+  varint: ReadVarint,
+  entry: (index: number) => string,
+  indexList: () => string[],
+  members: readonly RecordedMember[],
+): Required<Pick<Footprints, (typeof FOOTPRINTS_V3)[number]>> {
+  const runAt = (position: number, what: string) => {
+    if (position >= members.length) fail(`${what}: run past the members`);
+    return members[position]!.run;
+  };
+  const runList = (what: string) => {
+    const runs: number[] = [];
+    let position = -1;
+    const length = varint();
+    for (let i = 0; i < length; i++) runs.push((position += varint() + 1));
+    return runs.map((each) => runAt(each, what));
+  };
+  const inventory = indexList().map(identityOf);
+  const contracts = runList("contracts");
+  const invocations: RecordedInvocation[] = [];
+  const seen = new Set<string>();
+  let first = -1;
+  const count = varint();
+  for (let i = 0; i < count; i++) {
+    const runs = runList("invocation");
+    if (runs.length === 0) fail("an invocation with no runs");
+    for (const run of runs) {
+      if (seen.has(run)) fail(`invocation: run ${run} in two invocations`);
+      seen.add(run);
+    }
+    const at = members.findIndex((member) => member.run === runs[0]);
+    if (at <= first) fail("invocations out of order");
+    first = at;
+    const excess = indexList();
+    const served = u8();
+    if (served > 1) fail("bad served byte");
+    invocations.push({ runs, excess, servedUnexplained: served === 1 });
+  }
+  const code = u8();
+  if (code > QUALIFICATION_CAUSES.length) fail(`qualification: unknown cause ${code}`);
+  const run = varint();
+  const file = varint();
+  if (code === 0 && (run !== 0 || file !== 0)) fail("qualification: a qualified recording names a run or a file");
+  return {
+    inventory,
+    contracts,
+    invocations,
+    qualification: { cause: code === 0 ? null : QUALIFICATION_CAUSES[code - 1]!, run: run === 0 ? null : runAt(run - 1, "qualification"), file: file === 0 ? null : entry(file - 1) },
+  };
 }

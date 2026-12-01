@@ -180,3 +180,21 @@ test("codec 2: each member says which layers its partial holds for; codec 1 does
   const v1 = footprintsRecording(key, { layers: ["browser", "server"], measured: ["code"], members });
   assert.deepEqual(v1.kind === "footprints" && v1.members.map((m) => "partialLayers" in m), [false, false]);
 });
+
+test("the fingerprint upload encodes at the negotiated version: with Peeps reading 3 and the writer at 2, its bytes are today's (PQA-3201 A2)", async () => {
+  const blob = fingerprintRecording(fingerprint, key);
+  const sent = async (codecVersion?: number) => {
+    const transport = fakeTransport({ [FINGERPRINT_PATH]: { uploadId: "up-1" } });
+    await uploadFingerprint(transport, { blob, projectId: "p1", base: "", leg: "", keyVersion: "V1", binding: "x", codecVersion });
+    return Buffer.from(gunzipSync(transport.calls[0]!.body as Buffer)).toString("hex");
+  };
+  const today = Buffer.from(encodePayload(blob)).toString("hex");
+  assert.deepEqual([await sent(), await sent(2), await sent(3)], [today, today, today]);
+});
+
+test("footprints keep each member's partial layers for any reader of 2 or newer (PQA-3201 A2)", () => {
+  const members = [{ run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: ["file:a.ts"], paths: [], partial: ["code" as const], layers: ["browser" as const], reasons: ["x"] }] }];
+  const v3 = footprintsRecording(key, { layers: ["browser"], measured: ["code"], members, codecVersion: 3 });
+  const v2 = footprintsRecording(key, { layers: ["browser"], measured: ["code"], members, codecVersion: 2 });
+  assert.deepEqual(encodePayload(v3, 3), encodePayload(v2, 2));
+});
