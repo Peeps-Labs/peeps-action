@@ -1107,7 +1107,7 @@ function segmentsOf(route) {
 }
 function encodeMatcher(key, route) {
   const out = segmentsOf(route).map((segment) => {
-    if (segment === "*" || segment === "**") return segment;
+    if (segment === "*" || segment === "**" || segment === "*+") return segment;
     if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
     if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
     if (segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment)) return ":id";

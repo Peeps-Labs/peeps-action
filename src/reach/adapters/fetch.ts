@@ -53,6 +53,16 @@ export function requestsIn(file: string, text: string): { paths: string[]; opaqu
   return { paths: [...paths].sort(), opaque };
 }
 
+/** The own-host fetched paths a surface meets through the index the reach uses (tests, A3). */
+export function meetingPaths(paths: readonly string[], surface: string): string[] {
+  const index = new PathIndex<string>();
+  for (const p of paths) {
+    const fetched = fetchedPath(p);
+    if (fetched) index.add(fetched, p);
+  }
+  return index.meeting(surface);
+}
+
 const marksOf = (sym: Sym): Marks => (sym.marks.fetch ??= {}) as Marks;
 const clientsOf = (facts: FileFacts): Set<string> => (facts.data.fetchClients ??= new Set<string>()) as Set<string>;
 
@@ -150,6 +160,11 @@ class PathIndex<T> {
       }
       const segment = want[at]!;
       if (segment === "*" || segment === "**") return collect(node);
+      // One or more segments, then the rest: everything beneath, which `bridges` then checks whole.
+      if (segment === "*+") {
+        for (const child of node.children.values()) collect(child);
+        return;
+      }
       if (segment.startsWith(":")) {
         for (const child of node.children.values()) visit(child, at + 1);
         return;
