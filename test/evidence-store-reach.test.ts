@@ -348,3 +348,16 @@ test("a large web of recursion is walked once per function, not until a budget r
   assert.deepEqual(ONE(files), { "store:process:draft": ACCESS.writer });
   assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`);
 });
+
+test("Peeps' shapes: an enum, a destructured export, a package's names re-exported, a JSON import are not code Peeps can't follow", () => {
+  const files = {
+    "lib/phase.ts": `export enum Phase { A = "a", B = "b" }\n`,
+    "lib/auth.ts": `import { createAuthClient } from "better-auth/react";\nexport const { signIn, useSession } = createAuthClient();\n`,
+    "lib/fs.ts": `export { readFile, writeFile } from "fs/promises";\n`,
+    "lib/en.json": `{ "hello": "Hello" }`,
+    "app/api/x/route.ts": `import { Phase } from "@/lib/phase";\nimport { signIn } from "@/lib/auth";\nimport { writeFile } from "@/lib/fs";\nimport en from "@/lib/en.json";\nexport async function POST() { await signIn(); await writeFile("/tmp/x", en.hello + Phase.A); return new Response(""); }\n`,
+  };
+  assert.deepEqual(ONE(files), { "store:fs": ACCESS.writer });
+  // A namespace over the same re-exports.
+  assert.deepEqual(ONE({ ...files, "app/api/x/route.ts": `import * as fs from "@/lib/fs";\nexport async function GET() { await fs.readFile("/tmp/x"); return new Response(""); }\n` }), { "store:fs": ACCESS.reader });
+});

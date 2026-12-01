@@ -40,6 +40,8 @@ export interface SourceTree {
 }
 
 const LOCAL_SPEC = /^(?:\.|\/|[~@#]\/|#)/;
+/** A file the walk reads as code; anything else an app imports (JSON, CSS, an image) is data, which does nothing. */
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
 
 export interface StoreReachRoute {
   route: string;
@@ -179,6 +181,12 @@ function uniq(vals: readonly Val[]): Val[] {
   return [...seen.values()];
 }
 
+function bindingNamesOf(name: ts.BindingName, out: string[] = []): string[] {
+  if (ts.isIdentifier(name)) out.push(name.text);
+  else for (const element of name.elements) if (ts.isBindingElement(element)) bindingNamesOf(element.name, out);
+  return out;
+}
+
 /** Fold what a dependency does into a summary. */
 const mergeSummary = (into: Summary, from: Summary): void => {
   for (const [store, access] of from.effects) add(into.effects, store, access);
@@ -308,9 +316,20 @@ export class StoreProgram {
         module.decls.set(name, statement);
         if (isDefault(statement)) module.exports.set("default", { local: name });
         else if (exported(statement)) module.exports.set(name, { local: name });
+      } else if (ts.isEnumDeclaration(statement)) {
+        // Data: its members are constants.
+        module.decls.set(statement.name.text, statement);
+        if (exported(statement)) module.exports.set(statement.name.text, { local: statement.name.text });
       } else if (ts.isVariableStatement(statement)) {
         for (const declaration of statement.declarationList.declarations) {
-          if (!ts.isIdentifier(declaration.name)) continue;
+          // `export const { a, b } = make()`: each name holds part of what the initialiser gives.
+          if (!ts.isIdentifier(declaration.name)) {
+            for (const name of bindingNamesOf(declaration.name)) {
+              module.decls.set(name, declaration);
+              if (exported(statement)) module.exports.set(name, { local: name });
+            }
+            continue;
+          }
           const name = declaration.name.text;
           module.decls.set(name, declaration);
           if (exported(statement)) module.exports.set(name, { local: name });
@@ -460,6 +479,33 @@ export class StoreProgram {
     return null;
   }
 
+  /** A name a module re-exports from a package (`export { readFile } from "fs/promises"`), followed through local re-exports. */
+  packageExport(file: string, name: string, seen = new Set<string>()): { spec: string; imported: string } | null {
+    const key = `${file}\0${name}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    const module = this.module(file);
+    if (!module) return null;
+    const entry = module.exports.get(name);
+    if (entry && "local" in entry) {
+      const imported = module.imports.get(entry.local);
+      if (!imported) return null;
+      if (imported.target) return this.packageExport(imported.target, imported.imported, seen);
+      return this.local(imported.spec) ? null : { spec: imported.spec, imported: imported.imported };
+    }
+    if (entry) {
+      const target = this.tree.resolve(file, entry.spec);
+      if (target) return this.packageExport(target, entry.imported, seen);
+      return this.local(entry.spec) ? null : { spec: entry.spec, imported: entry.imported };
+    }
+    for (const spec of module.stars) {
+      const target = this.tree.resolve(file, spec);
+      const hit = target ? this.packageExport(target, name, seen) : null;
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   /**
    * Every name a module exports, through `export *`; `unbounded` when a star's module can't
    * be read, or is a package's: its names are unknown.
@@ -552,7 +598,7 @@ export class StoreProgram {
    * runs for its side effects. One it can't read, or a local import it can't resolve: every store.
    */
   load(file: string, effects: Map<string, StoreAccess>, seen = new Set<string>()): void {
-    if (seen.has(file)) return;
+    if (seen.has(file) || !CODE_FILE.test(file)) return;
     seen.add(file);
     const module = this.module(file);
     if (!module) {
@@ -917,20 +963,28 @@ class FunctionWalk {
         this.unbounded();
         return { kind: "unknown" };
       }
+      // JSON, CSS, an image: data.
+      if (!CODE_FILE.test(binding.target)) return { kind: "unknown" };
       if (binding.imported === "*") {
         if (chain.length === 0) return { kind: "unknown" };
         const hit = this.program.exportOf(binding.target, chain[0]!);
-        if (!hit) return this.missingExport();
+        if (!hit) return this.packageReexport(binding.target, chain[0]!, chain.slice(1));
         if (chain.length === 1) return { kind: "fn", module: hit.module, name: hit.name };
         return { kind: "method", receiver: this.bindingUse(hit), name: chain[chain.length - 1]! };
       }
       const hit = this.program.exportOf(binding.target, binding.imported);
-      if (!hit) return this.missingExport();
+      if (!hit) return this.packageReexport(binding.target, binding.imported, chain);
       if (chain.length === 0) return { kind: "fn", module: hit.module, name: hit.name };
       // A member of a module binding (an object of handlers, a db client): its whole definition runs.
       return { kind: "method", receiver: this.bindingUse(hit), name: chain[chain.length - 1]! };
     }
     return { kind: "global", chain: [name, ...chain] };
+  }
+
+  /** A name the repository re-exports from a package is that package's; one Peeps can't find at all may do anything. */
+  private packageReexport(file: string, name: string, rest: string[]): Callee {
+    const found = this.program.packageExport(file, name);
+    return found ? { kind: "package", spec: found.spec, chain: [found.imported, ...rest] } : this.missingExport();
   }
 
   /** An export Peeps can't find in the repository's code: whatever it is, it may do anything. */
