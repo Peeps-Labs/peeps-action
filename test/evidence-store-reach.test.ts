@@ -361,3 +361,24 @@ test("Peeps' shapes: an enum, a destructured export, a package's names re-export
   // A namespace over the same re-exports.
   assert.deepEqual(ONE({ ...files, "app/api/x/route.ts": `import * as fs from "@/lib/fs";\nexport async function GET() { await fs.readFile("/tmp/x"); return new Response(""); }\n` }), { "store:fs": ACCESS.reader });
 });
+
+test("past its walk budget a program's answer is every store, not a partial one", () => {
+  const files = { ...BENCH, "lib/chain.ts": `export function a() { b(); }\nexport function b() { c(); }\nexport function c() { d(); }\nexport function d() {}\n`, "app/api/x/route.ts": `import { a } from "@/lib/chain";\nexport function POST() { a(); return new Response(""); }\n` };
+  assert.deepEqual(storeReach([route("/x", "app/api/x/route.ts")], sourceTree(files), { maxWalks: 3 })[0]!.stores, [{ id: "store:*", access: ACCESS.writer }]);
+  assert.deepEqual(storeReach([route("/x", "app/api/x/route.ts")], sourceTree(files))[0]!.stores, []);
+});
+
+test("modules that import each other: both load, and their top-level and called code count, whichever route reads first", () => {
+  const files = {
+    ...BENCH,
+    "lib/ca.ts": `import { counters, nextTick } from "./request-counter";\nimport { fromB } from "./cb";\nnextTick(counters(), "a-load");\nexport function fromA() { return fromB(); }\n`,
+    "lib/cb.ts": `import { draftStore } from "./draft-store";\nimport { fromA } from "./ca";\nexport function fromB() { draftStore().text = "b"; }\nexport function viaA() { return fromA(); }\n`,
+    "app/api/p1/route.ts": `import { fromA } from "@/lib/ca";\nexport function POST() { fromA(); return new Response(""); }\n`,
+    "app/api/p2/route.ts": `import { viaA } from "@/lib/cb";\nexport function POST() { viaA(); return new Response(""); }\n`,
+  };
+  const both = { "store:process:draft": ACCESS.writer, "store:process:request-counters": ACCESS.writer };
+  const p1 = route("/p1", "app/api/p1/route.ts");
+  const p2 = route("/p2", "app/api/p2/route.ts");
+  assert.deepEqual(reach(files, [p1, p2]), { "/p1": both, "/p2": both });
+  assert.deepEqual(reach(files, [p2, p1]), { "/p1": both, "/p2": both });
+});

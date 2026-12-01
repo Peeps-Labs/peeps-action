@@ -265,7 +265,14 @@ export class StoreProgram {
   private stack: Array<{ key: string; deps: Set<string> }> = [];
   private walks = 0;
 
-  constructor(private tree: SourceTree) {}
+  private maxWalks: number;
+
+  constructor(
+    private tree: SourceTree,
+    options: { maxWalks?: number } = {},
+  ) {
+    this.maxWalks = options.maxWalks ?? MAX_WALKS;
+  }
 
   /** An unresolved specifier names the repository's own code. */
   local(spec: string): boolean {
@@ -544,7 +551,7 @@ export class StoreProgram {
       for (let i = at + 1; i < this.stack.length; i++) this.stack[i]!.deps.add(key);
       return emptySummary();
     }
-    if (++this.walks > MAX_WALKS) return unboundedSummary();
+    if (++this.walks > this.maxWalks) return unboundedSummary();
     this.running.add(key);
     const frame = { key, deps: new Set<string>() };
     this.stack.push(frame);
@@ -1229,8 +1236,8 @@ const entryNames = (program: StoreProgram, file: string): { names: string[]; unb
 };
 
 /** Stores and their access for every route, in the order given; each route's stores sorted by id. */
-export function storeReach(routes: readonly StoreReachRoute[], tree: SourceTree): RouteStores[] {
-  const program = new StoreProgram(tree);
+export function storeReach(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): RouteStores[] {
+  const program = new StoreProgram(tree, options);
   return routes.map((route) => {
     const effects = new Map<string, StoreAccess>();
     for (const file of route.entries) {
