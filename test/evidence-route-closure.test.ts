@@ -205,6 +205,7 @@ function nodeProxy(source: string) {
     files.set("server/chunks/[root-of-the-server]__proxy._.js.map", proxy.map);
     files.set("server/middleware.js", `var R=require("./chunks/[turbopack]_runtime.js")("server/middleware.js")\nR.c("server/chunks/[root-of-the-server]__proxy._.js")\nR.m(489997)\nmodule.exports=R.m(489997).exports\n`);
     files.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: {}, sortedMiddleware: [], functions: {} }));
+    files.set("server/functions-config-manifest.json", JSON.stringify({ version: 1, functions: { "/_middleware": { runtime: "nodejs", matchers: [{ regexp: "^/.*$", originalSource: "/:path*" }] } } }));
   };
 }
 
@@ -213,4 +214,9 @@ test("Next 16's Node proxy, an empty middleware manifest beside server/middlewar
   assert.deepEqual(closures(build(nodeProxy("proxy.ts"))).admission, ["proxy"]);
   assert.deepEqual(closures(build(nodeProxy("src/middleware.ts"))).admission, ["middleware"]);
   assert.deepEqual(closures(build(nodeProxy("src/proxy.ts"))).routes, []);
+});
+
+test("functions-config-manifest's /_middleware alone says a Node handler runs before every route, even with its entry unreadable", () => {
+  const all = closures(build((f) => f.set("server/functions-config-manifest.json", JSON.stringify({ version: 1, functions: { "/_middleware": { runtime: "nodejs" }, "/api/x": { maxDuration: 60 } } }))));
+  assert.deepEqual([all.routes, all.admission], [[], ["middleware"]]);
 });

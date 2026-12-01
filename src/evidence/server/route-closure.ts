@@ -173,6 +173,11 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   // (next 16.4.3, Turbopack, `src/proxy.ts`). Whose code it runs says proxy or middleware;
   // either refuses route mode, and proxy also keeps today's union (decision 3).
   const nodeHandler = input.read("server/middleware.js");
+  // Its functions config names it too, as `/_middleware` (Peeps' own build: runtime nodejs).
+  const functionsConfig = json(input.read, "server/functions-config-manifest.json");
+  if (functionsConfig.unreadable) unreadable();
+  const configured = isRecord(functionsConfig.value) && isRecord(functionsConfig.value.functions) && "/_middleware" in functionsConfig.value.functions;
+  if (configured && nodeHandler === null) admitted.add("middleware");
   if (nodeHandler !== null) {
     const sources = new Set<string>();
     const scripts = ["server/middleware.js", ...[...nodeHandler.matchAll(/\bR\.c\("([^"]+)"\)/g)].map((m) => m[1]!)];
