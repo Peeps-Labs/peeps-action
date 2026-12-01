@@ -115,3 +115,22 @@ test("every payload Peeps refuses is refused here too", () => {
   assert.ok(golden.invalid.length > 0);
   for (const row of golden.invalid) assert.throws(() => decodePayload(Buffer.from(row.payloadHex, "hex")), /recording codec/, row.name);
 });
+
+test("the negotiated version is threaded in, and caps at the writer: with Peeps reading 3, every payload is today's bytes (PQA-3201 A2)", () => {
+  const fingerprint: RecordingBlob = { kind: "fingerprint", entities: [{ id: "fn:b", file: "file:a", layer: "browser", valueHash: "0102030405060708" }], global: ["file:a"] };
+  const footprints = (layered: boolean): RecordingBlob => ({
+    kind: "footprints",
+    browser: null,
+    universe: { layers: ["browser"], measured: ["code"], loadedFiles: [], ambient: [] },
+    members: [{ run: "r1", attempts: [{ retry: 0, passed: true }], partial: ["code"], ...(layered ? { partialLayers: ["browser" as const] } : {}), tokens: ["file:a"] }],
+  });
+  for (const value of [fingerprint, footprints(false), footprints(true)]) {
+    const today = Buffer.from(encodePayload(value)).toString("hex");
+    for (const negotiated of [2, 3]) assert.equal(Buffer.from(encodePayload(value, negotiated)).toString("hex"), today, `negotiated ${negotiated}`);
+  }
+  assert.equal(encodePayload(footprints(true), 3)[4], 2, "the writer is still 2");
+  assert.equal(RECORDING_CODEC_VERSION, 2);
+  // A value only a newer version encodes isn't sent to a reader that can't read it.
+  assert.throws(() => encodePayload(footprints(true), 1), /needs version 2/);
+  assert.equal(Buffer.from(encodePayload(footprints(false), 1)).toString("hex"), Buffer.from(encodePayload(footprints(false))).toString("hex"));
+});

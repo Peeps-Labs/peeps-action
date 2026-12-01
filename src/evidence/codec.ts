@@ -82,7 +82,13 @@ function bitmask<T>(vocabulary: readonly T[], values: readonly T[], what: string
   return mask;
 }
 
-export function encodePayload(value: RecordingBlob): Uint8Array {
+/**
+ * `version` is what Peeps reads (`Collect.codecVersion`, negotiated at preflight); the payload
+ * is written at the lowest version that encodes the value, never above it or the writer
+ * (PQA-3201 A2: the negotiated version reaches every serializer, so a newer writer's sections
+ * go only to a reader that takes them).
+ */
+export function encodePayload(value: RecordingBlob, version: number = RECORDING_CODEC_VERSION): Uint8Array {
   const bytes: number[] = [];
   const u8 = (n: number) => bytes.push(n);
   const varint = (n: number) => {
@@ -117,7 +123,9 @@ export function encodePayload(value: RecordingBlob): Uint8Array {
   bytes.push(...MAGIC);
   const layered = value.kind === "footprints" ? value.members.filter((m) => m.partialLayers !== undefined).length : 0;
   if (value.kind === "footprints" && layered > 0 && layered < value.members.length) fail("partial layers on some members only");
-  u8(layered > 0 ? 2 : 1);
+  const needs = layered > 0 ? 2 : 1;
+  if (needs > Math.min(version, RECORDING_CODEC_VERSION)) fail(`this value needs version ${needs}; Peeps reads ${version}`);
+  u8(needs);
   u8(value.kind === "fingerprint" ? 1 : 2);
   varint(dictionary.length);
   for (const entry of dictionary) string(entry);

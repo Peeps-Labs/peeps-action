@@ -49,14 +49,14 @@ export interface FootprintsInput {
   ambient?: string[];
   /** The browser build that recorded: recording metadata, never the binding. */
   browser?: { name: string; version: string } | null;
-  /** The codec version Peeps reads (`Collect.codecVersion`): 2 says each member's partial layers. */
+  /** The codec version Peeps reads (`Collect.codecVersion`): 2 and newer say each member's partial layers. */
   codecVersion?: number;
 }
 
 export function footprintsRecording(key: Buffer, input: FootprintsInput): RecordingBlob {
   const members: RecordedMember[] = input.members.map(({ run, attempts, evidence }) => {
     // No evidence from any collector proves nothing: every measured kind is unknown.
-    const layered = input.codecVersion === 2;
+    const layered = (input.codecVersion ?? 1) >= 2;
     if (evidence.length === 0) return { run, attempts, partial: [...input.measured], ...(layered && input.measured.length > 0 ? { partialLayers: [...LAYERS] } : layered ? { partialLayers: [] } : {}), tokens: [] };
     const union = unionEvidence(evidence);
     return { run, attempts, partial: union.partial, ...(layered ? { partialLayers: union.layers ?? [] } : {}), tokens: evidenceTokens(key, union) };

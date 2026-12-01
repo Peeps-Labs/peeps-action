@@ -778,7 +778,7 @@ function bitmask(vocabulary, values, what) {
   }
   return mask;
 }
-function encodePayload(value) {
+function encodePayload(value, version = RECORDING_CODEC_VERSION) {
   const bytes = [];
   const u8 = (n) => bytes.push(n);
   const varint = (n) => {
@@ -808,7 +808,9 @@ function encodePayload(value) {
   bytes.push(...MAGIC);
   const layered = value.kind === "footprints" ? value.members.filter((m) => m.partialLayers !== void 0).length : 0;
   if (value.kind === "footprints" && layered > 0 && layered < value.members.length) fail("partial layers on some members only");
-  u8(layered > 0 ? 2 : 1);
+  const needs = layered > 0 ? 2 : 1;
+  if (needs > Math.min(version, RECORDING_CODEC_VERSION)) fail(`this value needs version ${needs}; Peeps reads ${version}`);
+  u8(needs);
   u8(value.kind === "fingerprint" ? 1 : 2);
   varint(dictionary.length);
   for (const entry of dictionary) string(entry);
@@ -965,7 +967,7 @@ function fingerprintRecording(fingerprint, key) {
 }
 function footprintsRecording(key, input2) {
   const members = input2.members.map(({ run, attempts, evidence }) => {
-    const layered = input2.codecVersion === 2;
+    const layered = (input2.codecVersion ?? 1) >= 2;
     if (evidence.length === 0) return { run, attempts, partial: [...input2.measured], ...layered && input2.measured.length > 0 ? { partialLayers: [...LAYERS] } : layered ? { partialLayers: [] } : {}, tokens: [] };
     const union = unionEvidence(evidence);
     return { run, attempts, partial: union.partial, ...layered ? { partialLayers: union.layers ?? [] } : {}, tokens: evidenceTokens(key, union) };
@@ -999,13 +1001,13 @@ function peepsTransport(peepsUrl, token) {
     postJson: (path25, body, timeoutMs) => send(path25, JSON.stringify(body), "application/json", timeoutMs)
   };
 }
-function gzipRecording(blob) {
-  return (0, import_node_zlib.gzipSync)(encodePayload(blob));
+function gzipRecording(blob, codecVersion) {
+  return (0, import_node_zlib.gzipSync)(encodePayload(blob, codecVersion));
 }
 var say = (message) => console.log(`[peeps] ${message}`);
 async function uploadFingerprint(transport, input2, log = say) {
   try {
-    const payload = encodePayload(input2.blob);
+    const payload = encodePayload(input2.blob, input2.codecVersion);
     const digest = (0, import_node_crypto4.createHash)("sha256").update(payload).digest("hex");
     const bytes = (0, import_node_zlib.gzipSync)(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the fingerprint is ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
@@ -1025,7 +1027,7 @@ async function uploadEvidence(transport, input2, log = say) {
   try {
     if (input2.members.length > MAX_MEMBERS) throw new Error(`${input2.members.length} tests, over ${MAX_MEMBERS}`);
     const blob = footprintsRecording(input2.key, { layers: input2.layers, measured: input2.measured, loadedFiles: input2.loadedFiles, ambient: input2.ambient, browser: input2.browser, members: input2.members, codecVersion: input2.codecVersion });
-    const bytes = gzipRecording(blob);
+    const bytes = gzipRecording(blob, input2.codecVersion);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the footprints are ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     await transport.postBytes(`${evidencePath(input2.batchId)}?protocolVersion=${PROTOCOL_VERSION}`, bytes, UPLOAD_TIMEOUT_MS);
     return true;
@@ -1079,7 +1081,7 @@ async function prepareImpact(input2, log = say2) {
   const projects = [];
   for (const collect of asked) {
     const blob = fingerprintRecording(fingerprint, collect.key);
-    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion) }, log);
+    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }
   return projects.length > 0 ? { fingerprint, projects } : null;

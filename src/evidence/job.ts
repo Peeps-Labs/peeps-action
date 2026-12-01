@@ -98,7 +98,7 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
   const projects: PreparedProject[] = [];
   for (const collect of asked) {
     const blob = fingerprintRecording(fingerprint, collect.key);
-    const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion) }, log);
+    const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }
   return projects.length > 0 ? { fingerprint, projects } : null;
