@@ -178,7 +178,7 @@ test("the client chunks and stylesheets a client reference manifest names are in
 
 test("requestsIn: a source's literal requests are paths, from the server or a client; one it can't read is opaque", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
-  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/:id/edit"], opaque: false });
+  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/*+/edit"], opaque: false });
   assert.deepEqual(requestsIn("b.tsx", `"use client";\nexport function B() { axios.post("/api/save"); }`), { paths: ["/api/save"], opaque: false });
   assert.deepEqual(requestsIn("c.ts", `export function C(url: string) { return fetch(url); }`), { paths: [], opaque: true });
   // A `.get` on something not proven a client is no request, as the reach reads it.
@@ -251,4 +251,11 @@ test("the closure budget counts distinct ids plus each route's set references, n
   assert.equal(closures(build(), undefined, measure).closureBudgetExceeded, false);
   assert.equal(closures(build(), undefined, measure - 1).closureBudgetExceeded, true);
   assert.ok(measure <= perRoute + all.routes.length);
+});
+
+test("a consumer whose request folds to *+ still consumes the deeper route it may reach (A3)", () => {
+  const requests = new Map<string, RouteRequests>([["src/app/api/items/route.ts", { paths: ["/w/*+"], opaque: false }]]);
+  const all = closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js", "/w/deep/er/page": "app/w/deep/er/page.js" }))), requests);
+  assert.deepEqual(route(all, "route:/w/deep/er").consumers, ["route:/api/items"]);
+  assert.deepEqual(route(all, "route:/w").consumers, [], "*+ needs a segment");
 });

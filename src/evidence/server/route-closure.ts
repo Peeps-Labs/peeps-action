@@ -20,7 +20,7 @@
  */
 import path from "node:path/posix";
 import { nextEntry } from "../../reach/adapters/next";
-import { surfaceMeetsPath } from "../../reach/match";
+import { surfaceMeetsFetched } from "../../reach/match";
 import type { BuildInput, Fingerprint, ScriptIndex } from "../fingerprint/rules";
 import type { AdmissionFlag, RouteBuild, RouteClosures, RouteFlag } from "./bound-types";
 import { closureSetsOf } from "./closure-sets";
@@ -266,7 +266,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
       if (requests.opaque) opaque.add(id);
       for (const target of routes) {
         if (target.id === id || target.pattern === null) continue;
-        if (requests.paths.some((p) => surfaceMeetsPath(target.pattern!, p))) consumers.get(target.id)!.add(id);
+        if (requests.paths.some((p) => surfaceMeetsFetched(target.pattern!, p))) consumers.get(target.id)!.add(id);
       }
     }
   }

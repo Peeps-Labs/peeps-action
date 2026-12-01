@@ -70,3 +70,34 @@ test("and on the indexed lookup the reach uses for fetched paths (A3)", () => {
     assert.equal(meetingPaths([row.path], row.matcher).length > 0, row.meets, `${row.matcher} ~ ${row.path} (indexed)`);
   }
 });
+
+const intersections = (JSON.parse(readFileSync(path.join(__dirname, "fixtures/evidence/route-match.vectors.json"), "utf8")) as { patternsIntersect: Array<{ a: string; b: string; intersect: boolean }> }).patternsIntersect;
+
+test("Peeps' patternsIntersect vectors hold on the action's copy, both ways round (A3)", async () => {
+  const { patternsIntersect } = await import("../src/reach/match");
+  assert.equal(intersections.length, 17);
+  for (const row of intersections) {
+    assert.equal(patternsIntersect(row.a, row.b), row.intersect, `${row.a} ∩ ${row.b}`);
+    assert.equal(patternsIntersect(row.b, row.a), row.intersect, `${row.b} ∩ ${row.a}`);
+  }
+});
+
+test("property: a fetched path folded to *+ meets every surface its :id fold met (A3: the repair only widens)", async () => {
+  const { surfaceMeetsFetched } = await import("../src/reach/match");
+  const words = ["c", "a", "timing", "fleet-status", "x", "y"];
+  const pick = (seed: number, n: number) => words[(seed * 7 + n * 13) % words.length]!;
+  let checked = 0;
+  for (let seed = 0; seed < 400; seed++) {
+    const length = 1 + (seed % 4);
+    const surfaceSegs = Array.from({ length: 1 + ((seed >> 2) % 4) }, (_, i) => (i % 3 === 2 ? ":p" : (seed >> i) % 5 === 0 ? "*" : pick(seed, i)));
+    const pathSegs = Array.from({ length }, (_, i) => ((seed >> (i + 1)) % 3 === 0 ? ":id" : pick(seed + 1, i)));
+    const surface = `/${surfaceSegs.join("/")}`;
+    const folded = `/${pathSegs.join("/")}`;
+    const widened = `/${pathSegs.map((s) => (s === ":id" ? "*+" : s)).join("/")}`;
+    if (surfaceMeetsPath(surface, folded)) {
+      checked++;
+      assert.ok(surfaceMeetsFetched(surface, widened), `${surface} met ${folded} but not ${widened}`);
+    }
+  }
+  assert.ok(checked > 20, `only ${checked} meets checked`);
+});
