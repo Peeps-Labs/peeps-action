@@ -166,6 +166,10 @@ type Callee =
 
 const emptySummary = (): Summary => ({ effects: new Map(), writesParams: new Set(), escapesParams: new Set(), returns: [], paramCalls: new Map() });
 const unboundedSummary = (): Summary => ({ ...emptySummary(), effects: new Map([[ALL_STORES, "writer" as StoreAccess]]) });
+/** Fold what a dependency does into a summary. */
+const mergeSummary = (into: Summary, from: Summary): void => {
+  for (const [store, access] of from.effects) add(into.effects, store, access);
+};
 const storeOfClient = (spec: string): string | null => CLIENT_SPECS.find(([pattern]) => pattern.test(spec))?.[1] ?? null;
 
 const unwrap = (node: ts.Expression): ts.Expression => {
@@ -233,10 +237,11 @@ function seedOf(create: ts.Expression | undefined, module: Module): Seed | null 
 /** The app's code as a program: modules parsed on first use, function summaries memoised. */
 export class StoreProgram {
   private modules = new Map<string, Module | null>();
-  private summaries = new Map<string, Summary>();
+  /** Each walk's own result, and the keys it re-entered while they ran: their effects are its too. */
+  private summaries = new Map<string, { own: Summary; deps: Set<string> }>();
   private running = new Set<string>();
   /** The keys being walked, outermost first, each with the keys above it re-entered: a frame that met one isn't complete. */
-  private stack: Array<{ key: string; incomplete: boolean }> = [];
+  private stack: Array<{ key: string; deps: Set<string> }> = [];
   private walks = 0;
 
   constructor(private tree: SourceTree) {}
@@ -467,31 +472,58 @@ export class StoreProgram {
   }
 
   /**
-   * One memoised walk. A key re-entered while it runs reads as nothing that turn, so every
-   * frame above it is incomplete and is not kept: the next read walks it again, and the
-   * answer doesn't depend on which route asked first. Past MAX_WALKS: every store.
+   * One memoised walk, once per key. A key re-entered while it runs reads as nothing that
+   * turn, and every frame above it records that it depends on the key. A read adds the
+   * effects of every key it depends on, transitively, once they are known: so a recursion's
+   * effects reach each function in it, whichever route asked first. Parameter flows through
+   * a recursive call are not followed. Past MAX_WALKS (a safety net): every store.
    */
   private memo(key: string, walk: () => Summary): Summary {
-    const known = this.summaries.get(key);
-    if (known) return known;
+    if (this.summaries.has(key)) return this.closed(key);
     if (this.running.has(key)) {
       const at = this.stack.findIndex((frame) => frame.key === key);
-      for (let i = at + 1; i < this.stack.length; i++) this.stack[i]!.incomplete = true;
+      for (let i = at + 1; i < this.stack.length; i++) this.stack[i]!.deps.add(key);
       return emptySummary();
     }
     if (++this.walks > MAX_WALKS) return unboundedSummary();
     this.running.add(key);
-    const frame = { key, incomplete: false };
+    const frame = { key, deps: new Set<string>() };
     this.stack.push(frame);
-    let result: Summary;
+    let own: Summary;
     try {
-      result = walk();
+      own = walk();
     } finally {
       this.stack.pop();
       this.running.delete(key);
     }
-    if (!frame.incomplete) this.summaries.set(key, result);
-    return result;
+    frame.deps.delete(key);
+    this.summaries.set(key, { own, deps: frame.deps });
+    return this.closed(key);
+  }
+
+  /** A key's summary with what it depends on folded in; kept once every dependency is known. */
+  private closed(key: string): Summary {
+    const entry = this.summaries.get(key)!;
+    if (entry.deps.size === 0) return entry.own;
+    const merged: Summary = { ...entry.own, effects: new Map(entry.own.effects) };
+    const seen = new Set([key]);
+    const queue = [...entry.deps];
+    let open = false;
+    while (queue.length > 0) {
+      const dep = queue.pop()!;
+      if (seen.has(dep)) continue;
+      seen.add(dep);
+      const found = this.summaries.get(dep);
+      // Still running: an ancestor of this walk, which holds its own effects.
+      if (!found) {
+        open = true;
+        continue;
+      }
+      mergeSummary(merged, found.own);
+      queue.push(...found.deps);
+    }
+    if (!open) this.summaries.set(key, { own: merged, deps: new Set() });
+    return merged;
   }
 
   /** What calling `name` in `module` does. */
