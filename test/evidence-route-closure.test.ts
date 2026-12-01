@@ -231,3 +231,24 @@ test("Next's own error pages are no route and not unplaced; a routable _ folder 
   assert.deepEqual(all.unplaced, []);
   assert.deepEqual(all.routes.map((r) => r.id), ["route:/_bench", "route:/sso"]);
 });
+
+test("under a proxy no closure is read at all: a route's unreadable trace isn't even opened (fingerprint budget)", () => {
+  let traces = 0;
+  const files = build(nodeProxy("src/proxy.ts"));
+  const read = (file: string) => (file.endsWith(".nft.json") && traces++, files.get(file) ?? null);
+  const fingerprint = fingerprintBuild({ files: [...files.keys()], read: (f) => files.get(f) ?? null, sourcePrefix: "" });
+  const all = routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint });
+  assert.deepEqual([all.routes, all.admission, traces], [[], ["proxy"], 0]);
+});
+
+test("the closure budget counts distinct ids plus each route's set references, not ids once per route", () => {
+  // Three routes; the whole build holds few distinct ids, so a budget of distinct + references fits where a per-route sum wouldn't.
+  const all = closures(build());
+  const perRoute = all.routes.reduce((n, r) => n + r.closure.length, 0);
+  const { closureSetsOf } = require("../src/evidence/server/closure-sets") as typeof import("../src/evidence/server/closure-sets");
+  const { sets, byRoute } = closureSetsOf(all.routes.map((r) => r.closure));
+  const measure = sets.reduce((n, s) => n + s.length, 0) + byRoute.reduce((n, r) => n + r.length, 0);
+  assert.equal(closures(build(), undefined, measure).closureBudgetExceeded, false);
+  assert.equal(closures(build(), undefined, measure - 1).closureBudgetExceeded, true);
+  assert.ok(measure <= perRoute + all.routes.length);
+});

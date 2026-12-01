@@ -23,6 +23,7 @@ import { nextEntry } from "../../reach/adapters/next";
 import { surfaceMeetsPath } from "../../reach/match";
 import type { BuildInput, Fingerprint, ScriptIndex } from "../fingerprint/rules";
 import type { AdmissionFlag, RouteBuild, RouteClosures, RouteFlag } from "./bound-types";
+import { closureSetsOf } from "./closure-sets";
 
 /** The own-host addresses one source file requests, as the reach scanner reads them. */
 export interface RouteRequests {
@@ -143,6 +144,55 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const files = new Set(input.files);
   const routes = entries(input, unreadable);
 
+  const middleware = json(input.read, "server/middleware-manifest.json");
+  if (middleware.unreadable) unreadable();
+  if (isRecord(middleware.value)) {
+    const handlers = isRecord(middleware.value.middleware) ? Object.values(middleware.value.middleware) : [];
+    for (const handler of handlers) {
+      const name = isRecord(handler) ? handler.name : undefined;
+      if (name === "proxy" || (isRecord(handler) && Array.isArray(handler.files) && handler.files.some((f) => typeof f === "string" && /(?:^|\/)proxy\.js$/.test(f)))) admitted.add("proxy");
+      else admitted.add("middleware");
+    }
+  }
+  // Next 16 on Node (the default for `proxy.ts`) writes no middleware manifest entry: the
+  // handler is `server/middleware.js`, loading its chunks. Verified on Peeps' own build
+  // (next 16.4.3, Turbopack, `src/proxy.ts`). Whose code it runs says proxy or middleware;
+  // either refuses route mode, and proxy also keeps today's union (decision 3).
+  const nodeHandler = input.read("server/middleware.js");
+  // Its functions config names it too, as `/_middleware` (Peeps' own build: runtime nodejs).
+  const functionsConfig = json(input.read, "server/functions-config-manifest.json");
+  if (functionsConfig.unreadable) unreadable();
+  const configured = isRecord(functionsConfig.value) && isRecord(functionsConfig.value.functions) && "/_middleware" in functionsConfig.value.functions;
+  if (configured && nodeHandler === null) admitted.add("middleware");
+  if (nodeHandler !== null) {
+    const sources = new Set<string>();
+    const scripts = ["server/middleware.js", ...[...nodeHandler.matchAll(/\bR\.c\("([^"]+)"\)/g)].map((m) => m[1]!)];
+    for (const file of scripts) for (const span of fingerprint.scripts.get(file)?.spans ?? []) if (span.source) sources.add(span.source);
+    const prefix = input.sourcePrefix ? `${input.sourcePrefix}/` : "";
+    const named = (name: string) => [...sources].some((source) => new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:src/)?${name}\\.(?:[cm]?[jt]sx?)$`).test(source));
+    admitted.add(named("proxy") ? "proxy" : "middleware");
+  }
+  // What the build admits.
+  const config = json(input.read, "required-server-files.json");
+  if (config.unreadable) unreadable();
+  const next = isRecord(config.value) && isRecord(config.value.config) ? config.value.config : {};
+  const experimental = isRecord(next.experimental) ? next.experimental : {};
+  if ([next.outputFileTracingIncludes, next.outputFileTracingExcludes, experimental.outputFileTracingIncludes, experimental.outputFileTracingExcludes].some(nonEmpty)) admitted.add("tracing_config");
+  const routing = json(input.read, "routes-manifest.json");
+  if (routing.unreadable) unreadable();
+  if (isRecord(routing.value)) {
+    const { basePath, rewrites, i18n } = routing.value;
+    if ((typeof basePath === "string" && basePath !== "") || (Array.isArray(rewrites) ? rewrites.length > 0 : isRecord(rewrites) && Object.values(rewrites).some(nonEmpty)) || isRecord(i18n)) admitted.add("routing_config");
+  }
+  if (!files.has("server/app-paths-manifest.json") && !files.has("server/pages-manifest.json")) unreadable();
+
+  // In ADMISSION_FLAGS' order, as the codec's bitmask reads back; read again at the end, once every trace is.
+  const admissionNow = () => (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config"] as const).filter((flag) => admitted.has(flag));
+  const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
+  // Middleware or a proxy runs before every route: route mode is refused, so no closure is
+  // read or written (its cost stays out of the fingerprint's budget).
+  if (admitted.has("middleware") || admitted.has("proxy")) return { routes: [], admission: admissionNow(), closureBudgetExceeded: false, unplaced };
+
   // Closures.
   const closures = new Map<string, Set<string>>();
   for (const entry of routes) {
@@ -165,43 +215,17 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     }
     closures.set(entry.id, closure);
   }
-  const middleware = json(input.read, "server/middleware-manifest.json");
-  if (middleware.unreadable) unreadable();
-  if (isRecord(middleware.value)) {
-    const handlers = isRecord(middleware.value.middleware) ? Object.values(middleware.value.middleware) : [];
-    for (const handler of handlers) {
-      const name = isRecord(handler) ? handler.name : undefined;
-      if (name === "proxy" || (isRecord(handler) && Array.isArray(handler.files) && handler.files.some((f) => typeof f === "string" && /(?:^|\/)proxy\.js$/.test(f)))) admitted.add("proxy");
-      else admitted.add("middleware");
-    }
-    // An edge route's chunks are the ones its function entry names, keyed by its app path (`/api/x/route`).
-    const functions = isRecord(middleware.value.functions) ? middleware.value.functions : {};
-    for (const [page, fn] of Object.entries(functions)) {
-      const id = routes.find((e) => e.file === `server/app${page}.js`)?.id;
-      const closure = id ? closures.get(id) : undefined;
-      if (!closure || !isRecord(fn) || !Array.isArray(fn.files)) continue;
-      for (const file of fn.files) if (typeof file === "string") keysOf(fingerprint.scripts.get(file), closure);
-    }
+  // An edge route's chunks are the ones its function entry names, keyed by its app path (`/api/x/route`).
+  const edgeFunctions = isRecord(middleware.value) && isRecord(middleware.value.functions) ? middleware.value.functions : {};
+  for (const [page, fn] of Object.entries(edgeFunctions)) {
+    const id = routes.find((e) => e.file === `server/app${page}.js`)?.id;
+    const closure = id ? closures.get(id) : undefined;
+    if (!closure || !isRecord(fn) || !Array.isArray(fn.files)) continue;
+    for (const file of fn.files) if (typeof file === "string") keysOf(fingerprint.scripts.get(file), closure);
   }
-  // Next 16 on Node (the default for `proxy.ts`) writes no middleware manifest entry: the
-  // handler is `server/middleware.js`, loading its chunks. Verified on Peeps' own build
-  // (next 16.4.3, Turbopack, `src/proxy.ts`). Whose code it runs says proxy or middleware;
-  // either refuses route mode, and proxy also keeps today's union (decision 3).
-  const nodeHandler = input.read("server/middleware.js");
-  // Its functions config names it too, as `/_middleware` (Peeps' own build: runtime nodejs).
-  const functionsConfig = json(input.read, "server/functions-config-manifest.json");
-  if (functionsConfig.unreadable) unreadable();
-  const configured = isRecord(functionsConfig.value) && isRecord(functionsConfig.value.functions) && "/_middleware" in functionsConfig.value.functions;
-  if (configured && nodeHandler === null) admitted.add("middleware");
-  if (nodeHandler !== null) {
-    const sources = new Set<string>();
-    const scripts = ["server/middleware.js", ...[...nodeHandler.matchAll(/\bR\.c\("([^"]+)"\)/g)].map((m) => m[1]!)];
-    for (const file of scripts) for (const span of fingerprint.scripts.get(file)?.spans ?? []) if (span.source) sources.add(span.source);
-    const prefix = input.sourcePrefix ? `${input.sourcePrefix}/` : "";
-    const named = (name: string) => [...sources].some((source) => new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:src/)?${name}\\.(?:[cm]?[jt]sx?)$`).test(source));
-    admitted.add(named("proxy") ? "proxy" : "middleware");
-  }
-  const total = [...closures.values()].reduce((n, c) => n + c.size, 0);
+  // Distinct ids plus each route's set references: what the fingerprint stores once closures are sets.
+  const { sets, byRoute } = closureSetsOf([...closures.values()].map((c) => [...c]));
+  const total = sets.reduce((n, set) => n + set.length, 0) + byRoute.reduce((n, refs) => n + refs.length, 0);
   const budgetExceeded = total > (input.budget ?? CLOSURE_BUDGET);
 
   // Outputs and prerendering.
@@ -261,26 +285,8 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     }
   }
 
-  // What the build admits.
-  const config = json(input.read, "required-server-files.json");
-  if (config.unreadable) unreadable();
-  const next = isRecord(config.value) && isRecord(config.value.config) ? config.value.config : {};
-  const experimental = isRecord(next.experimental) ? next.experimental : {};
-  if ([next.outputFileTracingIncludes, next.outputFileTracingExcludes, experimental.outputFileTracingIncludes, experimental.outputFileTracingExcludes].some(nonEmpty)) admitted.add("tracing_config");
-  const routing = json(input.read, "routes-manifest.json");
-  if (routing.unreadable) unreadable();
-  if (isRecord(routing.value)) {
-    const { basePath, rewrites, i18n } = routing.value;
-    if ((typeof basePath === "string" && basePath !== "") || (Array.isArray(rewrites) ? rewrites.length > 0 : isRecord(rewrites) && Object.values(rewrites).some(nonEmpty)) || isRecord(i18n)) admitted.add("routing_config");
-  }
-  if (!files.has("server/app-paths-manifest.json") && !files.has("server/pages-manifest.json")) unreadable();
-
-  // In ADMISSION_FLAGS' order, as the codec's bitmask reads back.
-  const admission = (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config"] as const).filter((flag) => admitted.has(flag));
-  const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
+  const admission = admissionNow();
   if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true, unplaced };
-  // Middleware or a proxy runs before every route: route mode is refused, so no closure is written.
-  if (admitted.has("middleware") || admitted.has("proxy")) return { routes: [], admission, closureBudgetExceeded: false, unplaced };
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();
   const flagsOf = (id: string): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : [])];
   // A route Peeps can't place is no `route:` entity: the recording names it by its qualification cause instead.
