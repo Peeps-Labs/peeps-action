@@ -206,3 +206,32 @@ test("opus 10: a server action a client handler or effect calls runs on the serv
   const out = storeReach([route("/c/d", "app/c/d/page.tsx"), route("/c/e", "app/c/e/page.tsx")], sourceTree(files));
   assert.deepEqual(out.map((r) => r.stores), [[{ id: "store:process:draft", access: "writer" }], [{ id: "store:process:draft", access: "writer" }]]);
 });
+
+test("Peeps' shapes: a constant that can't change escapes harmlessly; one that can is shared state", () => {
+  const route = (decl: string) => one({ "app/api/x/route.ts": `import { audit } from "some-audit";\n${decl}\nexport function POST() { audit(VALUE); return new Response(""); }\n` }, "app/api/x/route.ts");
+  for (const decl of [
+    `const VALUE: ReadonlySet<RouteId> = new Set<RouteId>();\ntype RouteId = string & { brand: true };`,
+    `const VALUE = { a: { b: 1 } } as const;`,
+    `const VALUE = Object.freeze({ a: 1 });`,
+    `const VALUE: Readonly<Record<string, number>> = { a: 1 };`,
+  ]) assert.equal(has(route(decl), "shared_state"), false, decl);
+  for (const decl of [`const VALUE = { a: { b: 1 } };`, `const VALUE = new Map<string, number>();`]) assert.equal(has(route(decl), "shared_state"), true, decl);
+});
+
+test("Peeps' shapes: a client component's callbacks run in the browser; only what renders on the server counts", () => {
+  const files = {
+    "app/c/k/panel.tsx": `"use client";\nimport { useMemo } from "react";\nimport { toast } from "sonner";\nimport { useMutation } from "@tanstack/react-query";\nimport { counters, nextTick } from "@/lib/request-counter";\nexport function Panel() {\n  const save = useMutation({ mutationFn: async () => 1, onError: (e: Error) => { toast.error(e.message); setTimeout(() => {}, 100); } });\n  return <button onClick={() => save.mutate()}>Save</button>;\n}\nexport function Rendered() {\n  const n = useMemo(() => nextTick(counters(), "x"), []);\n  return <p>{n}</p>;\n}\n`,
+    "app/c/k/page.tsx": `import { Panel } from "./panel";\nexport default function Page() { return <Panel />; }\n`,
+    "app/c/l/page.tsx": `import { Rendered } from "../k/panel";\nexport default function Page() { return <Rendered />; }\n`,
+  };
+  assert.deepEqual(one(files, "app/c/k/page.tsx"), []);
+  // useMemo runs while the server renders: its write counts.
+  assert.deepEqual(guards({ ...BENCH, ...files }, [route("/l", "app/c/l/page.tsx")])["/l"], []);
+  const { storeReach } = require("../src/evidence/server/store-reach") as typeof import("../src/evidence/server/store-reach");
+  assert.deepEqual(storeReach([route("/l", "app/c/l/page.tsx")], sourceTree({ ...BENCH, ...files }))[0]!.stores, [{ id: "store:process:request-counters", access: "writer" }]);
+});
+
+test("Peeps' shapes: a timer that rejects the awaited promise settles it (a timeout race)", () => {
+  const files = { "app/api/x/route.ts": `export async function POST() {\n  await Promise.race([fetch("https://x.example.com"), new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5000))]);\n  return new Response("");\n}\n` };
+  assert.equal(has(one(files, "app/api/x/route.ts"), "background_work"), false);
+});

@@ -14,9 +14,18 @@ export const IMMUTABLE = new Set(["RegExp", "TextEncoder", "TextDecoder", "Intl.
 const READONLY = /^Readonly(?:Set|Map|Array)$/;
 const PRIMITIVE_TYPES = new Set([ts.SyntaxKind.StringKeyword, ts.SyntaxKind.NumberKeyword, ts.SyntaxKind.BooleanKeyword, ts.SyntaxKind.BigIntKeyword, ts.SyntaxKind.SymbolKeyword]);
 
-/** A type whose values can't be changed: a primitive, a literal type, or a union of those. */
+/**
+ * An element type that can't hold a changeable value: anything but an object type literal, an
+ * array or tuple, or a built-in container. A named type alias is taken as what it usually is
+ * in a constant's element type, a branded or union string: read without type resolution.
+ */
+const CONTAINER_TYPES = /^(?:Map|Set|WeakMap|WeakSet|Array|Record|object|Object)$/;
 const primitiveType = (type: ts.TypeNode): boolean =>
-  PRIMITIVE_TYPES.has(type.kind) || ts.isLiteralTypeNode(type) || (ts.isUnionTypeNode(type) && type.types.every(primitiveType));
+  PRIMITIVE_TYPES.has(type.kind) ||
+  ts.isLiteralTypeNode(type) ||
+  (ts.isUnionTypeNode(type) && type.types.every(primitiveType)) ||
+  (ts.isIntersectionTypeNode(type) && type.types.some(primitiveType)) ||
+  (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && !CONTAINER_TYPES.test(type.typeName.text) && !READONLY.test(type.typeName.text));
 const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "add", "delete", "clear"]);
 const OBJECT_WRITERS = new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf"]);
 
@@ -76,6 +85,18 @@ function mutatedRoots(source: ts.SourceFile): Set<string> {
   };
   visit(source);
   return out;
+}
+
+/** Evidence a module constant can't change: a `Readonly…`/`readonly` type, `as const`, `Object.freeze`. */
+export function immutableEvidence(decl: ts.VariableDeclaration): boolean {
+  const type = decl.type;
+  if (type && ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && /^Readonly/.test(type.typeName.text)) return true;
+  if (type && ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword) return true;
+  let init = decl.initializer;
+  while (init && (ts.isParenthesizedExpression(init) || ts.isSatisfiesExpression(init))) init = init.expression;
+  if (init && ts.isAsExpression(init) && ts.isTypeReferenceNode(init.type) && ts.isIdentifier(init.type.typeName) && init.type.typeName.text === "const") return true;
+  const call = init && unwrap(init);
+  return !!call && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && ts.isIdentifier(call.expression.expression) && call.expression.expression.text === "Object" && call.expression.name.text === "freeze";
 }
 
 /** The class a `new` makes: `Map`, `Intl.NumberFormat`. */
