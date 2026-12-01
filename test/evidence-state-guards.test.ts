@@ -116,3 +116,93 @@ test("a route's state: its stores (A9) and its guards together", () => {
 test("an entry Peeps can't read trips every guard", () => {
   assert.deepEqual(guards(BENCH, [route("/gone", "app/gone/page.tsx")])["/gone"], ["shared_state", "late_store_take", "background_work"]);
 });
+
+// ---- Review round 1 (review-code-1-sol.md, review-code-1-opus.md): every probe as a test. ----
+
+const EVERY = ["shared_state", "late_store_take", "background_work"];
+const has = (flags: readonly string[] | undefined, flag: string) => flags!.includes(flag);
+
+test("sol 2: code Peeps can't follow trips every guard: export *, a side-effect import, an unreadable helper, an unresolved local import", () => {
+  assert.deepEqual(one({ "lib/h.ts": `import { draftStore } from "./draft-store";\nexport async function POST(req: Request) { await req.text(); draftStore().text = "x"; return new Response(""); }\n`, "app/api/x/route.ts": `export * from "@/lib/h";\n` }, "app/api/x/route.ts"), ["late_store_take"]);
+  assert.deepEqual(one({ "lib/boot.ts": `setInterval(() => {}, 1000);\n`, "app/api/x/route.ts": `import "@/lib/boot";\nexport function GET() { return new Response(""); }\n` }, "app/api/x/route.ts"), ["background_work"]);
+  assert.deepEqual(one({ "lib/broken.ts": `export function save( {`, "app/api/x/route.ts": `import { save } from "@/lib/broken";\nexport function POST() { save(); return new Response(""); }\n` }, "app/api/x/route.ts"), EVERY);
+  assert.deepEqual(one({ "app/api/x/route.ts": `import { save } from "../../../lib/missing";\nexport function POST() { save(); return new Response(""); }\n` }, "app/api/x/route.ts"), EVERY);
+});
+
+test("sol 3: a recursive pair keeps its guards whichever route is read first", () => {
+  const files = {
+    ...BENCH,
+    "lib/rec.ts": `import { draftStore } from "./draft-store";\nexport async function a(n: number): Promise<void> { await Promise.resolve(); draftStore().text = "a"; if (n > 0) await b(n - 1); }\nexport async function b(n: number): Promise<void> { if (n > 0) await a(n - 1); }\n`,
+    "app/api/p1/route.ts": `import { a } from "@/lib/rec";\nexport async function POST() { await a(1); return new Response(""); }\n`,
+    "app/api/p2/route.ts": `import { b } from "@/lib/rec";\nexport async function POST() { await b(1); return new Response(""); }\n`,
+  };
+  const p1 = route("/p1", "app/api/p1/route.ts");
+  const p2 = route("/p2", "app/api/p2/route.ts");
+  for (const order of [[p1, p2], [p2, p1]]) assert.deepEqual(guards(files, order), { "/p1": ["late_store_take"], "/p2": ["late_store_take"] });
+});
+
+test("sol 5, opus 7e: a timer in an awaited executor that doesn't settle it outlives the response", () => {
+  const files = { "app/api/x/route.ts": `import { draftStore } from "@/lib/draft-store";\nexport async function POST() {\n  const d = draftStore();\n  await new Promise<void>((r) => { setTimeout(r, 1); setTimeout(() => { d.text = "late"; }, 1000); });\n  return new Response("");\n}\n` };
+  assert.equal(has(one(files, "app/api/x/route.ts"), "background_work"), true);
+  // The control: Fleet's timer is the executor's resolve.
+  assert.equal(has(one({}, "app/c/timing/fleet-status/page.tsx"), "background_work"), false);
+  // A timer whose callback calls resolve also settles it.
+  const settles = { "app/api/x/route.ts": `export async function POST() { await new Promise<void>((r) => setTimeout(() => r(), 5)); return new Response(""); }\n` };
+  assert.equal(has(one(settles, "app/api/x/route.ts"), "background_work"), false);
+});
+
+test("sol 5, opus 7a-d: Promise.all left running, a promise bound and never awaited, an async method of a module object, a package call left running", () => {
+  const work = { "lib/work.ts": `export async function w() { await Promise.resolve(); }\nexport const mailer = { async send() { await Promise.resolve(); } };\n` };
+  const cases: Record<string, string> = {
+    all: `import { w } from "@/lib/work";\nexport async function POST() { Promise.all([w()]); return new Response(""); }\n`,
+    bound: `import { w } from "@/lib/work";\nexport async function POST() { const p = w(); return new Response(""); }\n`,
+    method: `import { mailer } from "@/lib/work";\nexport async function POST() { mailer.send(); return new Response(""); }\n`,
+    ns: `import * as work from "@/lib/work";\nexport async function POST() { work.w(); return new Response(""); }\n`,
+    pkg: `import { sendEmail } from "some-mailer";\nexport async function POST() { sendEmail({ to: "a" }); return new Response(""); }\n`,
+    fetchAll: `export async function POST() { Promise.all([fetch("https://x.example.com")]); return new Response(""); }\n`,
+  };
+  for (const [name, text] of Object.entries(cases)) assert.equal(has(one({ ...work, "app/api/x/route.ts": text }, "app/api/x/route.ts"), "background_work"), true, name);
+  // Controls: awaited, returned, or awaited later.
+  const fine: Record<string, string> = {
+    awaited: `import { w } from "@/lib/work";\nexport async function POST() { await Promise.all([w()]); return new Response(""); }\n`,
+    later: `import { w } from "@/lib/work";\nexport async function POST() { const p = w(); await p; return new Response(""); }\n`,
+    returned: `import { w } from "@/lib/work";\nexport function POST() { return w().then(() => new Response("")); }\n`,
+    sync: `import { revalidateTag } from "next/cache";\nexport async function POST() { revalidateTag("x"); return new Response(""); }\n`,
+  };
+  for (const [name, text] of Object.entries(fine)) assert.equal(has(one({ ...work, "app/api/x/route.ts": text }, "app/api/x/route.ts"), "background_work"), false, name);
+});
+
+test("sol 6, opus 8: shared state through an alias, from another module, nested in a readonly container, an unfamiliar class, a class's static field, an IIFE", () => {
+  const route = (decl: string, use: string, extra: Record<string, string> = {}) => one({ ...extra, "app/api/x/route.ts": `${decl}\nexport function POST() { ${use}; return new Response(""); }\n` }, "app/api/x/route.ts");
+  assert.equal(has(route(`const totals = { n: 0 };`, `const alias = totals; alias.n++`), "shared_state"), true, "alias");
+  assert.equal(has(route(`import { totals } from "@/lib/totals";`, `totals.n++`, { "lib/totals.ts": `export const totals = { n: 0 };\n` }), "shared_state"), true, "imported literal");
+  assert.equal(has(route(`import { bump } from "@/lib/totals";\nimport { totals } from "@/lib/totals";`, `bump(totals)`, { "lib/totals.ts": `export const totals = { n: 0 };\nexport function bump(t: { n: number }) { t.n++; }\n` }), "shared_state"), true, "through a parameter");
+  assert.equal(has(route(`const BY_ID: ReadonlyMap<string, { n: number }> = new Map([["a", { n: 0 }]]);`, `BY_ID.get("a")!.n++`), "shared_state"), true, "nested in a ReadonlyMap");
+  assert.equal(has(route(`import { LRUCache } from "lru-cache";\nconst cache = new LRUCache<string, string>({ max: 10 });`, `cache.set("a", "b")`), "shared_state"), true, "LRU");
+  assert.equal(has(route(`class Box { n = 0; }\nconst box = new Box();`, `box.n++`), "shared_state"), true, "a user class");
+  assert.equal(has(route(`class Hits { static seen = new Map<string, number>(); }`, `Hits.seen.set("a", 1)`), "shared_state"), true, "a static field");
+  assert.equal(has(route(`const memo = (() => { const m = new Map<string, number>(); return (k: string) => m.get(k) ?? m.set(k, 1).get(k); })();`, `memo("a")`), "shared_state"), true, "an IIFE");
+  assert.equal(has(route(`import { processState } from "@/lib/process-state";\nconst held = processState("m", () => ({ n: 0 }));`, `held.n++`, BENCH), "shared_state"), true, "a store held past the reset");
+  // Controls: data, not state.
+  assert.equal(has(route(`const KNOWN: ReadonlySet<string> = new Set(["a"]);`, `KNOWN.has("a")`), "shared_state"), false);
+  assert.equal(has(route(`const PATTERN = new RegExp("a+");`, `PATTERN.test("a")`), "shared_state"), false);
+});
+
+test("sol 7: a store taken after an await through a conditional-assignment accessor is late", () => {
+  const registry = `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function get<T>(name: string, create: () => T): T {\n  const key = Symbol.for(name);\n  if (!slots[key]) slots[key] = create();\n  return slots[key] as T;\n}\n`;
+  const files = { "lib/reg.ts": registry, "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport async function POST(req: Request) { await req.text(); get("jobs", () => ({ n: 0 })).n++; return new Response(""); }\n` };
+  assert.deepEqual(one(files, "app/api/x/route.ts"), ["late_store_take"]);
+});
+
+test("opus 10: a server action a client handler or effect calls runs on the server: its stores count for the page", async () => {
+  const { storeReach } = await import("../src/evidence/server/store-reach");
+  const files = {
+    ...BENCH,
+    "app/c/d/actions.ts": `"use server";\nimport { draftStore, setDraft } from "@/lib/draft-store";\nexport async function saveDraft(text: string) { setDraft(draftStore(), text); }\n`,
+    "app/c/d/editor.tsx": `"use client";\nimport { useEffect } from "react";\nimport { saveDraft } from "./actions";\nexport function Editor() {\n  useEffect(() => { void saveDraft("autosave"); }, []);\n  return <button onClick={() => saveDraft("x")}>Save</button>;\n}\n`,
+    "app/c/d/page.tsx": `import { Editor } from "./editor";\nexport default function Page() { return <Editor />; }\n`,
+    "app/c/e/page.tsx": `import { draftStore } from "@/lib/draft-store";\nexport default function Page() {\n  async function save(text: string) { "use server"; draftStore().text = text; }\n  return <form action={save}><button>Save</button></form>;\n}\n`,
+  };
+  const out = storeReach([route("/c/d", "app/c/d/page.tsx"), route("/c/e", "app/c/e/page.tsx")], sourceTree(files));
+  assert.deepEqual(out.map((r) => r.stores), [[{ id: "store:process:draft", access: "writer" }], [{ id: "store:process:draft", access: "writer" }]]);
+});
