@@ -189,10 +189,13 @@ test("a test's effects: the stores its routes and its fixture's routes write and
     sourceTree(BENCH),
   );
   // Every bench test reaches the reset through the auto fixture; A5 supplies which routes each test reaches.
-  assert.deepEqual(testEffects(routes, ["/api/bench/test-reset", "/c/timing/fleet-status"]), { writes: ["store:process:*"], reads: [] });
-  assert.deepEqual(testEffects(routes, ["/api/bench/test-reset", "/c/timing/dispatch-board", "/posts"]), { writes: ["store:process:*", "store:process:request-counters"], reads: ["store:cache"] });
+  assert.deepEqual(testEffects(routes, ["/api/bench/test-reset", "/c/timing/fleet-status"]), { writes: ["store:process:*"], reads: ["store:process:*"] });
+  assert.deepEqual(testEffects(routes, ["/api/bench/test-reset", "/c/timing/dispatch-board", "/posts"]), {
+    writes: ["store:process:*", "store:process:request-counters"],
+    reads: ["store:cache", "store:process:*", "store:process:request-counters"],
+  });
   // A route the table doesn't hold is unbounded: every store.
-  assert.deepEqual(testEffects(routes, ["/nowhere"]), { writes: ["store:*"], reads: [] });
+  assert.deepEqual(testEffects(routes, ["/nowhere"]), { writes: ["store:*"], reads: ["store:*"] });
 });
 
 test("writes Peeps must not miss: Object.assign onto a store, a method of a module object, the db client handed to a helper", () => {
@@ -215,4 +218,124 @@ test("writes Peeps must not miss: Object.assign onto a store, a method of a modu
 
 test("an entry Peeps can't read reaches every store", () => {
   assert.deepEqual(reach(BENCH, [route("/gone", "app/gone/page.tsx")])["/gone"], { "store:*": ACCESS.writer });
+});
+
+// ---- Review round 1 (review-code-1-sol.md, review-code-1-opus.md): every probe as a test. ----
+
+const ONE = (files: Record<string, string>, entry = "app/api/x/route.ts") => reach({ ...BENCH, ...files }, [route("/x", entry)])["/x"];
+const EVERY = { "store:*": ACCESS.writer };
+
+test("sol 1: a read-modify-write keeps its read: Dispatch Board reads the counter it advances", () => {
+  const routes = storeReach([route("/c/timing/dispatch-board", "app/c/timing/dispatch-board/page.tsx")], sourceTree(BENCH));
+  const effects = testEffects(routes, ["/c/timing/dispatch-board"]);
+  assert.ok(effects.writes.includes("store:process:request-counters"));
+  assert.ok(effects.reads.includes("store:process:request-counters"), JSON.stringify(effects));
+});
+
+test("sol 2: a handler exposed through export * is the route's handler", () => {
+  assert.deepEqual(
+    ONE({ "lib/handlers.ts": `import { draftStore, setDraft } from "./draft-store";\nexport async function POST(req: Request) { const d = draftStore(); setDraft(d, await req.text()); return new Response(""); }\n`, "app/api/x/route.ts": `export * from "@/lib/handlers";\n` }),
+    { "store:process:draft": ACCESS.writer },
+  );
+});
+
+test("sol 2, opus 4: a side-effect import's top-level code runs", () => {
+  assert.deepEqual(ONE({ "lib/boot.ts": `import { draftStore } from "./draft-store";\ndraftStore().text = "boot";\n`, "app/api/x/route.ts": `import "@/lib/boot";\nexport function GET() { return new Response(""); }\n` }), { "store:process:draft": ACCESS.writer });
+});
+
+test("sol 2, opus 2: a helper Peeps can't read or resolve reaches every store", () => {
+  const handler = (spec: string) => `import { save } from "${spec}";\nexport function POST() { save(); return new Response(""); }\n`;
+  assert.deepEqual(ONE({ "lib/broken.ts": `export function save( {`, "app/api/x/route.ts": handler("@/lib/broken") }), EVERY, "unparseable");
+  assert.deepEqual(ONE({ "app/api/x/route.ts": handler("../../../lib/missing") }), EVERY, "a missing relative file");
+  assert.deepEqual(ONE({ "app/api/x/route.ts": handler("@/lib/missing") }), EVERY, "an alias to a missing file");
+  // A workspace package the tree names as local but can't resolve.
+  const files = { ...BENCH, "app/api/x/route.ts": handler("@acme/db") };
+  const tree = { ...sourceTree(files), local: (spec: string) => spec.startsWith("@acme/") };
+  assert.deepEqual(storeReach([route("/x", "app/api/x/route.ts")], tree)[0]!.stores, [{ id: "store:*", access: ACCESS.writer }], "a workspace package");
+  // The control: a package stays a package.
+  assert.deepEqual(ONE({ "app/api/x/route.ts": handler("some-package") }), {});
+});
+
+test("sol 3, opus 1: a recursive pair gives the same stores whichever route is read first", () => {
+  const files = {
+    ...BENCH,
+    "lib/rec.ts": `import { draftStore } from "./draft-store";\nexport function a(n: number): void { draftStore().text = "a"; if (n > 0) b(n - 1); }\nexport function b(n: number): void { if (n > 0) a(n - 1); }\n`,
+    "app/api/p1/route.ts": `import { a } from "@/lib/rec";\nexport function POST() { a(1); return new Response(""); }\n`,
+    "app/api/p2/route.ts": `import { b } from "@/lib/rec";\nexport function POST() { b(1); return new Response(""); }\n`,
+  };
+  const p1 = route("/p1", "app/api/p1/route.ts");
+  const p2 = route("/p2", "app/api/p2/route.ts");
+  const writer = { "store:process:draft": ACCESS.writer };
+  assert.deepEqual(reach(files, [p1, p2]), { "/p1": writer, "/p2": writer });
+  assert.deepEqual(reach(files, [p2, p1]), { "/p1": writer, "/p2": writer });
+});
+
+test("opus 3: dynamic import() and require() of a literal are followed; of a computed specifier, every store", () => {
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `export async function POST() { const m = await import("@/lib/draft-store"); m.setDraft(m.draftStore(), "x"); return new Response(""); }\n` }), { "store:process:draft": ACCESS.writer });
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `export function POST() { const m = require("@/lib/draft-store"); m.setDraft(m.draftStore(), "x"); return new Response(""); }\n` }), { "store:process:draft": ACCESS.writer });
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `export async function POST(req: Request) { const m = await import(await req.text()); m.run(); return new Response(""); }\n` }), EVERY);
+});
+
+test("sol 4: globalThis.fetch, require('node:fs') and fetch options held in a constant", () => {
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `export async function POST() { await globalThis.fetch("https://hooks.example.com/x", { method: "POST" }); return new Response(""); }\n` }), { "store:external": ACCESS.writer });
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `export function POST() { require("node:fs").writeFileSync("/tmp/x", "y"); return new Response(""); }\n` }), { "store:fs": ACCESS.writer });
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `const CACHED = { next: { tags: ["posts"] } };\nexport async function GET() { await fetch("https://cms.example.com/posts", CACHED); return new Response(""); }\n` }), { "store:cache": ACCESS.writer, "store:external": ACCESS.reader });
+  // Options Peeps can't read may cache, and may write.
+  assert.deepEqual(ONE({ "lib/get.ts": `export async function get(url: string, init: RequestInit) { return fetch(url, init); }\n`, "app/api/x/route.ts": `import { get } from "@/lib/get";\nexport async function GET() { await get("https://cms.example.com/posts", { method: "GET" }); return new Response(""); }\n` }), { "store:cache": ACCESS.writer, "store:external": ACCESS.writer });
+});
+
+test("opus 5: a write through a callback's parameter is a write", () => {
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `import { getTimeline } from "@/lib/variant-state";\nexport function POST() { getTimeline().forEach((e) => { e.variant = "x"; }); return new Response(""); }\n` }), { "store:process:variant-override": ACCESS.writer });
+  assert.deepEqual(
+    ONE({ "lib/with.ts": `import { draftStore } from "./draft-store";\nexport function withDraft(fn: (d: { text: string }) => void) { fn(draftStore()); }\n`, "app/api/x/route.ts": `import { withDraft } from "@/lib/with";\nexport function POST() { withDraft((d) => { d.text = "x"; }); return new Response(""); }\n` }),
+    { "store:process:draft": ACCESS.writer },
+  );
+});
+
+test("opus 6: a store held in a module-level binding: a write through it is a write", () => {
+  assert.deepEqual(
+    ONE({ "lib/held.ts": `import { processState } from "./process-state";\nconst drafts = processState("m", () => ({ text: "" }));\nexport function save(t: string) { drafts.text = t; }\n`, "app/api/x/route.ts": `import { save } from "@/lib/held";\nexport function POST() { save("x"); return new Response(""); }\n` }),
+    { "store:process:m": ACCESS.writer },
+  );
+});
+
+test("sol 7: a partial registry delete writes that store, not every store; a conditional-assignment accessor takes the store", () => {
+  const registry = `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function get<T>(name: string, create: () => T): T {\n  const key = Symbol.for(PREFIX + name);\n  if (!slots[key]) slots[key] = create();\n  return slots[key] as T;\n}\nexport function drop(name: string): void {\n  delete slots[Symbol.for(PREFIX + name)];\n}\nexport function dropAll(): void {\n  for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key];\n}\n`;
+  const files = { "lib/reg.ts": registry };
+  assert.deepEqual(ONE({ ...files, "app/api/x/route.ts": `import { drop } from "@/lib/reg";\nexport function POST() { drop("draft"); return new Response(""); }\n` }), { "store:process:draft": ACCESS.writer });
+  assert.deepEqual(ONE({ ...files, "app/api/x/route.ts": `import { dropAll } from "@/lib/reg";\nexport function POST() { dropAll(); return new Response(""); }\n` }), { "store:process:*": ACCESS.writer });
+  assert.deepEqual(ONE({ ...files, "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport function POST() { get("jobs", () => ({ n: 0 })).n++; return new Response(""); }\n` }), { "store:process:jobs": ACCESS.writer });
+  assert.deepEqual(ONE({ ...files, "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport function GET() { return Response.json({ n: get("jobs", () => ({ n: 0 })).n }); }\n` }), { "store:process:jobs": ACCESS.registers });
+});
+
+test("opus 9: known clients beyond ~/server/db: Prisma, Redis, axios, queues", () => {
+  assert.deepEqual(ONE({ "lib/prisma.ts": `import { PrismaClient } from "@prisma/client";\nexport const prisma = new PrismaClient();\n`, "app/api/x/route.ts": `import { prisma } from "@/lib/prisma";\nexport async function GET() { return Response.json(await prisma.user.findMany()); }\n` }), { "store:db": ACCESS.reader });
+  assert.deepEqual(ONE({ "lib/prisma.ts": `import { PrismaClient } from "@prisma/client";\nexport const prisma = new PrismaClient();\n`, "app/api/x/route.ts": `import { prisma } from "@/lib/prisma";\nexport async function POST() { await prisma.user.create({ data: {} }); return new Response(""); }\n` }), { "store:db": ACCESS.writer });
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `import { Redis } from "@upstash/redis";\nexport async function POST() { await Redis.fromEnv().set("k", "v"); return new Response(""); }\n` }), { "store:db": ACCESS.writer });
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `import axios from "axios";\nexport async function POST() { await axios.post("https://x.example.com", {}); return new Response(""); }\n` }), { "store:external": ACCESS.writer });
+  assert.deepEqual(ONE({ "app/api/x/route.ts": `import { Queue } from "bullmq";\nconst q = new Queue("mail");\nexport async function POST() { await q.add("send", {}); return new Response(""); }\n` }), { "store:tasks": ACCESS.writer });
+});
+
+test("sol 11: a test's own direct effects (a fixture's file or database write) are carried beside its routes'", () => {
+  const routes = storeReach([route("/c/timing/fleet-status", "app/c/timing/fleet-status/page.tsx")], sourceTree(BENCH));
+  assert.deepEqual(testEffects(routes, ["/c/timing/fleet-status"], { writes: ["store:fs"], reads: ["store:db"] }), { writes: ["store:fs"], reads: ["store:db", "store:fs"] });
+});
+
+test("sol 11, opus 12: from a real build to a route's stores: the entries come from its closure", async () => {
+  const { routeClosures } = await import("../src/evidence/server/route-closure");
+  const { fingerprintBuild } = await import("../src/evidence/fingerprint/rules");
+  const { chunk, nextBuild, BASE: NEXT } = await import("./support/next-build");
+  const { routeEntries } = await import("../src/evidence/server/store-reach");
+  const files = nextBuild(NEXT);
+  const api = chunk([{ source: "turbopack:///[project]/src/app/api/items/route.ts", code: `function POST() {\n  return 1;\n}` }], "route.js.map");
+  files.set("server/app/api/items/route.js", api.code);
+  files.set("server/app/api/items/route.js.map", api.map);
+  files.set("server/app/api/items/route.js.nft.json", JSON.stringify({ version: 1, files: [] }));
+  files.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js" }));
+  const read = (file: string) => files.get(file) ?? null;
+  const built = routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint: fingerprintBuild({ files: [...files.keys()], read, sourcePrefix: "" }) });
+  const items = built.routes.find((r) => r.id === "route:/api/items")!;
+  assert.deepEqual(routeEntries(items).entries, ["src/app/api/items/route.ts"]);
+  const source = { ...BENCH, "src/app/api/items/route.ts": `import { counters, nextTick } from "../../../../lib/request-counter";\nexport function POST() { nextTick(counters(), "items"); return new Response(""); }\n` };
+  assert.deepEqual(storeReach([routeEntries(items)], sourceTree(source)), [{ route: "route:/api/items", stores: [{ id: "store:process:request-counters", access: ACCESS.writer }] }]);
 });
