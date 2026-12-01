@@ -7,7 +7,7 @@ import { BENCH, route, sourceTree } from "./support/store-tree";
 
 const reach = (files: Record<string, string>, routes: StoreReachRoute[]) => {
   const out = storeReach(routes, sourceTree(files));
-  return Object.fromEntries(out.map((r) => [r.route, Object.fromEntries(r.stores.map((s) => [s.store, s.access]))]));
+  return Object.fromEntries(out.map((r) => [r.route, Object.fromEntries(r.stores.map((s) => [s.id, s.access]))]));
 };
 
 const bench = reach(BENCH, [
@@ -21,12 +21,12 @@ const bench = reach(BENCH, [
 
 test("the call table: getTimeline is a handle, setOverride a writer, getOverride registers on first use, numParam no edge", () => {
   const tree = sourceTree(BENCH);
-  assert.deepEqual(callStores(tree, "lib/variant-state.ts", "getTimeline"), { stores: [{ store: "store:process:variant-override", access: ACCESS.handle }], writesParams: [] });
+  assert.deepEqual(callStores(tree, "lib/variant-state.ts", "getTimeline"), { stores: [{ id: "store:process:variant-override", access: ACCESS.handle }], writesParams: [] });
   assert.deepEqual(callStores(tree, "lib/variant-state.ts", "setOverride"), { stores: [], writesParams: [0] });
-  assert.deepEqual(callStores(tree, "lib/variant-state.ts", "getOverride"), { stores: [{ store: "store:process:variant-override", access: ACCESS.registers }], writesParams: [] });
+  assert.deepEqual(callStores(tree, "lib/variant-state.ts", "getOverride"), { stores: [{ id: "store:process:variant-override", access: ACCESS.registers }], writesParams: [] });
   assert.deepEqual(callStores(tree, "lib/variant.ts", "numParam"), { stores: [], writesParams: [] });
   // The accessor itself hands out the store: the handle.
-  assert.deepEqual(callStores(tree, "lib/variant-state.ts", "overrideStore"), { stores: [{ store: "store:process:variant-override", access: ACCESS.handle }], writesParams: [] });
+  assert.deepEqual(callStores(tree, "lib/variant-state.ts", "overrideStore"), { stores: [{ id: "store:process:variant-override", access: ACCESS.handle }], writesParams: [] });
 });
 
 test("the same calls from routes: a write through a taken store; a live array only serialised registers", () => {

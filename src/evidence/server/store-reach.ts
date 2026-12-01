@@ -36,10 +36,10 @@ export interface StoreReachRoute {
   prerendered?: boolean;
 }
 
-/** A route's half of `RouteState` that this fills; the guards are A10's (`state-guards.ts`). */
-export type RouteStores = Pick<RouteState, "route" | "stores">;
+/** A route's stores: the half of its `RouteState` this fills; the guards are A10's (`state-guards.ts`). */
+export type RouteStores = { route: string } & Pick<RouteState, "stores">;
 
-export const ACCESS = { reader: "reader_only", writer: "writer", handle: "handle", registers: "registers_on_first_use" } as const satisfies Record<string, StoreAccess>;
+export const ACCESS = { reader: "reader", writer: "writer", handle: "handle", registers: "registers" } as const satisfies Record<string, StoreAccess>;
 
 export const ALL_PROCESS = "store:process:*";
 export const ALL_STORES = "store:*";
@@ -50,7 +50,7 @@ const TASKS = "store:tasks";
 const EXTERNAL = "store:external";
 
 /** Writer over handle over registers over reader: one access per route and store. */
-const RANK: Record<StoreAccess, number> = { reader_only: 0, registers_on_first_use: 1, handle: 2, writer: 3 };
+const RANK: Record<StoreAccess, number> = { reader: 0, registers: 1, handle: 2, writer: 3 };
 export const joinAccess = (a: StoreAccess, b: StoreAccess): StoreAccess => (RANK[a] >= RANK[b] ? a : b);
 
 const HTTP_VERBS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
@@ -855,7 +855,7 @@ export function storeReach(routes: readonly StoreReachRoute[], tree: SourceTree)
       }
     }
     if (route.prerendered) add(effects, CACHE, ACCESS.reader);
-    return { route: route.route, stores: [...effects].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([store, access]) => ({ store, access })) };
+    return { route: route.route, stores: [...effects].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, access]) => ({ id, access })) };
   });
 }
 
@@ -866,12 +866,12 @@ export function storeReach(routes: readonly StoreReachRoute[], tree: SourceTree)
 export function callStores(tree: SourceTree, file: string, name: string): { stores: RouteStores["stores"]; writesParams: number[] } {
   const program = new StoreProgram(tree);
   const hit = program.exportOf(file, name);
-  if (!hit) return { stores: [{ store: ALL_STORES, access: ACCESS.writer }], writesParams: [] };
+  if (!hit) return { stores: [{ id: ALL_STORES, access: ACCESS.writer }], writesParams: [] };
   const summary = program.summary(hit.module, hit.name);
   const effects = new Map(summary.effects);
   for (const val of summary.returns) if (val.kind === "store" && mutable(val)) add(effects, val.store, ACCESS.handle);
   return {
-    stores: [...effects].sort(([a], [b]) => (a < b ? -1 : 1)).map(([store, access]) => ({ store, access })),
+    stores: [...effects].sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, access]) => ({ id, access })),
     writesParams: [...summary.writesParams].sort((a, b) => a - b),
   };
 }
@@ -891,7 +891,7 @@ export function testEffects(routes: readonly RouteStores[], reached: readonly st
       writes.add(ALL_STORES);
       continue;
     }
-    for (const { store, access } of stores) (access === ACCESS.reader ? reads : writes).add(store);
+    for (const { id, access } of stores) (access === ACCESS.reader ? reads : writes).add(id);
   }
   for (const store of writes) reads.delete(store);
   return { writes: [...writes].sort(), reads: [...reads].sort() };
