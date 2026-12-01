@@ -753,10 +753,48 @@ var import_node_path7 = __toESM(require("node:path"));
 // src/version.ts
 var ACTION_VERSION = "1.17.0";
 
+// src/evidence/server/bound-types.ts
+var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
+var STORE_ACCESS = ["reader", "writer", "handle", "registers"];
+var GUARD_FLAGS = ["shared_state", "late_store_take", "background_work"];
+var ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted"];
+var HARNESS_COMPONENTS = ["app_start", "environment", "fixtures", "project", "matrix", "workers", "retries"];
+var QUALIFICATION_CAUSES = [
+  "harness_unbound",
+  "route_unexplained",
+  "request_log_lost",
+  "transport_uncounted",
+  "served_unexplained",
+  "build_changed",
+  "build_unreadable",
+  "trace_config",
+  "route_unplaced",
+  "opaque_dispatch",
+  "output_unowned",
+  "change_routing",
+  "closure_over_budget",
+  "effects_unbounded",
+  "exact_base_incomplete",
+  "isolation_unproven"
+];
+var ALL_ROUTES_CAUSES = ["response", "script", "address"];
+var ISOLATION_FLAGS = [
+  /** The reset answered 200 as the attempt's first own-host request. */
+  "reset_first",
+  "teardown_verified",
+  /** Outstanding work drained or confined. */
+  "work_drained",
+  "non_overlapping"
+];
+
 // src/evidence/codec.ts
 var RECORDING_CODEC_VERSION = 2;
+var CODEC_FORMAT_VERSION = 3;
 var LAYERS = ["browser", "server", "worker_thread", "worker_process", "build", "database"];
 var EVIDENCE_KINDS = ["code", "out", "css", "route", "table"];
+var FINGERPRINT_V3 = ["routes", "admission", "closureBudgetExceeded", "harness"];
+var FOOTPRINTS_V3 = ["inventory", "contracts", "invocations", "qualification"];
+var MEMBER_V3 = ["bound", "isolation", "producers", "effects"];
 var MAGIC = [80, 81, 73, 82];
 var NO_LAYER = 255;
 var MAX_STRING_BYTES = 4096;
@@ -769,6 +807,24 @@ function ascending(items, compare, what) {
   for (let i = 1; i < sorted.length; i++) if (compare(sorted[i - 1], sorted[i]) === 0) fail(`duplicate ${what}`);
   return sorted;
 }
+function carries(value, fields, what) {
+  const present = fields.filter((field) => value[field] !== void 0).length;
+  if (present > 0 && present < fields.length) fail(`${what}: some version 3 fields without the rest`);
+  return present > 0;
+}
+function identityString(identity2) {
+  return JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]);
+}
+function versionOf(value) {
+  if (value.kind === "fingerprint") return carries(value, FINGERPRINT_V3, "fingerprint") ? 3 : 1;
+  const v3 = carries(value, FOOTPRINTS_V3, "footprints");
+  for (const member of value.members) if (carries(member, MEMBER_V3, "member") !== v3) fail("version 3 fields on some members only");
+  const layered = value.members.filter((m) => m.partialLayers !== void 0).length;
+  if (layered > 0 && layered < value.members.length) fail("partial layers on some members only");
+  if (v3 && layered < value.members.length) fail("version 3 members without partial layers");
+  if (v3) return 3;
+  return layered > 0 ? 2 : 1;
+}
 function bitmask(vocabulary, values, what) {
   let mask = 0;
   for (const value of values) {
@@ -778,7 +834,7 @@ function bitmask(vocabulary, values, what) {
   }
   return mask;
 }
-function encodePayload(value) {
+function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORDING_CODEC_VERSION) {
   const bytes = [];
   const u8 = (n) => bytes.push(n);
   const varint = (n) => {
@@ -797,18 +853,29 @@ function encodePayload(value) {
     varint(utf8.length);
     bytes.push(...utf8);
   };
-  const strings = value.kind === "fingerprint" ? [...value.entities.flatMap((e) => e.file === null ? [e.id] : [e.id, e.file]), ...value.global] : [...value.universe.loadedFiles, ...value.universe.ambient, ...value.members.flatMap((m) => m.tokens)];
+  const needs = versionOf(value);
+  if (needs > Math.min(version, writer, CODEC_FORMAT_VERSION)) fail(`this value needs version ${needs}; Peeps reads ${version}, this writes ${writer}`);
+  const strings = value.kind === "fingerprint" ? [
+    ...value.entities.flatMap((e) => e.file === null ? [e.id] : [e.id, e.file]),
+    ...value.global,
+    ...(value.routes ?? []).flatMap((r) => [r.id, ...r.closure, ...r.outputs, ...r.consumers, ...r.stores.map((store) => store.id)])
+  ] : [
+    ...value.universe.loadedFiles,
+    ...value.universe.ambient,
+    ...value.members.flatMap((m) => [...m.tokens, ...m.bound?.state === "verified" ? m.bound.routes : [], ...m.producers ?? [], ...m.effects?.writes ?? [], ...m.effects?.reads ?? []]),
+    ...(value.inventory ?? []).map(identityString),
+    ...(value.invocations ?? []).flatMap((invocation) => invocation.excess),
+    ...value.qualification?.file ? [value.qualification.file] : []
+  ];
   const dictionary = [...new Set(strings)].sort(byBytes);
   const indexOf = new Map(dictionary.map((entry, index) => [entry, index]));
-  const indexList = (entries) => {
-    const indexes = [...new Set(entries)].map((e) => indexOf.get(e)).sort((a, b) => a - b);
+  const gaps = (indexes) => {
     varint(indexes.length);
     indexes.forEach((index, i) => varint(i === 0 ? index : index - indexes[i - 1] - 1));
   };
+  const indexList = (entries) => gaps([...new Set(entries)].map((e) => indexOf.get(e)).sort((a, b) => a - b));
   bytes.push(...MAGIC);
-  const layered = value.kind === "footprints" ? value.members.filter((m) => m.partialLayers !== void 0).length : 0;
-  if (value.kind === "footprints" && layered > 0 && layered < value.members.length) fail("partial layers on some members only");
-  u8(layered > 0 ? 2 : 1);
+  u8(needs);
   u8(value.kind === "fingerprint" ? 1 : 2);
   varint(dictionary.length);
   for (const entry of dictionary) string(entry);
@@ -825,6 +892,47 @@ function encodePayload(value) {
       bytes.push(...Buffer.from(entity.valueHash, "hex"));
     }
     indexList(value.global);
+    if (needs === 3) {
+      const routes = ascending(value.routes, (a, b) => byBytes(a.id, b.id), "route");
+      varint(routes.length);
+      for (const route of routes) {
+        varint(indexOf.get(route.id));
+        indexList(route.closure);
+        indexList(route.outputs);
+        indexList(route.consumers);
+        u8(bitmask(ROUTE_FLAGS, route.flags, "flags"));
+        const stores = ascending(route.stores, (a, b) => byBytes(a.id, b.id), "store");
+        varint(stores.length);
+        stores.forEach((store, i) => {
+          varint(indexOf.get(store.id) - (i === 0 ? -1 : indexOf.get(stores[i - 1].id)) - 1);
+          const access = STORE_ACCESS.indexOf(store.access);
+          if (access < 0) fail(`store access: unknown ${store.access}`);
+          u8(access);
+        });
+        u8(bitmask(GUARD_FLAGS, route.guards, "guards"));
+      }
+      u8(bitmask(ADMISSION_FLAGS, value.admission, "admission"));
+      u8(value.closureBudgetExceeded ? 1 : 0);
+      const harness = ascending(
+        value.harness.map((each) => {
+          const component = HARNESS_COMPONENTS.indexOf(each.component);
+          if (component < 0) fail(`harness: unknown ${each.component}`);
+          return { component, digest: each.digest };
+        }),
+        (a, b) => a.component - b.component,
+        "harness component"
+      );
+      varint(harness.length);
+      for (const each of harness) {
+        u8(each.component);
+        if (each.digest === null) u8(0);
+        else {
+          if (!/^[0-9a-f]{16}$/.test(each.digest)) fail("bad harness digest");
+          u8(1);
+          bytes.push(...Buffer.from(each.digest, "hex"));
+        }
+      }
+    }
     return new Uint8Array(bytes);
   }
   if (value.browser === null) u8(0);
@@ -853,6 +961,77 @@ function encodePayload(value) {
       u8(bitmask(LAYERS, member.partialLayers, "partialLayers"));
     }
     indexList(member.tokens);
+    if (needs === 3) {
+      const bound = member.bound;
+      indexList(bound.state === "verified" ? bound.routes : []);
+      if (bound.state === "verified") u8(0);
+      else if (bound.state === "all_routes") {
+        const cause = ALL_ROUTES_CAUSES.indexOf(bound.cause);
+        if (cause < 0) fail(`bound: unknown cause ${bound.cause}`);
+        u8(1);
+        u8(cause);
+      } else if (bound.state === "unqualified") {
+        const cause = QUALIFICATION_CAUSES.indexOf(bound.cause);
+        if (cause < 0) fail(`bound: unknown cause ${bound.cause}`);
+        u8(2);
+        u8(cause);
+      } else fail(`bound: unknown state ${bound.state}`);
+      const isolation = ascending(member.isolation, (a, b) => a.retry - b.retry || a.repeatEachIndex - b.repeatEachIndex, "isolation attempt");
+      varint(isolation.length);
+      for (const attempt of isolation) {
+        varint(attempt.retry);
+        varint(attempt.repeatEachIndex);
+        u8(bitmask(ISOLATION_FLAGS, attempt.flags, "isolation"));
+      }
+      indexList(member.producers);
+      indexList(member.effects.writes);
+      indexList(member.effects.reads);
+    }
+  }
+  if (needs === 3) {
+    const position = new Map(members.map((member, i) => [member.run, i]));
+    const runList = (runs, what) => {
+      const positions = runs.map((run2) => {
+        const at = position.get(run2);
+        if (at === void 0) fail(`${what}: run ${run2} isn't a member`);
+        return at;
+      });
+      gaps(ascending(positions, (a, b) => a - b, `${what} run`));
+    };
+    indexList(value.inventory.map(identityString));
+    runList(value.contracts, "contracts");
+    const invocations = value.invocations.map((invocation) => {
+      if (invocation.runs.length === 0) fail("an invocation with no runs");
+      return { invocation, first: Math.min(...invocation.runs.map((run2) => position.get(run2) ?? -1)) };
+    });
+    invocations.sort((a, b) => a.first - b.first);
+    varint(invocations.length);
+    const seen = /* @__PURE__ */ new Set();
+    for (const { invocation } of invocations) {
+      for (const run2 of invocation.runs) {
+        if (seen.has(run2)) fail(`invocation: run ${run2} in two invocations`);
+        seen.add(run2);
+      }
+      runList(invocation.runs, "invocation");
+      indexList(invocation.excess);
+      u8(invocation.servedUnexplained ? 1 : 0);
+    }
+    const { cause, run, file } = value.qualification;
+    if (cause === null) {
+      if (run !== null || file !== null) fail("qualification: a qualified recording names a run or a file");
+      u8(0);
+    } else {
+      const code = QUALIFICATION_CAUSES.indexOf(cause);
+      if (code < 0) fail(`qualification: unknown cause ${cause}`);
+      u8(code + 1);
+    }
+    if (run === null) varint(0);
+    else {
+      const at = position.get(run);
+      if (at === void 0) fail(`qualification: run ${run} isn't a member`);
+      varint(at + 1);
+    }
+    varint(file === null ? 0 : indexOf.get(file) + 1);
   }
   return new Uint8Array(bytes);
 }
@@ -965,7 +1144,7 @@ function fingerprintRecording(fingerprint, key) {
 }
 function footprintsRecording(key, input2) {
   const members = input2.members.map(({ run, attempts, evidence }) => {
-    const layered = input2.codecVersion === 2;
+    const layered = (input2.codecVersion ?? 1) >= 2;
     if (evidence.length === 0) return { run, attempts, partial: [...input2.measured], ...layered && input2.measured.length > 0 ? { partialLayers: [...LAYERS] } : layered ? { partialLayers: [] } : {}, tokens: [] };
     const union = unionEvidence(evidence);
     return { run, attempts, partial: union.partial, ...layered ? { partialLayers: union.layers ?? [] } : {}, tokens: evidenceTokens(key, union) };
@@ -999,13 +1178,13 @@ function peepsTransport(peepsUrl, token) {
     postJson: (path25, body, timeoutMs) => send(path25, JSON.stringify(body), "application/json", timeoutMs)
   };
 }
-function gzipRecording(blob) {
-  return (0, import_node_zlib.gzipSync)(encodePayload(blob));
+function gzipRecording(blob, codecVersion) {
+  return (0, import_node_zlib.gzipSync)(encodePayload(blob, codecVersion));
 }
 var say = (message) => console.log(`[peeps] ${message}`);
 async function uploadFingerprint(transport, input2, log = say) {
   try {
-    const payload = encodePayload(input2.blob);
+    const payload = encodePayload(input2.blob, input2.codecVersion);
     const digest = (0, import_node_crypto4.createHash)("sha256").update(payload).digest("hex");
     const bytes = (0, import_node_zlib.gzipSync)(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the fingerprint is ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
@@ -1025,7 +1204,7 @@ async function uploadEvidence(transport, input2, log = say) {
   try {
     if (input2.members.length > MAX_MEMBERS) throw new Error(`${input2.members.length} tests, over ${MAX_MEMBERS}`);
     const blob = footprintsRecording(input2.key, { layers: input2.layers, measured: input2.measured, loadedFiles: input2.loadedFiles, ambient: input2.ambient, browser: input2.browser, members: input2.members, codecVersion: input2.codecVersion });
-    const bytes = gzipRecording(blob);
+    const bytes = gzipRecording(blob, input2.codecVersion);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the footprints are ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     await transport.postBytes(`${evidencePath(input2.batchId)}?protocolVersion=${PROTOCOL_VERSION}`, bytes, UPLOAD_TIMEOUT_MS);
     return true;
@@ -1079,7 +1258,7 @@ async function prepareImpact(input2, log = say2) {
   const projects = [];
   for (const collect of asked) {
     const blob = fingerprintRecording(fingerprint, collect.key);
-    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion) }, log);
+    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }
   return projects.length > 0 ? { fingerprint, projects } : null;

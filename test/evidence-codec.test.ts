@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
-import { decodePayload, encodePayload, RECORDING_CODEC_VERSION, type RecordingBlob } from "../src/evidence/codec";
+import { CODEC_FORMAT_VERSION, decodePayload, encodePayload, RECORDING_CODEC_VERSION, type RecordingBlob } from "../src/evidence/codec";
 import { gzipRecording } from "../src/evidence/upload";
 
 const GOLDEN = path.join(__dirname, "fixtures/evidence/recording-codec.golden.json");
@@ -79,11 +79,11 @@ test("a stored blob is gzip over the payload", () => {
 });
 
 /** Peeps' copies, for the drift check when this checkout sits beside one (`PEEPS_FIXTURES` names another). */
-const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "../../../peeps/.claude/worktrees/pqa-3201-pr2a/src/server/repo-backed/pr-impact/infrastructure/__fixtures__");
+const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "../../../peeps/.claude/worktrees/pqa-3201-i1/src/server/repo-backed/pr-impact/infrastructure/__fixtures__");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const PINNED = {
-  "recording-codec.golden.json": "cdd6831ef3834bfe891cd1b6ca6ce3d28aca2d9f09bd0fd7725d29692f619078",
+  "recording-codec.golden.json": "bafe07eb56ffa3f83078d6a107a1e3b72b21ea2807ab0d76035bc72977677a2f",
   "impact-ids.vectors.json": "1cc7f0eb1f947eb669d9fb099e6d1f248882c303a6f7b8ef25dec913a18c0577",
 };
 
@@ -102,11 +102,12 @@ interface Golden {
 }
 const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as Golden;
 
-test("Peeps' golden payloads, byte for byte, both ways", () => {
-  assert.equal(golden.version, RECORDING_CODEC_VERSION);
-  assert.ok(golden.cases.length > 0);
+test("Peeps' golden payloads, byte for byte, both ways, version 3 included (PQA-3201 A2)", () => {
+  assert.equal(golden.version, CODEC_FORMAT_VERSION);
+  assert.ok(golden.cases.some((row) => row.payloadHex.slice(8, 10) === "03"), "the golden has version 3 cases");
   for (const row of golden.cases) {
-    assert.equal(Buffer.from(encodePayload(row.value)).toString("hex"), row.payloadHex, row.name);
+    // The writer is still 2: a version 3 value is encoded here only as one that could be written.
+    assert.equal(Buffer.from(encodePayload(row.value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION)).toString("hex"), row.payloadHex, row.name);
     assert.deepEqual(decodePayload(Buffer.from(row.payloadHex, "hex")), row.value, row.name);
   }
 });
@@ -114,4 +115,29 @@ test("Peeps' golden payloads, byte for byte, both ways", () => {
 test("every payload Peeps refuses is refused here too", () => {
   assert.ok(golden.invalid.length > 0);
   for (const row of golden.invalid) assert.throws(() => decodePayload(Buffer.from(row.payloadHex, "hex")), /recording codec/, row.name);
+});
+
+test("the negotiated version is threaded in, and caps at the writer: with Peeps reading 3, every payload is today's bytes (PQA-3201 A2)", () => {
+  const fingerprint: RecordingBlob = { kind: "fingerprint", entities: [{ id: "fn:b", file: "file:a", layer: "browser", valueHash: "0102030405060708" }], global: ["file:a"] };
+  const footprints = (layered: boolean): RecordingBlob => ({
+    kind: "footprints",
+    browser: null,
+    universe: { layers: ["browser"], measured: ["code"], loadedFiles: [], ambient: [] },
+    members: [{ run: "r1", attempts: [{ retry: 0, passed: true }], partial: ["code"], ...(layered ? { partialLayers: ["browser" as const] } : {}), tokens: ["file:a"] }],
+  });
+  for (const value of [fingerprint, footprints(false), footprints(true)]) {
+    const today = Buffer.from(encodePayload(value)).toString("hex");
+    for (const negotiated of [2, 3]) assert.equal(Buffer.from(encodePayload(value, negotiated)).toString("hex"), today, `negotiated ${negotiated}`);
+  }
+  assert.equal(encodePayload(footprints(true), 3)[4], 2, "the writer is still 2");
+  assert.equal(RECORDING_CODEC_VERSION, 2);
+  // A value only a newer version encodes isn't sent to a reader that can't read it.
+  assert.throws(() => encodePayload(footprints(true), 1), /needs version 2/);
+  assert.equal(Buffer.from(encodePayload(footprints(false), 1)).toString("hex"), Buffer.from(encodePayload(footprints(false))).toString("hex"));
+});
+
+test("a version 3 value is never written while the writer is 2, whatever Peeps reads (PQA-3201 A2)", () => {
+  const v3 = golden.cases.find((row) => row.payloadHex.slice(8, 10) === "03")!.value;
+  assert.throws(() => encodePayload(v3, 3), /needs version 3/);
+  assert.throws(() => encodePayload(v3, 2, 3), /needs version 3/);
 });

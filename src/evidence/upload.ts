@@ -51,19 +51,19 @@ export function peepsTransport(peepsUrl: string, token: () => Promise<string>): 
   };
 }
 
-export function gzipRecording(blob: RecordingBlob): Buffer {
-  return gzipSync(encodePayload(blob));
+export function gzipRecording(blob: RecordingBlob, codecVersion?: number): Buffer {
+  return gzipSync(encodePayload(blob, codecVersion));
 }
 
 const say = (message: string) => console.log(`[peeps] ${message}`);
 
 export async function uploadFingerprint(
   transport: EvidenceTransport,
-  input: { blob: RecordingBlob; projectId: string; base: string; leg: string; keyVersion: string; binding: string },
+  input: { blob: RecordingBlob; projectId: string; base: string; leg: string; keyVersion: string; binding: string; codecVersion?: number },
   log: (message: string) => void = say,
 ): Promise<Receipt | null> {
   try {
-    const payload = encodePayload(input.blob);
+    const payload = encodePayload(input.blob, input.codecVersion);
     const digest = createHash("sha256").update(payload).digest("hex");
     const bytes = gzipSync(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the fingerprint is ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
@@ -89,7 +89,7 @@ export async function uploadEvidence(
   try {
     if (input.members.length > MAX_MEMBERS) throw new Error(`${input.members.length} tests, over ${MAX_MEMBERS}`);
     const blob = footprintsRecording(input.key, { layers: input.layers, measured: input.measured, loadedFiles: input.loadedFiles, ambient: input.ambient, browser: input.browser, members: input.members, codecVersion: input.codecVersion });
-    const bytes = gzipRecording(blob);
+    const bytes = gzipRecording(blob, input.codecVersion);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the footprints are ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     await transport.postBytes(`${evidencePath(input.batchId)}?protocolVersion=${PROTOCOL_VERSION}`, bytes, UPLOAD_TIMEOUT_MS);
     return true;

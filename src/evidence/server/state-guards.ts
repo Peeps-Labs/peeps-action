@@ -12,21 +12,21 @@
  *
  * A route whose entry can't be read trips all three. Pure.
  */
-import type { GuardFlags, RouteState } from "./bound-types";
+import { GUARD_FLAGS, type GuardFlag, type RouteState } from "./bound-types";
 import { reachRoute, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
 
-const ALL: GuardFlags = { sharedState: true, lateStoreTake: true, backgroundWork: true };
-
-export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree): Array<{ route: string; guards: GuardFlags }> {
+export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree): Array<{ route: string; guards: GuardFlag[] }> {
   return routeStates(routes, tree).map(({ route, guards }) => ({ route, guards }));
 }
 
-/** Each route's state: its stores (A9) and its guards (A10), from one walk. */
-export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree): RouteState[] {
+/** Each route's state: its stores (A9) and its guards (A10, in vocabulary order), from one walk. */
+export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree): Array<{ route: string } & RouteState> {
   const program = new StoreProgram(tree);
   return routes.map((route) => {
     const reached = reachRoute(program, route);
-    const guards = reached.unreadable ? ALL : { sharedState: reached.guards.shared, lateStoreTake: reached.guards.late, backgroundWork: reached.guards.background };
-    return { route: route.route, stores: reached.stores, guards };
+    const tripped: Record<GuardFlag, boolean> = reached.unreadable
+      ? { shared_state: true, late_store_take: true, background_work: true }
+      : { shared_state: reached.guards.shared, late_store_take: reached.guards.late, background_work: reached.guards.background };
+    return { route: route.route, stores: reached.stores, guards: GUARD_FLAGS.filter((flag) => tripped[flag]) };
   });
 }
