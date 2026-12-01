@@ -8,13 +8,15 @@ import path from "node:path";
 import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
 import { toWire } from "../evidence/fingerprint/wire";
 import { readTestSources } from "../footprint/test-trace";
+import { projectResetPath } from "../evidence/server/contract";
 import { scan } from "./scan";
 import type { FileChange } from "./types";
 
 type Input =
   | { kind?: "reach"; root: string; files: string[]; changes: FileChange[]; specFiles: string[]; base: string; deadlineMs: number }
   | { kind: "testSources"; root: string; specs: string[]; globalSetups: string[]; deadlineMs: number }
-  | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string };
+  | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string }
+  | { kind: "resetRoute"; root: string; specs: string[] };
 
 const SKIPPED = new Set(["node_modules", ".git", ".next", ".nuxt", ".turbo", ".cache", "dist", "build", "out", "coverage"]);
 
@@ -35,6 +37,15 @@ const read = (file: string) => readFileSync(path.join(input.root, file), "utf8")
 
 if (input.kind === "fingerprint") {
   process.stdout.write(JSON.stringify(toWire(fingerprintNextDir(input.nextDir, input.sourcePrefix))));
+} else if (input.kind === "resetRoute") {
+  const readOrNull = (file: string) => {
+    try {
+      return read(file);
+    } catch {
+      return null;
+    }
+  };
+  process.stdout.write(JSON.stringify({ resetPath: projectResetPath(input.specs, readOrNull) }));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

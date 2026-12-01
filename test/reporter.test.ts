@@ -150,3 +150,40 @@ test("not narrowed: a retry that never ran and an interrupted attempt leave the 
   await reporter.onEnd();
   assert.deepEqual(types(), ["run_start", "test_start", "interrupted"]);
 });
+
+test("each attempt's record carries when it began and ended, its repeat and its status: the isolation evidence's windows (PQA-3201 A11)", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const evidence = path.join(dir, "evidence");
+  await import("node:fs/promises").then((fs) => fs.mkdir(evidence));
+  const plan: PlanFile = {
+    peepsUrl: "https://peeps.test",
+    rootDir: "e2e",
+    runs: [{ runId: "run-1", path: "e2e/shop.spec.ts", titlePath: "checkout works", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+    evidence: { dir: evidence },
+  };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.PEEPS_PLAN_FILE;
+  });
+  const reporter = new PeepsCiReporter();
+  const rootDir = path.join(dir, "e2e");
+  reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
+  const spec = Object.assign(fakeTest(rootDir, 1), { id: "t-1", repeatEachIndex: 2 });
+  const before = Date.now();
+  reporter.onTestBegin(spec, fakeResult(0, "failed"));
+  reporter.onTestEnd(spec, fakeResult(0, "failed"));
+  reporter.onTestBegin(spec, fakeResult(1, "passed"));
+  reporter.onTestEnd(spec, fakeResult(1, "passed"));
+  await reporter.onEnd();
+  const { readdir, readFile } = await import("node:fs/promises");
+  const records = await Promise.all((await readdir(evidence)).sort().map(async (name) => JSON.parse(await readFile(path.join(evidence, name), "utf8"))));
+  assert.deepEqual(records.map((r) => [r.retry, r.repeatEachIndex, r.status]), [[0, 2, "failed"], [1, 2, "passed"]]);
+  for (const r of records) assert.ok(r.beginMs >= before && r.endMs >= r.beginMs, JSON.stringify(r));
+  assert.ok(records[1].beginMs >= records[0].endMs, "the retry began after the first try ended");
+});

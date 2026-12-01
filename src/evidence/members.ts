@@ -25,6 +25,11 @@ export interface AttemptRecord {
   har: { paths: string[]; complete: boolean } | null;
   /** The test's file, absolute: which invocation of a server recording should have run it. */
   file?: string;
+  /** The attempt's window and outcome, for its isolation evidence (PQA-3201 A11). */
+  repeatEachIndex?: number;
+  status?: string;
+  beginMs?: number | null;
+  endMs?: number;
 }
 
 /** What the worker writes when a test opens a browser context: that context owes a final record. */

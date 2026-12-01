@@ -1,0 +1,85 @@
+/**
+ * Per-attempt isolation evidence (PQA-3201 A11; FINAL §3.3 points 1–3): for each attempt
+ * the tests made, whether the project's total reset answered 200 as its first request,
+ * whether nothing it left behind reached the next reset, and whether it ran alone. Pure:
+ * the attempts come from the reporter's begin and end times, the requests from the app's
+ * request log (`request-log.ts`), and both are read by the caller.
+ *
+ * An attempt's window is `[beginMs, endMs]` as the reporter saw it: the auto fixture's
+ * setup (the reset) and teardown both fall inside. A request belongs to the window its
+ * start falls in. The bits mean something only on one worker: with more, or with a worker
+ * count the config doesn't give, every attempt's bits are clear, and so they are when the
+ * request log isn't whole. The log carries no method: the reset is its path, answered 200.
+ */
+import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag } from "./bound-types";
+import type { RequestLine, RequestLog } from "./request-log";
+
+/** One attempt as the reporter saw it. */
+export interface AttemptWindow {
+  /** Playwright's `TestCase.id`. */
+  testId: string;
+  retry: number;
+  repeatEachIndex: number;
+  /** Epoch ms at `onTestBegin` and `onTestEnd`. */
+  beginMs: number;
+  endMs: number;
+  /** Playwright's result status: a skipped attempt never ran its fixtures. */
+  status: string;
+}
+
+export interface IsolationOptions {
+  /** The total-reset route's path (`contract.ts`), or null for a project without one. */
+  resetPath: string | null;
+  /** The resolved `workers` of the run; null when the config doesn't say. */
+  workers: number | null;
+  /** Late work Peeps proved confined to the store the reset dropped (A10's guards on its route). */
+  confined?: (line: RequestLine) => boolean;
+}
+
+export type AttemptEvidence = { testId: string } & AttemptIsolation;
+
+const ordered = (set: Set<IsolationFlag>): IsolationFlag[] => ISOLATION_FLAGS.filter((flag) => set.has(flag));
+
+export function attemptIsolation(attempts: readonly AttemptWindow[], log: RequestLog, options: IsolationOptions): AttemptEvidence[] {
+  const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const usable = options.workers === 1 && log.state === "ok" && options.resetPath !== null;
+  if (!usable) return ran.map(({ testId, retry, repeatEachIndex }) => ({ testId, retry, repeatEachIndex, flags: [] }));
+  const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs);
+  const inWindow = (a: AttemptWindow) => lines.filter((l) => l.startMs >= a.beginMs && l.startMs <= a.endMs);
+  const isReset = (l: RequestLine | undefined) => l !== undefined && l.path === options.resetPath && l.status === 200;
+  return ran.map((a, index) => {
+    const own = inWindow(a);
+    const next = ran[index + 1];
+    // Where the next attempt's clean state starts: its reset if it opened with one, else its begin.
+    const nextOwn = next ? inWindow(next) : [];
+    const boundary = next ? (isReset(nextOwn[0]) ? nextOwn[0]!.startMs : next.beginMs) : Number.POSITIVE_INFINITY;
+    const flags = new Set<IsolationFlag>();
+    if (isReset(own[0])) flags.add("reset_first");
+    // Nothing starts after the attempt ended and before the next one's reset: no context it left open sent anything.
+    if (!lines.some((l) => l.startMs > a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
+    // Everything the attempt started had ended by the next reset, or wrote only into the store the reset dropped.
+    const drained = own.every((l) => (l.endMs !== null && l.endMs <= boundary) || options.confined?.(l) === true);
+    if (drained) flags.add("work_drained");
+    if (!ran.some((b) => b !== a && b.beginMs < a.endMs && a.beginMs < b.endMs)) flags.add("non_overlapping");
+    return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
+  });
+}
+
+/**
+ * Whether a run collects the bits: a targeted run (on codec 3, with the app given to the
+ * action) may leave tests out because each starts from a reset. A run that fell back to
+ * the full suite left nothing out, so it relies on no reset and needs none (S4a).
+ */
+export function isolationNeeded(run: { codecVersion: number; appGiven: boolean; targeted: boolean; ranFullSuite: boolean }): boolean {
+  return run.codecVersion >= 3 && run.appGiven && run.targeted && !run.ranFullSuite;
+}
+
+/** The reporter's attempt records as windows. One without a begin time has no window: no record, so no bit. */
+export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; beginMs?: number | null; endMs?: number }>): AttemptWindow[] {
+  const out: AttemptWindow[] = [];
+  for (const r of records) {
+    if (typeof r.beginMs !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.beginMs, endMs: r.endMs, status: r.status });
+  }
+  return out;
+}

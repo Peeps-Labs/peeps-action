@@ -655,6 +655,8 @@ var PeepsCiReporter = class {
   rootDirAbs = "";
   queues = /* @__PURE__ */ new Map();
   started = /* @__PURE__ */ new Set();
+  /** When each attempt began, by `TestCase.id` and retry. */
+  began = /* @__PURE__ */ new Map();
   pending = [];
   /** Attach mode: where attach-finish looks, and the plan request in flight. */
   attachDir;
@@ -706,8 +708,9 @@ var PeepsCiReporter = class {
     console.log(`[peeps] reporting ${this.entries.size} planned run(s) to ${this.plan.peepsUrl}`);
   }
   // The time is taken here, not on replay, so a buffered event keeps when it happened.
-  onTestBegin(test) {
+  onTestBegin(test, result) {
     const at = Date.now();
+    this.began.set(`${test.id}\0${result?.retry ?? 0}`, at);
     if (this.buffered) this.buffered.push(() => this.testBegan(test, at));
     else this.guard(() => this.testBegan(test, at));
   }
@@ -802,7 +805,18 @@ var PeepsCiReporter = class {
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
     if (this.plan.evidence) {
-      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har: sent ? { paths: sent.paths, complete: sent.complete } : null, file: testFileOf(test) };
+      const record = {
+        testId: test.id,
+        runId: entry.runId,
+        retry: result.retry,
+        passed: result.status === "passed",
+        har: sent ? { paths: sent.paths, complete: sent.complete } : null,
+        file: testFileOf(test),
+        repeatEachIndex: test.repeatEachIndex,
+        status: result.status,
+        beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
+        endMs: now
+      };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });

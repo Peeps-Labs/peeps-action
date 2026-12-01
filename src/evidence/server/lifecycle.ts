@@ -35,8 +35,13 @@ export interface InvocationOptions {
   dir: string;
   /** The preload's absolute path. */
   preload: string;
-  /** `ambient` is the run with no tests; `spec` one spec file's. */
-  kind: "ambient" | "spec";
+  /** `ambient` is the run with no tests; `spec` one spec file's; `targeted` a narrowed run's (A11). */
+  kind: "ambient" | "spec" | "targeted";
+  /**
+   * False: the request log only, no V8 coverage (a targeted run, PQA-3201 A11). The preload
+   * logs every request and writes no coverage when `NODE_V8_COVERAGE` isn't set.
+   */
+  coverage?: boolean;
   readyTimeoutMs?: number;
   stopTimeoutMs?: number;
   /** Set the coverage aside at the stop and return a reader, instead of parsing it then. */
@@ -153,7 +158,7 @@ export async function runInvocation(
     stdio: ["ignore", "inherit", "inherit"],
     env: {
       ...env,
-      NODE_V8_COVERAGE: options.dir,
+      ...(options.coverage === false ? {} : { NODE_V8_COVERAGE: options.dir }),
       PEEPS_SERVER_COVERAGE: options.dir,
       NODE_OPTIONS: `${app.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(options.preload)}`.trim(),
     },

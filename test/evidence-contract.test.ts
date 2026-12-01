@@ -1,0 +1,75 @@
+/** The contract-test rule (PQA-3201 A11, a plan decision): every test in a spec file whose own code calls the total-reset route. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { contractFiles, contractTests, totalResetPath } from "../src/evidence/server/contract";
+import type { InventoryIdentity } from "../src/evidence/server/bound-types";
+
+const BENCH = path.join(__dirname, "fixtures/bench-contract");
+const source = (name: string) => ({ file: `bench-tests/${name}`, text: readFileSync(path.join(BENCH, name), "utf8") });
+const RESET = "/api/bench/test-reset";
+
+/** What `--list` gives for a spec file: one identity per test it declares. */
+const listed = (spec: { file: string; text: string }): InventoryIdentity[] =>
+  [...spec.text.matchAll(/^\s*test\("([^"]+)"/gm)].map((m) => ({ path: spec.file, titlePath: [m[1]!], project: "chromium", repeat: 0 }));
+
+test("the total-reset route is the first request the auto fixture makes", () => {
+  assert.equal(totalResetPath(source("fixtures.ts")), RESET);
+  assert.equal(totalResetPath({ file: "f.ts", text: `import { test as base } from "@playwright/test";\nexport const test = base;\n` }), null);
+});
+
+test("on the bench only fresh-state.spec.ts is a contract file, and it yields exactly its ten tests", () => {
+  const specs = [source("fresh-state.spec.ts"), source("fleet-status.spec.ts")];
+  assert.deepEqual(contractFiles(specs, RESET), ["bench-tests/fresh-state.spec.ts"]);
+  const inventory = specs.flatMap(listed);
+  const contracts = contractTests(inventory, contractFiles(specs, RESET));
+  assert.equal(contracts.length, 10);
+  assert.ok(contracts.every((t) => t.path === "bench-tests/fresh-state.spec.ts"));
+  assert.ok(contracts.some((t) => t.titlePath[0] === "the reset puts every store back to its seed"));
+  assert.ok(contracts.some((t) => t.titlePath[0] === "a poll whose caller went away stops, and takes no later mail"));
+});
+
+test("fixtures.ts alone yields none: its reset is inside the auto fixture", () => {
+  assert.deepEqual(contractFiles([source("fixtures.ts")], RESET), []);
+});
+
+test("both forms count as the file's own code: a direct call in a test body, a call in a file-local helper", () => {
+  const direct = { file: "a.spec.ts", text: `import { test } from "./fixtures";\ntest("x", async ({ request }) => { await request.post("${RESET}"); });\n` };
+  const helper = { file: "b.spec.ts", text: `import { test } from "./fixtures";\nasync function reset(request: any) { return request.post("${RESET}", { headers: {} }); }\ntest("y", async ({ request }) => { await reset(request); });\n` };
+  const constant = { file: "c.spec.ts", text: `import { test } from "./fixtures";\nconst RESET = "${RESET}";\ntest("z", async ({ request }) => { await request.post(RESET); });\n` };
+  assert.deepEqual(contractFiles([direct, helper, constant], RESET), ["a.spec.ts", "b.spec.ts", "c.spec.ts"]);
+});
+
+test("not the file's own code: a helper imported from elsewhere, another route, a reset inside an extend in the spec", () => {
+  const imported = { file: "a.spec.ts", text: `import { test } from "./fixtures";\nimport { reset } from "./helpers";\ntest("x", async ({ request }) => { await reset(request); });\n` };
+  const other = { file: "b.spec.ts", text: `import { test } from "./fixtures";\ntest("y", async ({ request }) => { await request.post("/api/bench/draft"); });\n` };
+  const extended = { file: "c.spec.ts", text: `import { test as base } from "./fixtures";\nconst test = base.extend({ clean: [async ({ request }, use) => { await request.post("${RESET}"); await use(); }, { auto: true }] });\ntest("z", async () => {});\n` };
+  assert.deepEqual(contractFiles([imported, other, extended], RESET), []);
+});
+
+test("a project with no reset route has no contracts", () => {
+  assert.deepEqual(contractFiles([source("fresh-state.spec.ts")], null), []);
+});
+
+test("the module a spec takes `test` from: where its auto fixture lives", async () => {
+  const { fixtureModuleOf } = await import("../src/evidence/server/contract");
+  assert.equal(fixtureModuleOf(source("fresh-state.spec.ts")), "./fixtures");
+  assert.equal(fixtureModuleOf({ file: "a.spec.ts", text: `import { test, expect } from "@playwright/test";\n` }), null);
+  assert.equal(fixtureModuleOf({ file: "b.spec.ts", text: `import { expect, test as it } from "../support/fixtures";\n` }), "../support/fixtures");
+});
+
+test("the project's reset route from its specs: each spec's fixture module, read once; specs that disagree give none", async () => {
+  const { projectResetPath } = await import("../src/evidence/server/contract");
+  const files: Record<string, string> = {
+    "bench-tests/fixtures.ts": source("fixtures.ts").text,
+    "bench-tests/fresh-state.spec.ts": source("fresh-state.spec.ts").text,
+    "bench-tests/fleet-status.spec.ts": source("fleet-status.spec.ts").text,
+  };
+  const read = (file: string) => files[file] ?? null;
+  assert.equal(projectResetPath(["bench-tests/fresh-state.spec.ts", "bench-tests/fleet-status.spec.ts"], read), RESET);
+  const other: Record<string, string> = { ...files, "other/fixtures.ts": `import { test as base } from "@playwright/test";\nexport const test = base.extend({ f: [async ({ request }, use) => { await request.post("/reset-all"); await use(); }, { auto: true }] });\n`, "other/a.spec.ts": `import { test } from "./fixtures";\n` };
+  assert.equal(projectResetPath(["bench-tests/fresh-state.spec.ts", "other/a.spec.ts"], (f) => other[f] ?? null), null);
+  assert.equal(projectResetPath(["nowhere.spec.ts"], read), null);
+});
