@@ -27,6 +27,13 @@
  * contracts, invocations and qualification. A value without them keeps its version 1 or 2
  * encoding. This encodes and decodes version 3 (its golden cases pass both ways), but writes
  * it only once the writer constant says so and Peeps reads it.
+ *
+ * Version 3 kinds and references are checked on both sides (`checkV3`, as Peeps' reader): a
+ * closure entry is a `file:`/`fn:` the fingerprint names; a route record's id is `route:`; an
+ * output is an `out:` entity; a consumer is another route record; a store is `store:` and 32
+ * hex; inventory ids are `test:` and 32 hex; bound routes and excess are `route:`; producers
+ * and the qualification's file are `file:`. Version 3 strings keep a leading BOM; every list's
+ * count is refused when it is longer than the bytes left.
  */
 import type { EvidenceKind } from "./port";
 import {
@@ -154,6 +161,40 @@ function byIndexes(a: readonly number[], b: readonly number[]): number {
   return a.length - b.length;
 }
 
+const KEYED_TEST = /^test:[0-9a-f]{32}$/;
+const KEYED_STORE = /^store:[0-9a-f]{32}$/;
+const kindOf = (id: string) => id.slice(0, id.indexOf(":") + 1);
+
+/** Version 3's kinds and references, as Peeps' `checkV3` reads them. */
+function checkV3(value: RecordingBlob): void {
+  const every = (ids: readonly string[], ok: (id: string) => boolean, what: string) => {
+    for (const id of ids) if (!ok(id)) fail(`${what}: ${id.slice(0, 80)}`);
+  };
+  if (value.kind === "fingerprint") {
+    const entities = new Set(value.entities.map((entity) => entity.id));
+    const named = new Set(entities);
+    for (const entity of value.entities) if (entity.file) named.add(entity.file);
+    const routeIds = new Set(value.routes!.map((route) => route.id));
+    for (const set of value.closureSets!) every(set, (id) => (kindOf(id) === "file:" || kindOf(id) === "fn:") && named.has(id), "closure entry not a file: or fn: the fingerprint names");
+    for (const route of value.routes!) {
+      every([route.id], (id) => kindOf(id) === "route:", "route id not route:");
+      every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
+      every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
+      every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
+    }
+    return;
+  }
+  every(value.inventory!, (id) => KEYED_TEST.test(id), "inventory not a keyed test: id");
+  for (const member of value.members) {
+    if (member.bound?.state === "verified") every(member.bound.routes, (id) => kindOf(id) === "route:", "bound route not route:");
+    every(member.producers!, (id) => kindOf(id) === "file:", "producer not file:");
+    every([...member.effects!.writes, ...member.effects!.reads], (id) => KEYED_STORE.test(id), "effects store not a keyed store: id");
+  }
+  for (const invocation of value.invocations!) every(invocation.excess, (id) => kindOf(id) === "route:", "excess not route:");
+  const file = value.qualification!.file;
+  if (file !== null && kindOf(file) !== "file:") fail(`qualification file not file: ${file.slice(0, 80)}`);
+}
+
 /**
  * Version 3 exactly when the version 3 sections are there; else version 2 exactly when
  * footprints' members carry partial layers: all of them, or none.
@@ -207,6 +248,7 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
 
   const needs = versionOf(value);
   if (needs > Math.min(version, writer, CODEC_FORMAT_VERSION)) fail(`this value needs version ${needs}; Peeps reads ${version}, this writes ${writer}`);
+  if (needs === 3) checkV3(value);
   const strings =
     value.kind === "fingerprint"
       ? [
@@ -387,7 +429,8 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
     runList(value.contracts!, "contracts");
     const invocations = value.invocations!.map((invocation) => {
       if (invocation.runs.length === 0) fail("an invocation with no runs");
-      return { invocation, first: Math.min(...invocation.runs.map((run) => position.get(run) ?? -1)) };
+      // A reduce, not a spread: a long run list would pass the argument limit.
+      return { invocation, first: invocation.runs.reduce((low, run) => Math.min(low, position.get(run) ?? -1), Number.POSITIVE_INFINITY) };
     });
     invocations.sort((a, b) => a.first - b.first);
     varint(invocations.length);
@@ -448,12 +491,20 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
     at += length;
     return bytes.slice(at - length, at);
   };
+  /** A list's length: every entry takes a byte at least, so one longer than the bytes left is refused before anything is read. */
+  const count = () => {
+    const value = varint();
+    if (value > bytes.length - at) fail("count past the payload");
+    return value;
+  };
+  // Versions 1 and 2 read strings as before, a leading BOM dropped; version 3 keeps it.
+  let keepBom = false;
   const string = () => {
     const length = varint();
     if (length === 0) fail("empty string");
     if (length > MAX_STRING_BYTES) fail("string too long");
     try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(raw(length));
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: keepBom }).decode(raw(length));
     } catch (error) {
       if (String(error).includes("recording codec")) throw error;
       fail("bad UTF-8");
@@ -467,11 +518,12 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
   if (Buffer.compare(Buffer.from(raw(MAGIC.length)), Buffer.from(MAGIC)) !== 0) fail("bad magic");
   const version = u8();
   if (version < 1 || version > CODEC_FORMAT_VERSION) fail(`unknown version ${version}`);
+  keepBom = version === 3;
   const kind = u8();
   if (version === 2 && kind !== 2) fail("a version 2 fingerprint");
   const dictionary: string[] = [];
-  const count = varint();
-  for (let i = 0; i < count; i++) {
+  const entries = count();
+  for (let i = 0; i < entries; i++) {
     const entry = string();
     if (i > 0 && byBytes(dictionary[i - 1]!, entry) >= 0) fail("dictionary out of order");
     dictionary.push(entry);
@@ -485,7 +537,7 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
   const indexList = () => {
     const entries: string[] = [];
     let index = -1;
-    const length = varint();
+    const length = count();
     for (let i = 0; i < length; i++) entries.push(entry((index += varint() + 1)));
     return entries;
   };
@@ -493,7 +545,7 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
   let value: RecordingBlob;
   if (kind === 1) {
     const entities: FingerprintEntity[] = [];
-    const length = varint();
+    const length = count();
     let previous = -1;
     for (let i = 0; i < length; i++) {
       const id = varint();
@@ -505,7 +557,7 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
       entities.push({ id: entry(id), file: file === 0 ? null : entry(file - 1), layer: layer === NO_LAYER ? null : LAYERS[layer]!, valueHash: Buffer.from(raw(8)).toString("hex") });
     }
     const global = indexList();
-    value = version === 3 ? { kind: "fingerprint", entities, global, ...readFingerprintV3(u8, varint, raw, entry, indexList) } : { kind: "fingerprint", entities, global };
+    value = version === 3 ? { kind: "fingerprint", entities, global, ...readFingerprintV3(u8, varint, count, raw, entry, indexList) } : { kind: "fingerprint", entities, global };
   } else if (kind === 2) {
     const present = u8();
     if (present > 1) fail("bad browser byte");
@@ -515,12 +567,12 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
     const loadedFiles = indexList();
     const ambient = indexList();
     const members: RecordedMember[] = [];
-    const length = varint();
+    const length = count();
     for (let i = 0; i < length; i++) {
       const run = string();
       if (i > 0 && byBytes(members[i - 1]!.run, run) >= 0) fail("members out of order");
       const attempts: RecordedMember["attempts"] = [];
-      const tries = varint();
+      const tries = count();
       for (let t = 0; t < tries; t++) {
         const retry = varint();
         if (t > 0 && retry <= attempts[t - 1]!.retry) fail("retries out of order");
@@ -536,16 +588,17 @@ export function decodePayload(bytes: Uint8Array): RecordingBlob {
       const partialLayers = [...fromBitmask(LAYERS, u8(), "partialLayers")];
       if ((partialLayers.length === 0) !== (partial.length === 0)) fail("partial layers without partial kinds, or the reverse");
       const tokens = indexList();
-      members.push({ run, attempts, partial, partialLayers, tokens, ...(version === 3 ? readMemberV3(u8, varint, indexList) : {}) });
+      members.push({ run, attempts, partial, partialLayers, tokens, ...(version === 3 ? readMemberV3(u8, varint, count, indexList) : {}) });
     }
     // With no member to carry partial layers, version 1 is this value's one encoding.
     if (version === 2 && members.length === 0) fail("version 2 footprints with no members");
-    value = { kind: "footprints", browser, universe: { layers: [...layers], measured, loadedFiles, ambient }, members, ...(version === 3 ? readFootprintsV3(u8, varint, entry, indexList, members) : {}) };
+    value = { kind: "footprints", browser, universe: { layers: [...layers], measured, loadedFiles, ambient }, members, ...(version === 3 ? readFootprintsV3(u8, varint, count, entry, indexList, members) : {}) };
   } else {
     fail(`unknown kind ${kind}`);
   }
   if (at !== bytes.length) fail("trailing bytes");
   if (used.includes(false)) fail("unreferenced dictionary entry");
+  if (version === 3) checkV3(value);
   return value;
 }
 
@@ -555,6 +608,7 @@ type ReadVarint = () => number;
 function readFingerprintV3(
   u8: ReadU8,
   varint: ReadVarint,
+  count: ReadVarint,
   raw: (length: number) => Uint8Array,
   entry: (index: number) => string,
   indexList: () => string[],
@@ -566,12 +620,12 @@ function readFingerprintV3(
   const ascendingList = () => {
     const indexes: number[] = [];
     let index = -1;
-    const length = varint();
+    const length = count();
     for (let i = 0; i < length; i++) indexes.push((index += varint() + 1));
     return indexes;
   };
   const setIndexes: number[][] = [];
-  const setCount = varint();
+  const setCount = count();
   for (let i = 0; i < setCount; i++) {
     const indexes = ascendingList();
     if (indexes.length === 0) fail("an empty closure set");
@@ -581,9 +635,9 @@ function readFingerprintV3(
   const closureSets = setIndexes.map((indexes) => indexes.map(entry));
   const named = new Set<number>();
   const routes: RecordedRoute[] = [];
-  const count = varint();
+  const routeCount = count();
   let previous = -1;
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < routeCount; i++) {
     const id = varint();
     if (id <= previous) fail("routes out of order");
     previous = id;
@@ -597,7 +651,7 @@ function readFingerprintV3(
     const flags = fromBits(ROUTE_FLAGS, u8(), "flags");
     const stores: RecordedRoute["stores"] = [];
     let store = -1;
-    const storeCount = varint();
+    const storeCount = count();
     for (let s = 0; s < storeCount; s++) {
       store += varint() + 1;
       const access = u8();
@@ -612,7 +666,7 @@ function readFingerprintV3(
   const budget = u8();
   if (budget > 1) fail("bad closure budget byte");
   const harness: HarnessDigest[] = [];
-  const components = varint();
+  const components = count();
   let last = -1;
   for (let i = 0; i < components; i++) {
     const component = u8();
@@ -625,7 +679,7 @@ function readFingerprintV3(
   return { closureSets, routes, admission, closureBudgetExceeded: budget === 1, harness };
 }
 
-function readMemberV3(u8: ReadU8, varint: ReadVarint, indexList: () => string[]): Required<Pick<RecordedMember, (typeof MEMBER_V3)[number]>> {
+function readMemberV3(u8: ReadU8, varint: ReadVarint, count: ReadVarint, indexList: () => string[]): Required<Pick<RecordedMember, (typeof MEMBER_V3)[number]>> {
   const routes = indexList();
   const state = u8();
   let bound: TestBound;
@@ -638,7 +692,7 @@ function readMemberV3(u8: ReadU8, varint: ReadVarint, indexList: () => string[])
     bound = state === 1 ? { state: "all_routes", cause: ALL_ROUTES_CAUSES[cause]! } : { state: "unqualified", cause: QUALIFICATION_CAUSES[cause]! };
   } else fail(`bound: unknown state ${state}`);
   const isolation: AttemptIsolation[] = [];
-  const attempts = varint();
+  const attempts = count();
   for (let i = 0; i < attempts; i++) {
     const retry = varint();
     const repeatEachIndex = varint();
@@ -657,6 +711,7 @@ function readMemberV3(u8: ReadU8, varint: ReadVarint, indexList: () => string[])
 function readFootprintsV3(
   u8: ReadU8,
   varint: ReadVarint,
+  count: ReadVarint,
   entry: (index: number) => string,
   indexList: () => string[],
   members: readonly RecordedMember[],
@@ -668,7 +723,7 @@ function readFootprintsV3(
   const runList = (what: string) => {
     const runs: number[] = [];
     let position = -1;
-    const length = varint();
+    const length = count();
     for (let i = 0; i < length; i++) runs.push((position += varint() + 1));
     return runs.map((each) => runAt(each, what));
   };
@@ -677,8 +732,8 @@ function readFootprintsV3(
   const invocations: RecordedInvocation[] = [];
   const seen = new Set<string>();
   let first = -1;
-  const count = varint();
-  for (let i = 0; i < count; i++) {
+  const invocationCount = count();
+  for (let i = 0; i < invocationCount; i++) {
     const runs = runList("invocation");
     if (runs.length === 0) fail("an invocation with no runs");
     for (const run of runs) {

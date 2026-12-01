@@ -148,3 +148,9 @@ test("an inventory identity is keyed as Peeps keys it: test: and the HMAC of its
   assert.ok(rows.length > 0);
   for (const row of rows) assert.equal(identityToken(key, { path: row.path, titlePath: row.titlePath, project: row.project, repeat: row.repeat }), row.token, row.value);
 });
+
+test("store ids are keyed as Peeps keys them: all seven fixed ids (BUILD-PLAN §10)", () => {
+  const rows = (vectors as unknown as { stores: Array<{ plain: string; token: string }> }).stores;
+  assert.equal(rows.length, 7);
+  for (const row of rows) assert.equal(tokenOf(key, row.plain), row.token, row.plain);
+});

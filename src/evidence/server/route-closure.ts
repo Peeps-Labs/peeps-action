@@ -187,8 +187,10 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   if (!files.has("server/app-paths-manifest.json") && !files.has("server/pages-manifest.json")) unreadable();
 
   // In ADMISSION_FLAGS' order, as the codec's bitmask reads back; read again at the end, once every trace is.
-  const admissionNow = () => (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config"] as const).filter((flag) => admitted.has(flag));
   const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
+  // A route Peeps can't place has no record; the build says so, on a head-only fingerprint too.
+  if (unplaced.length > 0) admitted.add("route_unplaced");
+  const admissionNow = () => (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "route_unplaced"] as const).filter((flag) => admitted.has(flag));
   // Middleware or a proxy runs before every route: route mode is refused, so no closure is
   // read or written (its cost stays out of the fingerprint's budget).
   if (admitted.has("middleware") || admitted.has("proxy")) return { routes: [], admission: admissionNow(), closureBudgetExceeded: false, unplaced };

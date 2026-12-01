@@ -23,7 +23,7 @@ function build(extra: (files: Map<string, string>) => void = () => {}): Map<stri
   files.set("server/app/w/page.js.nft.json", JSON.stringify({ version: 1, files: ["../../webpack-runtime.js"] }));
   files.set(
     "server/app-paths-manifest.json",
-    JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js", "/(.)photo/[id]/page": "app/(.)photo/[id]/page.js" }),
+    JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js" }),
   );
   extra(files);
   return files;
@@ -101,9 +101,10 @@ test("routes that run the same server action consume each other", () => {
 });
 
 test("an intercepting route is never a routes[] record: it is named as unplaced, for the route_unplaced cause", () => {
-  const all = closures(build());
+  const all = closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/(.)photo/[id]/page": "app/(.)photo/[id]/page.js" }))));
   assert.ok(all.routes.every((r) => r.id.startsWith("route:")), all.routes.map((r) => r.id).join(", "));
   assert.deepEqual(all.unplaced, ["server/app/(.)photo/[id]/page.js"]);
+  assert.ok(all.admission.includes("route_unplaced"), "the build says so, on a head-only fingerprint too");
   assert.deepEqual(closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js" })))).unplaced, []);
 });
 

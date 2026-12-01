@@ -202,21 +202,27 @@ test("footprints keep each member's partial layers for any reader of 2 or newer 
 test("a v3 fingerprint keys every route, closure, output, consumer and store id under the project key (PQA-3201 A2)", async () => {
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
   const closures = {
-    routes: [{ id: "route:/sso", closure: ["file:src/app/sso/page.tsx"], outputs: ["out:server/app/sso.html"], consumers: ["route:/api/items"], flags: ["prerendered" as const] }],
+    routes: [
+      { id: "route:/sso", closure: ["file:src/app/sso/page.tsx", "file:src/lib/traced-only.ts"], outputs: ["out:server/app/sso.html"], consumers: ["route:/api/items", "route:/gone"], flags: ["prerendered" as const] },
+      { id: "route:/api/items", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], flags: [] },
+    ],
     admission: [],
     closureBudgetExceeded: false,
     unplaced: [],
   };
-  const states = new Map([["route:/sso", { stores: [{ id: "store:process:variant", access: "reader" as const }, { id: "store:*", access: "writer" as const }], guards: ["shared_state" as const] }]]);
+  const states = new Map([["route:/api/items", { stores: [], guards: [] }], ["route:/sso", { stores: [{ id: "store:process:variant", access: "reader" as const }, { id: "store:*", access: "writer" as const }], guards: ["shared_state" as const] }]]);
   const harness = [{ component: "workers" as const, digest: "0011223344556677" }];
   const blob = compose(fingerprint, key, { closures, states, harness });
   assert.equal(blob.kind, "fingerprint");
   if (blob.kind !== "fingerprint") return;
-  assert.deepEqual(blob.routes, [
+  // Only what Peeps can check: closure entries the fingerprint names, out: entities, consumers that are records.
+  const sso = blob.routes!.find((r) => r.id === tokenOf(key, "route:/sso"))!;
+  assert.deepEqual(blob.routes!.length, 2);
+  assert.deepEqual([sso].map((r) => ({ ...r, closure: r.closure.map((at) => blob.closureSets![at]) })), [
     {
       id: tokenOf(key, "route:/sso"),
-      closure: [0],
-      outputs: [tokenOf(key, "out:server/app/sso.html")],
+      closure: [[tokenOf(key, "file:src/app/sso/page.tsx")]],
+      outputs: [],
       consumers: [tokenOf(key, "route:/api/items")],
       flags: ["prerendered"],
       stores: [
@@ -227,14 +233,13 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
     },
   ]);
   assert.match(tokenOf(key, "store:*"), /^store:[0-9a-f]{32}$/);
-  assert.deepEqual(blob.closureSets, [[tokenOf(key, "file:src/app/sso/page.tsx")]]);
   assert.deepEqual([blob.admission, blob.closureBudgetExceeded, blob.harness], [[], false, harness]);
   assert.ok(!JSON.stringify(blob).includes("sso"), "no plaintext leaves");
   // It encodes as version 3 once the writer is 3, and reads back as itself.
   const { decodePayload: decode } = await import("../src/evidence/codec");
   const bytes = encodePayload(blob, 3, 3);
   assert.equal(bytes[4], 3);
-  assert.deepEqual(decode(bytes).kind === "fingerprint" && (decode(bytes) as typeof blob).routes!.length, 1);
+  assert.deepEqual(decode(bytes).kind === "fingerprint" && (decode(bytes) as typeof blob).routes!.length, 2);
   // Without every route's state there is no v3 section: the fingerprint stays at version 1.
   const partial = compose(fingerprint, key, { closures, states: new Map(), harness });
   assert.equal("routes" in partial, false);
