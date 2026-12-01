@@ -235,3 +235,8 @@ test("Peeps' shapes: a timer that rejects the awaited promise settles it (a time
   const files = { "app/api/x/route.ts": `export async function POST() {\n  await Promise.race([fetch("https://x.example.com"), new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 5000))]);\n  return new Response("");\n}\n` };
   assert.equal(has(one(files, "app/api/x/route.ts"), "background_work"), false);
 });
+
+test("past its walk budget every guard trips", () => {
+  const files = { ...BENCH, "lib/chain.ts": `export function a() { b(); }\nexport function b() { c(); }\nexport function c() {}\n`, "app/api/x/route.ts": `import { a } from "@/lib/chain";\nexport function POST() { a(); return new Response(""); }\n` };
+  assert.deepEqual(stateGuards([route("/x", "app/api/x/route.ts")], sourceTree(files), { maxWalks: 2 })[0]!.guards, EVERY);
+});

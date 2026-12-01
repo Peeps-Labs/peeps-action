@@ -15,13 +15,13 @@
 import { GUARD_FLAGS, type GuardFlag, type RouteState } from "./bound-types";
 import { reachRoute, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
 
-export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree): Array<{ route: string; guards: GuardFlag[] }> {
-  return routeStates(routes, tree).map(({ route, guards }) => ({ route, guards }));
+export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string; guards: GuardFlag[] }> {
+  return routeStates(routes, tree, options).map(({ route, guards }) => ({ route, guards }));
 }
 
 /** Each route's state: its stores (A9) and its guards (A10, in vocabulary order), from one walk. */
-export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree): Array<{ route: string } & RouteState> {
-  const program = new StoreProgram(tree);
+export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState> {
+  const program = new StoreProgram(tree, options);
   return routes.map((route) => {
     const reached = reachRoute(program, route);
     const tripped: Record<GuardFlag, boolean> = reached.unreadable

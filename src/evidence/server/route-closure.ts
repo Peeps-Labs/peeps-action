@@ -23,6 +23,7 @@ import { nextEntry } from "../../reach/adapters/next";
 import { surfaceMeetsPath } from "../../reach/match";
 import type { BuildInput, Fingerprint, ScriptIndex } from "../fingerprint/rules";
 import type { AdmissionFlag, RouteBuild, RouteClosures, RouteFlag } from "./bound-types";
+import { closureSetsOf } from "./closure-sets";
 
 /** The own-host addresses one source file requests, as the reach scanner reads them. */
 export interface RouteRequests {
@@ -43,8 +44,23 @@ export interface RouteBuildInput extends BuildInput {
 /** Ample for Peeps' 197 entries; a build past it is one the server can't close over in its deadline either. */
 export const CLOSURE_BUDGET = 2_000_000;
 
-/** Not routes: every Pages route renders through them, and their chunks are in its trace. */
-const PAGES_SPECIAL = new Set(["/_app", "/_document", "/_error"]);
+/**
+ * Next's own entries, not the app's routes: the Pages wrappers every page renders through,
+ * and the error pages any request can end on. A change to one is in no route's closure, so it
+ * runs everything, as an ambient change does.
+ */
+const NEXT_OWN = new Set(["/_app", "/_document", "/_error", "/404", "/500", "/_not-found/page", "/_global-error/page"]);
+
+/**
+ * A manifest entry's route. Every entry is routable, so a `_` segment is the literal one a
+ * `%5F` folder makes (`app/%5Fbench` serves `/_bench`), not a private folder.
+ */
+function patternOf(file: string): string | null {
+  const direct = nextEntry(file, [""]);
+  if (direct !== null) return direct;
+  const literal = nextEntry(file.replace(/\/_/g, "/%5F"), [""]);
+  return literal === null ? null : literal.replace(/%5F/g, "_");
+}
 
 function json(read: BuildInput["read"], file: string): { value: unknown; unreadable: boolean } {
   const text = read(file);
@@ -78,8 +94,8 @@ function entries(input: BuildInput, unreadable: () => void): Entry[] {
     if (bad) unreadable();
     if (!isRecord(value)) continue;
     for (const [key, file] of Object.entries(value)) {
-      if (typeof file !== "string" || PAGES_SPECIAL.has(key)) continue;
-      const pattern = nextEntry(file, [""]);
+      if (typeof file !== "string" || NEXT_OWN.has(key)) continue;
+      const pattern = patternOf(file);
       out.push({ id: pattern ? `route:${pattern}` : `out:server/${file}`, pattern, file: `${dir}${file}` });
     }
   }
@@ -128,6 +144,57 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const files = new Set(input.files);
   const routes = entries(input, unreadable);
 
+  const middleware = json(input.read, "server/middleware-manifest.json");
+  if (middleware.unreadable) unreadable();
+  if (isRecord(middleware.value)) {
+    const handlers = isRecord(middleware.value.middleware) ? Object.values(middleware.value.middleware) : [];
+    for (const handler of handlers) {
+      const name = isRecord(handler) ? handler.name : undefined;
+      if (name === "proxy" || (isRecord(handler) && Array.isArray(handler.files) && handler.files.some((f) => typeof f === "string" && /(?:^|\/)proxy\.js$/.test(f)))) admitted.add("proxy");
+      else admitted.add("middleware");
+    }
+  }
+  // Next 16 on Node (the default for `proxy.ts`) writes no middleware manifest entry: the
+  // handler is `server/middleware.js`, loading its chunks. Verified on Peeps' own build
+  // (next 16.4.3, Turbopack, `src/proxy.ts`). Whose code it runs says proxy or middleware;
+  // either refuses route mode, and proxy also keeps today's union (decision 3).
+  const nodeHandler = input.read("server/middleware.js");
+  // Its functions config names it too, as `/_middleware` (Peeps' own build: runtime nodejs).
+  const functionsConfig = json(input.read, "server/functions-config-manifest.json");
+  if (functionsConfig.unreadable) unreadable();
+  const configured = isRecord(functionsConfig.value) && isRecord(functionsConfig.value.functions) && "/_middleware" in functionsConfig.value.functions;
+  if (configured && nodeHandler === null) admitted.add("middleware");
+  if (nodeHandler !== null) {
+    const sources = new Set<string>();
+    const scripts = ["server/middleware.js", ...[...nodeHandler.matchAll(/\bR\.c\("([^"]+)"\)/g)].map((m) => m[1]!)];
+    for (const file of scripts) for (const span of fingerprint.scripts.get(file)?.spans ?? []) if (span.source) sources.add(span.source);
+    const prefix = input.sourcePrefix ? `${input.sourcePrefix}/` : "";
+    const named = (name: string) => [...sources].some((source) => new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:src/)?${name}\\.(?:[cm]?[jt]sx?)$`).test(source));
+    admitted.add(named("proxy") ? "proxy" : "middleware");
+  }
+  // What the build admits.
+  const config = json(input.read, "required-server-files.json");
+  if (config.unreadable) unreadable();
+  const next = isRecord(config.value) && isRecord(config.value.config) ? config.value.config : {};
+  const experimental = isRecord(next.experimental) ? next.experimental : {};
+  if ([next.outputFileTracingIncludes, next.outputFileTracingExcludes, experimental.outputFileTracingIncludes, experimental.outputFileTracingExcludes].some(nonEmpty)) admitted.add("tracing_config");
+  const routing = json(input.read, "routes-manifest.json");
+  if (routing.unreadable) unreadable();
+  if (isRecord(routing.value)) {
+    const { basePath, rewrites, i18n } = routing.value;
+    if ((typeof basePath === "string" && basePath !== "") || (Array.isArray(rewrites) ? rewrites.length > 0 : isRecord(rewrites) && Object.values(rewrites).some(nonEmpty)) || isRecord(i18n)) admitted.add("routing_config");
+  }
+  if (!files.has("server/app-paths-manifest.json") && !files.has("server/pages-manifest.json")) unreadable();
+
+  // In ADMISSION_FLAGS' order, as the codec's bitmask reads back; read again at the end, once every trace is.
+  const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
+  // A route Peeps can't place has no record; the build says so, on a head-only fingerprint too.
+  if (unplaced.length > 0) admitted.add("route_unplaced");
+  const admissionNow = () => (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "route_unplaced"] as const).filter((flag) => admitted.has(flag));
+  // Middleware or a proxy runs before every route: route mode is refused, so no closure is
+  // read or written (its cost stays out of the fingerprint's budget).
+  if (admitted.has("middleware") || admitted.has("proxy")) return { routes: [], admission: admissionNow(), closureBudgetExceeded: false, unplaced };
+
   // Closures.
   const closures = new Map<string, Set<string>>();
   for (const entry of routes) {
@@ -150,25 +217,17 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     }
     closures.set(entry.id, closure);
   }
-  const middleware = json(input.read, "server/middleware-manifest.json");
-  if (middleware.unreadable) unreadable();
-  if (isRecord(middleware.value)) {
-    const handlers = isRecord(middleware.value.middleware) ? Object.values(middleware.value.middleware) : [];
-    for (const handler of handlers) {
-      const name = isRecord(handler) ? handler.name : undefined;
-      if (name === "proxy" || (isRecord(handler) && Array.isArray(handler.files) && handler.files.some((f) => typeof f === "string" && /(?:^|\/)proxy\.js$/.test(f)))) admitted.add("proxy");
-      else admitted.add("middleware");
-    }
-    // An edge route's chunks are the ones its function entry names, keyed by its app path (`/api/x/route`).
-    const functions = isRecord(middleware.value.functions) ? middleware.value.functions : {};
-    for (const [page, fn] of Object.entries(functions)) {
-      const id = routes.find((e) => e.file === `server/app${page}.js`)?.id;
-      const closure = id ? closures.get(id) : undefined;
-      if (!closure || !isRecord(fn) || !Array.isArray(fn.files)) continue;
-      for (const file of fn.files) if (typeof file === "string") keysOf(fingerprint.scripts.get(file), closure);
-    }
+  // An edge route's chunks are the ones its function entry names, keyed by its app path (`/api/x/route`).
+  const edgeFunctions = isRecord(middleware.value) && isRecord(middleware.value.functions) ? middleware.value.functions : {};
+  for (const [page, fn] of Object.entries(edgeFunctions)) {
+    const id = routes.find((e) => e.file === `server/app${page}.js`)?.id;
+    const closure = id ? closures.get(id) : undefined;
+    if (!closure || !isRecord(fn) || !Array.isArray(fn.files)) continue;
+    for (const file of fn.files) if (typeof file === "string") keysOf(fingerprint.scripts.get(file), closure);
   }
-  const total = [...closures.values()].reduce((n, c) => n + c.size, 0);
+  // Distinct ids plus each route's set references: what the fingerprint stores once closures are sets.
+  const { sets, byRoute } = closureSetsOf([...closures.values()].map((c) => [...c]));
+  const total = sets.reduce((n, set) => n + set.length, 0) + byRoute.reduce((n, refs) => n + refs.length, 0);
   const budgetExceeded = total > (input.budget ?? CLOSURE_BUDGET);
 
   // Outputs and prerendering.
@@ -179,7 +238,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const byPattern = new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.pattern!, e.id]));
   const routeOfPage = (page: string): string | undefined => {
     const src = isRecord(prerendered[page]) && typeof prerendered[page].srcRoute === "string" ? prerendered[page].srcRoute : page;
-    const pattern = nextEntry(`app${src === "/" ? "" : src}/page.js`, [""]);
+    const pattern = patternOf(`app${src === "/" ? "" : src}/page.js`);
     return pattern === null ? undefined : byPattern.get(pattern);
   };
   const outputs = new Map<string, Set<string>>();
@@ -228,32 +287,18 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     }
   }
 
-  // What the build admits.
-  const config = json(input.read, "required-server-files.json");
-  if (config.unreadable) unreadable();
-  const next = isRecord(config.value) && isRecord(config.value.config) ? config.value.config : {};
-  const experimental = isRecord(next.experimental) ? next.experimental : {};
-  if ([next.outputFileTracingIncludes, next.outputFileTracingExcludes, experimental.outputFileTracingIncludes, experimental.outputFileTracingExcludes].some(nonEmpty)) admitted.add("tracing_config");
-  const routing = json(input.read, "routes-manifest.json");
-  if (routing.unreadable) unreadable();
-  if (isRecord(routing.value)) {
-    const { basePath, rewrites, i18n } = routing.value;
-    if ((typeof basePath === "string" && basePath !== "") || (Array.isArray(rewrites) ? rewrites.length > 0 : isRecord(rewrites) && Object.values(rewrites).some(nonEmpty)) || isRecord(i18n)) admitted.add("routing_config");
-  }
-  if (!files.has("server/app-paths-manifest.json") && !files.has("server/pages-manifest.json")) unreadable();
-
-  // In ADMISSION_FLAGS' order, as the codec's bitmask reads back.
-  const admission = (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config"] as const).filter((flag) => admitted.has(flag));
-  if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true };
+  const admission = admissionNow();
+  if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true, unplaced };
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();
-  const flagsOf = (id: string, unplaced: boolean): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : []), ...(unplaced ? ["unplaced" as const] : [])];
-  const out: RouteBuild[] = routes.map((e) => ({
+  const flagsOf = (id: string): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : [])];
+  // A route Peeps can't place is no `route:` entity: the recording names it by its qualification cause instead.
+  const out: RouteBuild[] = routes.filter((e) => e.pattern !== null).map((e) => ({
     id: e.id,
     closure: sorted(closures.get(e.id)),
     outputs: sorted(outputs.get(e.id)),
     consumers: sorted(consumers.get(e.id)),
-    flags: flagsOf(e.id, e.pattern === null),
+    flags: flagsOf(e.id),
   }));
   out.sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
-  return { routes: out, admission, closureBudgetExceeded: false };
+  return { routes: out, admission, closureBudgetExceeded: false, unplaced };
 }

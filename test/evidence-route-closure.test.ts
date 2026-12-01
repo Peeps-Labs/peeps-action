@@ -23,7 +23,7 @@ function build(extra: (files: Map<string, string>) => void = () => {}): Map<stri
   files.set("server/app/w/page.js.nft.json", JSON.stringify({ version: 1, files: ["../../webpack-runtime.js"] }));
   files.set(
     "server/app-paths-manifest.json",
-    JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js", "/(.)photo/[id]/page": "app/(.)photo/[id]/page.js" }),
+    JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js" }),
   );
   extra(files);
   return files;
@@ -100,9 +100,12 @@ test("routes that run the same server action consume each other", () => {
   assert.deepEqual(route(all, "route:/w").consumers, ["route:/sso"]);
 });
 
-test("an intercepting route is unplaced: its built entry's id, flagged", () => {
-  const photo = route(closures(build()), "out:server/app/(.)photo/[id]/page.js");
-  assert.deepEqual(photo.flags, ["unplaced"]);
+test("an intercepting route is never a routes[] record: it is named as unplaced, for the route_unplaced cause", () => {
+  const all = closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/(.)photo/[id]/page": "app/(.)photo/[id]/page.js" }))));
+  assert.ok(all.routes.every((r) => r.id.startsWith("route:")), all.routes.map((r) => r.id).join(", "));
+  assert.deepEqual(all.unplaced, ["server/app/(.)photo/[id]/page.js"]);
+  assert.ok(all.admission.includes("route_unplaced"), "the build says so, on a head-only fingerprint too");
+  assert.deepEqual(closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js" })))).unplaced, []);
 });
 
 test("admission: a plain build admits everything", () => {
@@ -172,4 +175,81 @@ test("the client chunks and stylesheets a client reference manifest names are in
     );
     assert.ok(route(all, "route:/sso").closure.includes("file:src/app/globals.css"), prefix);
   }
+});
+
+test("requestsIn: a source's literal requests are paths, from the server or a client; one it can't read is opaque", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/:id/edit"], opaque: false });
+  assert.deepEqual(requestsIn("b.tsx", `"use client";\nexport function B() { axios.post("/api/save"); }`), { paths: ["/api/save"], opaque: false });
+  assert.deepEqual(requestsIn("c.ts", `export function C(url: string) { return fetch(url); }`), { paths: [], opaque: true });
+  // A `.get` on something not proven a client is no request, as the reach reads it.
+  assert.deepEqual(requestsIn("d.ts", `const m = new Map(); m.get(key);`), { paths: [], opaque: false });
+  assert.deepEqual(requestsIn("e.ts", `export const x = 1;`), { paths: [], opaque: false });
+});
+
+test("a build whose middleware or proxy refuses route mode writes no closures, only its admission", () => {
+  for (const name of ["middleware", "proxy"]) {
+    const all = closures(build((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: { "/": { name, files: [`server/${name}.js`] } }, functions: {} }))));
+    assert.deepEqual([all.routes, all.admission], [[], [name]]);
+  }
+});
+
+/**
+ * Next 16 on Node writes a proxy (or Node middleware) as `server/middleware.js` loading its
+ * chunks, with an empty middleware manifest: the shape of Peeps' own build with `src/proxy.ts`
+ * (2026-12-01, next 16.4.3, Turbopack).
+ */
+function nodeProxy(source: string) {
+  return (files: Map<string, string>) => {
+    const proxy = chunk([{ source: `${P}${source}`, code: "function proxy(request) {\n  return request;\n}" }], "proxy-chunk.js.map");
+    files.set("server/chunks/[root-of-the-server]__proxy._.js", proxy.code);
+    files.set("server/chunks/[root-of-the-server]__proxy._.js.map", proxy.map);
+    files.set("server/middleware.js", `var R=require("./chunks/[turbopack]_runtime.js")("server/middleware.js")\nR.c("server/chunks/[root-of-the-server]__proxy._.js")\nR.m(489997)\nmodule.exports=R.m(489997).exports\n`);
+    files.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: {}, sortedMiddleware: [], functions: {} }));
+    files.set("server/functions-config-manifest.json", JSON.stringify({ version: 1, functions: { "/_middleware": { runtime: "nodejs", matchers: [{ regexp: "^/.*$", originalSource: "/:path*" }] } } }));
+  };
+}
+
+test("Next 16's Node proxy, an empty middleware manifest beside server/middleware.js, is a proxy; a Node middleware.ts is middleware", () => {
+  assert.deepEqual(closures(build(nodeProxy("src/proxy.ts"))).admission, ["proxy"]);
+  assert.deepEqual(closures(build(nodeProxy("proxy.ts"))).admission, ["proxy"]);
+  assert.deepEqual(closures(build(nodeProxy("src/middleware.ts"))).admission, ["middleware"]);
+  assert.deepEqual(closures(build(nodeProxy("src/proxy.ts"))).routes, []);
+});
+
+test("functions-config-manifest's /_middleware alone says a Node handler runs before every route, even with its entry unreadable", () => {
+  const all = closures(build((f) => f.set("server/functions-config-manifest.json", JSON.stringify({ version: 1, functions: { "/_middleware": { runtime: "nodejs" }, "/api/x": { maxDuration: 60 } } }))));
+  assert.deepEqual([all.routes, all.admission], [[], ["middleware"]]);
+});
+
+test("Next's own error pages are no route and not unplaced; a routable _ folder (app/%5Fbench) is its literal route", () => {
+  const all = closures(
+    build((f) => {
+      f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/_not-found/page": "app/_not-found/page.js", "/_global-error/page": "app/_global-error/page.js", "/_bench/page": "app/_bench/page.js" }));
+      f.set("server/pages-manifest.json", JSON.stringify({ "/_app": "pages/_app.js", "/_error": "pages/_error.js", "/_document": "pages/_document.js", "/404": "pages/404.html", "/500": "pages/500.html" }));
+    }),
+  );
+  assert.deepEqual(all.unplaced, []);
+  assert.deepEqual(all.routes.map((r) => r.id), ["route:/_bench", "route:/sso"]);
+});
+
+test("under a proxy no closure is read at all: a route's unreadable trace isn't even opened (fingerprint budget)", () => {
+  let traces = 0;
+  const files = build(nodeProxy("src/proxy.ts"));
+  const read = (file: string) => (file.endsWith(".nft.json") && traces++, files.get(file) ?? null);
+  const fingerprint = fingerprintBuild({ files: [...files.keys()], read: (f) => files.get(f) ?? null, sourcePrefix: "" });
+  const all = routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint });
+  assert.deepEqual([all.routes, all.admission, traces], [[], ["proxy"], 0]);
+});
+
+test("the closure budget counts distinct ids plus each route's set references, not ids once per route", () => {
+  // Three routes; the whole build holds few distinct ids, so a budget of distinct + references fits where a per-route sum wouldn't.
+  const all = closures(build());
+  const perRoute = all.routes.reduce((n, r) => n + r.closure.length, 0);
+  const { closureSetsOf } = require("../src/evidence/server/closure-sets") as typeof import("../src/evidence/server/closure-sets");
+  const { sets, byRoute } = closureSetsOf(all.routes.map((r) => r.closure));
+  const measure = sets.reduce((n, s) => n + s.length, 0) + byRoute.reduce((n, r) => n + r.length, 0);
+  assert.equal(closures(build(), undefined, measure).closureBudgetExceeded, false);
+  assert.equal(closures(build(), undefined, measure - 1).closureBudgetExceeded, true);
+  assert.ok(measure <= perRoute + all.routes.length);
 });

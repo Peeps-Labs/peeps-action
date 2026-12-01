@@ -83,8 +83,8 @@ const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "..
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const PINNED = {
-  "recording-codec.golden.json": "bafe07eb56ffa3f83078d6a107a1e3b72b21ea2807ab0d76035bc72977677a2f",
-  "impact-ids.vectors.json": "1cc7f0eb1f947eb669d9fb099e6d1f248882c303a6f7b8ef25dec913a18c0577",
+  "recording-codec.golden.json": "af23f1f30a95d7b87ce09efa45484429f5bcb3f0e0f7ec74e1b4a775667b8acf",
+  "impact-ids.vectors.json": "69fe402d5f2b8e77ccc5fb79d02c98891c2730bd03ed58ae6aecaf455fb5ed15",
 };
 
 test("the fixtures are Peeps' bytes: pinned here, and equal to Peeps' copies where they're on disk", () => {
@@ -140,4 +140,9 @@ test("a version 3 value is never written while the writer is 2, whatever Peeps r
   const v3 = golden.cases.find((row) => row.payloadHex.slice(8, 10) === "03")!.value;
   assert.throws(() => encodePayload(v3, 3), /needs version 3/);
   assert.throws(() => encodePayload(v3, 2, 3), /needs version 3/);
+});
+
+test("the fixed store ids are Peeps' list (BUILD-PLAN §10)", () => {
+  const { FIXED_STORE_IDS } = require("../src/evidence/server/bound-types") as typeof import("../src/evidence/server/bound-types");
+  assert.deepEqual([...FIXED_STORE_IDS], (golden as unknown as { fixedStoreIds: string[] }).fixedStoreIds);
 });

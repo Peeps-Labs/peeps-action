@@ -19,12 +19,21 @@ export type RouteFlag = (typeof ROUTE_FLAGS)[number];
 export const STORE_ACCESS = ["reader", "writer", "handle", "registers"] as const;
 export type StoreAccess = (typeof STORE_ACCESS)[number];
 
+/**
+ * The plaintext store ids with a fixed meaning (BUILD-PLAN §10). The action keys each with the
+ * project key as it keys any id; Peeps keys the same literal to recognise it. `store:*` is
+ * every store and `store:process:*` every process store; a total reset is `store:process:*`
+ * with access `writer`.
+ */
+export const FIXED_STORE_IDS = ["store:*", "store:process:*", "store:cache", "store:db", "store:fs", "store:tasks", "store:external"] as const;
+export type FixedStoreId = (typeof FIXED_STORE_IDS)[number];
+
 /** A route's `guards` u8. */
 export const GUARD_FLAGS = ["shared_state", "late_store_take", "background_work"] as const;
 export type GuardFlag = (typeof GUARD_FLAGS)[number];
 
 /** The fingerprint's `admission` u8: what keeps a project out of verified selection. */
-export const ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted"] as const;
+export const ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted", "route_unplaced"] as const;
 export type AdmissionFlag = (typeof ADMISSION_FLAGS)[number];
 
 /** The harness binding's components, in BUILD-PLAN §2.1's order. */
@@ -73,7 +82,7 @@ export type IsolationFlag = (typeof ISOLATION_FLAGS)[number];
 
 /** A route's closure as the build gives it (A2): `route-closure.ts`. */
 export interface RouteBuild {
-  /** The `route:` entity id; for a route Peeps can't place (`unplaced`), its built entry's `out:` id, as the fingerprint keys it. */
+  /** The `route:` entity id. */
   id: string;
   /** The `file:`/`fn:` ids in its build closure: entry chunk sources, its `.nft.json` server chunks' sources, traced workspace sources. */
   closure: string[];
@@ -100,6 +109,11 @@ export interface RouteClosures {
   /** From the build; `transport_uncounted` comes from the recording's request log (A1), never from here. */
   admission: AdmissionFlag[];
   closureBudgetExceeded: boolean;
+  /**
+   * Built entries of routes Peeps can't place, such as an intercepting route: never a
+   * `routes[]` record. Any here gives the recording the `route_unplaced` qualification cause.
+   */
+  unplaced: string[];
 }
 
 /**
@@ -131,7 +145,7 @@ export interface TestEffects {
   reads: string[];
 }
 
-/** A test identity in a recording's unfiltered discovery: the dictionary string `JSON.stringify([path, titlePath, project, repeat])`. */
+/** A test identity in a recording's unfiltered discovery; stored keyed, as `identityToken` (hash.ts) gives it. */
 export interface InventoryIdentity {
   path: string;
   titlePath: string[];

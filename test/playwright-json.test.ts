@@ -69,3 +69,25 @@ export default defineConfig({ testDir: "./specs", projects: [
   assert.deepEqual([projects.chromium?.dependencies, projects.setup?.teardown], [["setup"], "cleanup"]);
   assert.deepEqual(testFilesOf(list), ["a.spec.ts"]);
 });
+
+test("the --list carries what the harness binds: resolved workers, each project's retries, baseURL and extra headers (PQA-3201 A2)", async (t) => {
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-harness-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(path.resolve(__dirname, "../node_modules"), path.join(root, "node_modules"), "dir");
+  await mkdir(path.join(root, "specs"));
+  await writeFile(path.join(root, "playwright.config.ts"), `import { defineConfig } from "@playwright/test";
+export default defineConfig({ testDir: "./specs", workers: process.env.CI ? 1 : undefined, retries: process.env.CI ? 2 : 0,
+  use: { baseURL: "http://localhost:3000", extraHTTPHeaders: { "x-bench": "1" } },
+  projects: [{ name: "chromium" }, { name: "api", retries: 0, use: { baseURL: "http://localhost:4000" } }] });
+`);
+  await writeFile(path.join(root, "specs", "a.spec.ts"), `import { test } from "@playwright/test";\ntest("a", () => {});\n`);
+  const list = await listTests(readRunnerEnv({ GITHUB_WORKSPACE: root }));
+  // The --list forces CI=1: both jobs resolve the same.
+  assert.equal(list.config.workers, 1);
+  const projects = Object.fromEntries((list.config.projects ?? []).map((p) => [p.name, p]));
+  assert.deepEqual([projects.chromium?.retries, projects.api?.retries], [2, 0]);
+  assert.deepEqual(projects.chromium?.use, { baseURL: "http://localhost:3000", extraHTTPHeaders: { "x-bench": "1" } });
+  assert.deepEqual(projects.api?.use, { baseURL: "http://localhost:4000", extraHTTPHeaders: { "x-bench": "1" } });
+  assert.equal(list.config.configFile, path.join(root, "playwright.config.ts"));
+});
