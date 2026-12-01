@@ -192,3 +192,25 @@ test("a build whose middleware or proxy refuses route mode writes no closures, o
     assert.deepEqual([all.routes, all.admission], [[], [name]]);
   }
 });
+
+/**
+ * Next 16 on Node writes a proxy (or Node middleware) as `server/middleware.js` loading its
+ * chunks, with an empty middleware manifest: the shape of Peeps' own build with `src/proxy.ts`
+ * (2026-12-01, next 16.4.3, Turbopack).
+ */
+function nodeProxy(source: string) {
+  return (files: Map<string, string>) => {
+    const proxy = chunk([{ source: `${P}${source}`, code: "function proxy(request) {\n  return request;\n}" }], "proxy-chunk.js.map");
+    files.set("server/chunks/[root-of-the-server]__proxy._.js", proxy.code);
+    files.set("server/chunks/[root-of-the-server]__proxy._.js.map", proxy.map);
+    files.set("server/middleware.js", `var R=require("./chunks/[turbopack]_runtime.js")("server/middleware.js")\nR.c("server/chunks/[root-of-the-server]__proxy._.js")\nR.m(489997)\nmodule.exports=R.m(489997).exports\n`);
+    files.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: {}, sortedMiddleware: [], functions: {} }));
+  };
+}
+
+test("Next 16's Node proxy, an empty middleware manifest beside server/middleware.js, is a proxy; a Node middleware.ts is middleware", () => {
+  assert.deepEqual(closures(build(nodeProxy("src/proxy.ts"))).admission, ["proxy"]);
+  assert.deepEqual(closures(build(nodeProxy("proxy.ts"))).admission, ["proxy"]);
+  assert.deepEqual(closures(build(nodeProxy("src/middleware.ts"))).admission, ["middleware"]);
+  assert.deepEqual(closures(build(nodeProxy("src/proxy.ts"))).routes, []);
+});

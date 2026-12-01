@@ -168,6 +168,19 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
       for (const file of fn.files) if (typeof file === "string") keysOf(fingerprint.scripts.get(file), closure);
     }
   }
+  // Next 16 on Node (the default for `proxy.ts`) writes no middleware manifest entry: the
+  // handler is `server/middleware.js`, loading its chunks. Verified on Peeps' own build
+  // (next 16.4.3, Turbopack, `src/proxy.ts`). Whose code it runs says proxy or middleware;
+  // either refuses route mode, and proxy also keeps today's union (decision 3).
+  const nodeHandler = input.read("server/middleware.js");
+  if (nodeHandler !== null) {
+    const sources = new Set<string>();
+    const scripts = ["server/middleware.js", ...[...nodeHandler.matchAll(/\bR\.c\("([^"]+)"\)/g)].map((m) => m[1]!)];
+    for (const file of scripts) for (const span of fingerprint.scripts.get(file)?.spans ?? []) if (span.source) sources.add(span.source);
+    const prefix = input.sourcePrefix ? `${input.sourcePrefix}/` : "";
+    const named = (name: string) => [...sources].some((source) => new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:src/)?${name}\\.(?:[cm]?[jt]sx?)$`).test(source));
+    admitted.add(named("proxy") ? "proxy" : "middleware");
+  }
   const total = [...closures.values()].reduce((n, c) => n + c.size, 0);
   const budgetExceeded = total > (input.budget ?? CLOSURE_BUDGET);
 
