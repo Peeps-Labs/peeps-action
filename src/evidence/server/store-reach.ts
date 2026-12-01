@@ -25,7 +25,7 @@
 import ts from "typescript";
 import { parseSource } from "../../reach/parse";
 import type { RouteBuild, RouteState, StoreAccess, TestEffects } from "./bound-types";
-import { IMMUTABLE, madeClass, sharedBindings } from "./guard-rules";
+import { IMMUTABLE, immutableEvidence, madeClass, sharedBindings } from "./guard-rules";
 
 export interface SourceTree {
   /** A repository-relative file's text, or null when it isn't there. */
@@ -41,6 +41,8 @@ export interface SourceTree {
 }
 
 const LOCAL_SPEC = /^(?:\.|\/|[~@#]\/|#)/;
+/** A file the walk reads as code; anything else an app imports (JSON, CSS, an image) is data, which does nothing. */
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
 
 export interface StoreReachRoute {
   route: string;
@@ -193,6 +195,8 @@ interface Module {
   useCache: boolean;
   /** `"use server"` at the top: every export is a server action. */
   useServer: boolean;
+  /** `"use client"` at the top: its callbacks run in the browser. */
+  useClient: boolean;
   /** Top-level bindings that are shared state. */
   shared: Set<string>;
 }
@@ -222,6 +226,12 @@ function uniq(vals: readonly Val[]): Val[] {
   return [...seen.values()];
 }
 
+function bindingNamesOf(name: ts.BindingName, out: string[] = []): string[] {
+  if (ts.isIdentifier(name)) out.push(name.text);
+  else for (const element of name.elements) if (ts.isBindingElement(element)) bindingNamesOf(element.name, out);
+  return out;
+}
+
 /** Fold what a dependency does into a summary. */
 const mergeSummary = (into: Summary, from: Summary): void => {
   for (const [store, access] of from.effects) add(into.effects, store, access);
@@ -229,6 +239,8 @@ const mergeSummary = (into: Summary, from: Summary): void => {
 };
 const storeOfClient = (spec: string): string | null => CLIENT_SPECS.find(([pattern]) => pattern.test(spec))?.[1] ?? null;
 const BROWSER_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
+/** React hooks whose function argument runs while the server renders. */
+const RENDER_HOOKS = new Set(["useMemo", "useState", "useReducer", "useSyncExternalStore", "use"]);
 const SCHEDULERS = new Set(["setTimeout", "setInterval", "setImmediate", "queueMicrotask", "process.nextTick", "requestIdleCallback"]);
 /** Array methods that call their callback before they return. */
 const SYNC_CALLBACKS = new Set(["map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "reduceRight", "flatMap", "sort", "toSorted"]);
@@ -293,7 +305,7 @@ export const isAssignment = (kind: ts.SyntaxKind): boolean => ASSIGNMENTS.has(ki
 /** A module-level declaration whose value can hold state: a literal, a `new`, a class, an IIFE, a store. */
 function mutableShape(decl: ts.Node): boolean {
   if (ts.isClassDeclaration(decl)) return true;
-  if (!ts.isVariableDeclaration(decl) || !decl.initializer) return false;
+  if (!ts.isVariableDeclaration(decl) || !decl.initializer || immutableEvidence(decl)) return false;
   const init = unwrap(decl.initializer);
   return ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || (ts.isNewExpression(init) && !IMMUTABLE.has(madeClass(init))) || (ts.isCallExpression(init) && (ts.isArrowFunction(unwrap(init.expression)) || ts.isFunctionExpression(unwrap(init.expression))));
 }
@@ -380,12 +392,13 @@ export class StoreProgram {
   }
 
   private index(file: string, source: ts.SourceFile): Module {
-    const module: Module = { file, source, imports: new Map(), decls: new Map(), exports: new Map(), stars: [], sideEffects: [], strings: new Map(), registry: null, useCache: false, useServer: false, shared: new Set() };
+    const module: Module = { file, source, imports: new Map(), decls: new Map(), exports: new Map(), stars: [], sideEffects: [], strings: new Map(), registry: null, useCache: false, useServer: false, useClient: false, shared: new Set() };
     const exported = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
     const isDefault = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
     for (const statement of source.statements) {
       if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use cache") module.useCache = true;
       if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use server") module.useServer = true;
+      if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use client") module.useClient = true;
       if (ts.isImportDeclaration(statement)) {
         const clause = statement.importClause;
         const spec = (statement.moduleSpecifier as ts.StringLiteral).text;
@@ -405,9 +418,20 @@ export class StoreProgram {
         module.decls.set(name, statement);
         if (isDefault(statement)) module.exports.set("default", { local: name });
         else if (exported(statement)) module.exports.set(name, { local: name });
+      } else if (ts.isEnumDeclaration(statement)) {
+        // Data: its members are constants.
+        module.decls.set(statement.name.text, statement);
+        if (exported(statement)) module.exports.set(statement.name.text, { local: statement.name.text });
       } else if (ts.isVariableStatement(statement)) {
         for (const declaration of statement.declarationList.declarations) {
-          if (!ts.isIdentifier(declaration.name)) continue;
+          // `export const { a, b } = make()`: each name holds part of what the initialiser gives.
+          if (!ts.isIdentifier(declaration.name)) {
+            for (const name of bindingNamesOf(declaration.name)) {
+              module.decls.set(name, declaration);
+              if (exported(statement)) module.exports.set(name, { local: name });
+            }
+            continue;
+          }
           const name = declaration.name.text;
           module.decls.set(name, declaration);
           if (exported(statement)) module.exports.set(name, { local: name });
@@ -558,6 +582,33 @@ export class StoreProgram {
     return null;
   }
 
+  /** A name a module re-exports from a package (`export { readFile } from "fs/promises"`), followed through local re-exports. */
+  packageExport(file: string, name: string, seen = new Set<string>()): { spec: string; imported: string } | null {
+    const key = `${file}\0${name}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    const module = this.module(file);
+    if (!module) return null;
+    const entry = module.exports.get(name);
+    if (entry && "local" in entry) {
+      const imported = module.imports.get(entry.local);
+      if (!imported) return null;
+      if (imported.target) return this.packageExport(imported.target, imported.imported, seen);
+      return this.local(imported.spec) ? null : { spec: imported.spec, imported: imported.imported };
+    }
+    if (entry) {
+      const target = this.tree.resolve(file, entry.spec);
+      if (target) return this.packageExport(target, entry.imported, seen);
+      return this.local(entry.spec) ? null : { spec: entry.spec, imported: entry.imported };
+    }
+    for (const spec of module.stars) {
+      const target = this.tree.resolve(file, spec);
+      const hit = target ? this.packageExport(target, name, seen) : null;
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   /**
    * Every name a module exports, through `export *`; `unbounded` when a star's module can't
    * be read, or is a package's: its names are unknown.
@@ -651,7 +702,7 @@ export class StoreProgram {
    * store and every guard.
    */
   load(file: string, into: Sink, seen = new Set<string>()): void {
-    if (seen.has(file)) return;
+    if (seen.has(file) || !CODE_FILE.test(file)) return;
     seen.add(file);
     const module = this.module(file);
     if (!module) {
@@ -704,8 +755,10 @@ class FunctionWalk {
   private settled = new Set<ts.Node>();
   /** The innermost function body being walked. */
   private body: ts.Node | null = null;
-  /** The resolve parameters of the awaited promises' executors being walked. */
-  private resolvers: string[] = [];
+  /** The settle parameters (resolve, reject) of the promise executors being walked, and whether each promise is awaited. */
+  private resolvers: Array<{ names: Set<string>; awaited: boolean }> = [];
+  /** Walking a client module's call arguments: a function there runs in the browser. */
+  private browserArgs = false;
 
   constructor(
     private program: StoreProgram,
@@ -1031,9 +1084,10 @@ class FunctionWalk {
       // A promise's executor runs at once; a timer in it is waited for when the promise is.
       const confined = promise && this.settled.has(expression);
       if (promise) for (const arg of expression.arguments ?? []) this.syncFns.add(unwrap(arg));
-      const executor = confined ? expression.arguments?.[0] && unwrap(expression.arguments[0]) : undefined;
-      const resolve = executor && (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) && executor.parameters[0] && ts.isIdentifier(executor.parameters[0].name) ? executor.parameters[0].name.text : null;
-      if (resolve) this.resolvers.push(resolve);
+      const executor = promise ? expression.arguments?.[0] && unwrap(expression.arguments[0]) : undefined;
+      const settlers = executor && (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) ? new Set(executor.parameters.flatMap((p) => (ts.isIdentifier(p.name) ? [p.name.text] : []))) : null;
+      const resolve = settlers && settlers.size > 0;
+      if (resolve) this.resolvers.push({ names: settlers!, awaited: confined });
       if (confined) this.confined++;
       const args = (expression.arguments ?? []).map((arg) => this.evaluate(arg));
       if (confined) this.confined--;
@@ -1077,7 +1131,8 @@ class FunctionWalk {
       return [...this.evaluate(expression.whenTrue), ...this.evaluate(expression.whenFalse)];
     }
     if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) {
-      this.walkFunction(expression, false);
+      if (this.browserArgs) this.serverActions(expression);
+      else this.walkFunction(expression, false);
       return [];
     }
     if (ts.isObjectLiteralExpression(expression)) {
@@ -1179,22 +1234,30 @@ class FunctionWalk {
         this.unbounded();
         return { kind: "unknown" };
       }
+      // JSON, CSS, an image: data.
+      if (!CODE_FILE.test(binding.target)) return { kind: "unknown" };
       if (binding.imported === "*") {
         if (chain.length === 0) return { kind: "unknown" };
         const hit = this.program.exportOf(binding.target, chain[0]!);
-        if (!hit) return this.missingExport();
+        if (!hit) return this.packageReexport(binding.target, chain[0]!, chain.slice(1));
         this.touch(hit.module, hit.name);
         if (chain.length === 1) return { kind: "fn", module: hit.module, name: hit.name };
         return { kind: "method", receiver: this.bindingUse(hit), name: chain[chain.length - 1]! };
       }
       const hit = this.program.exportOf(binding.target, binding.imported);
-      if (!hit) return this.missingExport();
+      if (!hit) return this.packageReexport(binding.target, binding.imported, chain);
       this.touch(hit.module, hit.name);
       if (chain.length === 0) return { kind: "fn", module: hit.module, name: hit.name };
       // A member of a module binding (an object of handlers, a db client): its whole definition runs.
       return { kind: "method", receiver: this.bindingUse(hit), name: chain[chain.length - 1]! };
     }
     return { kind: "global", chain: [name, ...chain] };
+  }
+
+  /** A name the repository re-exports from a package is that package's; one Peeps can't find at all may do anything. */
+  private packageReexport(file: string, name: string, rest: string[]): Callee {
+    const found = this.program.packageExport(file, name);
+    return found ? { kind: "package", spec: found.spec, chain: [found.imported, ...rest] } : this.missingExport();
   }
 
   /** An export Peeps can't find in the repository's code: whatever it is, it may do anything. */
@@ -1226,12 +1289,24 @@ class FunctionWalk {
     const isRequire = ts.isIdentifier(head) && head.text === "require" && !this.lookup("require") && !this.module.decls.has("require") && !this.module.imports.has("require");
     if (head.kind === ts.SyntaxKind.ImportKeyword || isRequire) return this.loadAtRunTime(node);
     const callee = this.callee(node.expression);
+    // In a client module, a function handed to a call (a mutation's onError, a handler) runs in the
+    // browser; a render hook's runs while the server renders.
+    if (this.module.useClient && !(callee.kind === "package" && callee.spec === "react" && RENDER_HOOKS.has(callee.chain[callee.chain.length - 1]!))) {
+      const outer = this.browserArgs;
+      this.browserArgs = true;
+      const args = node.arguments.map((arg) => this.evaluate(arg));
+      this.browserArgs = outer;
+      return this.apply(callee, args, node.arguments);
+    }
     // An effect hook's callback runs in the browser, after the server has rendered.
     if (callee.kind === "package" && callee.spec === "react" && BROWSER_HOOKS.has(callee.chain[callee.chain.length - 1]!)) {
       for (const arg of node.arguments) this.serverActions(arg);
       return [];
     }
-    const syncCallee = (callee.kind === "method" && SYNC_CALLBACKS.has(callee.name)) || (callee.kind === "fn" && callee.module.registry?.acquire.has(callee.name) === true);
+    const syncCallee =
+      (callee.kind === "method" && SYNC_CALLBACKS.has(callee.name)) ||
+      (callee.kind === "fn" && callee.module.registry?.acquire.has(callee.name) === true) ||
+      (callee.kind === "package" && callee.spec === "react" && RENDER_HOOKS.has(callee.chain[callee.chain.length - 1]!));
     if (syncCallee) for (const arg of node.arguments) this.syncFns.add(unwrap(arg));
     const args = node.arguments.map((arg) => this.evaluate(arg));
     // An array callback over a store's elements: its parameter holds them (`reduce`: its second).
@@ -1379,16 +1454,23 @@ class FunctionWalk {
   }
 
   /**
-   * A timer waited for: inside an awaited promise's executor, and it settles that promise (its
-   * callback is the resolve, or calls it). Any other timer can fire after the response.
+   * A timer that is no background work: in a promise's executor, its callback only settles
+   * that promise (Fleet's `setTimeout(r, ms)`, a timeout's `() => reject(…)`), or, when the
+   * promise is awaited, settles it at all, so the response waits for it.
    */
   private settles(callback: ts.Expression | undefined): boolean {
-    if (this.confined === 0 || !callback) return false;
-    const resolve = this.resolvers[this.resolvers.length - 1];
-    if (!resolve) return false;
+    const top = this.resolvers[this.resolvers.length - 1];
+    if (!top || !callback) return false;
     const fn = unwrap(callback);
-    if (ts.isIdentifier(fn)) return fn.text === resolve;
-    return (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && uses(fn.body, resolve) > 0;
+    if (ts.isIdentifier(fn)) return top.names.has(fn.text);
+    if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return false;
+    const calls = (node: ts.Node): boolean => {
+      const e = ts.isExpressionStatement(node) ? unwrap(node.expression) : ts.isExpression(node) ? unwrap(node) : null;
+      return !!e && ts.isCallExpression(e) && ts.isIdentifier(unwrap(e.expression)) && top.names.has((unwrap(e.expression) as ts.Identifier).text);
+    };
+    const onlySettles = ts.isBlock(fn.body) ? fn.body.statements.length > 0 && fn.body.statements.every(calls) : calls(fn.body);
+    if (onlySettles) return true;
+    return top.awaited && [...top.names].some((name) => uses(fn.body, name) > 0);
   }
 
   private globalCall(chain: string[], args: Val[][], nodes: readonly ts.Expression[]): Val[] {
