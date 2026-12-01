@@ -220,3 +220,14 @@ test("functions-config-manifest's /_middleware alone says a Node handler runs be
   const all = closures(build((f) => f.set("server/functions-config-manifest.json", JSON.stringify({ version: 1, functions: { "/_middleware": { runtime: "nodejs" }, "/api/x": { maxDuration: 60 } } }))));
   assert.deepEqual([all.routes, all.admission], [[], ["middleware"]]);
 });
+
+test("Next's own error pages are no route and not unplaced; a routable _ folder (app/%5Fbench) is its literal route", () => {
+  const all = closures(
+    build((f) => {
+      f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/_not-found/page": "app/_not-found/page.js", "/_global-error/page": "app/_global-error/page.js", "/_bench/page": "app/_bench/page.js" }));
+      f.set("server/pages-manifest.json", JSON.stringify({ "/_app": "pages/_app.js", "/_error": "pages/_error.js", "/_document": "pages/_document.js", "/404": "pages/404.html", "/500": "pages/500.html" }));
+    }),
+  );
+  assert.deepEqual(all.unplaced, []);
+  assert.deepEqual(all.routes.map((r) => r.id), ["route:/_bench", "route:/sso"]);
+});

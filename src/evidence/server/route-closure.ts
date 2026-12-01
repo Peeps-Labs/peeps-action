@@ -43,8 +43,23 @@ export interface RouteBuildInput extends BuildInput {
 /** Ample for Peeps' 197 entries; a build past it is one the server can't close over in its deadline either. */
 export const CLOSURE_BUDGET = 2_000_000;
 
-/** Not routes: every Pages route renders through them, and their chunks are in its trace. */
-const PAGES_SPECIAL = new Set(["/_app", "/_document", "/_error"]);
+/**
+ * Next's own entries, not the app's routes: the Pages wrappers every page renders through,
+ * and the error pages any request can end on. A change to one is in no route's closure, so it
+ * runs everything, as an ambient change does.
+ */
+const NEXT_OWN = new Set(["/_app", "/_document", "/_error", "/404", "/500", "/_not-found/page", "/_global-error/page"]);
+
+/**
+ * A manifest entry's route. Every entry is routable, so a `_` segment is the literal one a
+ * `%5F` folder makes (`app/%5Fbench` serves `/_bench`), not a private folder.
+ */
+function patternOf(file: string): string | null {
+  const direct = nextEntry(file, [""]);
+  if (direct !== null) return direct;
+  const literal = nextEntry(file.replace(/\/_/g, "/%5F"), [""]);
+  return literal === null ? null : literal.replace(/%5F/g, "_");
+}
 
 function json(read: BuildInput["read"], file: string): { value: unknown; unreadable: boolean } {
   const text = read(file);
@@ -78,8 +93,8 @@ function entries(input: BuildInput, unreadable: () => void): Entry[] {
     if (bad) unreadable();
     if (!isRecord(value)) continue;
     for (const [key, file] of Object.entries(value)) {
-      if (typeof file !== "string" || PAGES_SPECIAL.has(key)) continue;
-      const pattern = nextEntry(file, [""]);
+      if (typeof file !== "string" || NEXT_OWN.has(key)) continue;
+      const pattern = patternOf(file);
       out.push({ id: pattern ? `route:${pattern}` : `out:server/${file}`, pattern, file: `${dir}${file}` });
     }
   }
@@ -197,7 +212,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const byPattern = new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.pattern!, e.id]));
   const routeOfPage = (page: string): string | undefined => {
     const src = isRecord(prerendered[page]) && typeof prerendered[page].srcRoute === "string" ? prerendered[page].srcRoute : page;
-    const pattern = nextEntry(`app${src === "/" ? "" : src}/page.js`, [""]);
+    const pattern = patternOf(`app${src === "/" ? "" : src}/page.js`);
     return pattern === null ? undefined : byPattern.get(pattern);
   };
   const outputs = new Map<string, Set<string>>();
