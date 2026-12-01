@@ -2930,7 +2930,7 @@ async function executeAndReport(env, peeps, input2) {
     } else if (isolating && evidence) {
       const run = await runInvocation(
         { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
-        { dir: import_node_path17.default.join(scratch, "requests"), preload: realOr(import_node_path17.default.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false },
+        { dir: import_node_path17.default.join(scratch, "requests"), preload: realOr(import_node_path17.default.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
         () => runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, true)
       );
       exitCode = run.exitCode;

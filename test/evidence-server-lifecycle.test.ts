@@ -481,7 +481,7 @@ test("a targeted run starts the app with the request log only: every request log
   const command = await loggingCommand(`require("node:fs").writeFileSync("v8.txt", String(process.env.NODE_V8_COVERAGE ?? "unset"));`);
   const base = command.readyUrl.replace("/ready", "");
   const dir = path.join(command.cwd, "cov");
-  const { coverage } = await runOnce(command, { dir, preload: PRELOAD, kind: "targeted", coverage: false }, async () => {
+  const { coverage } = await runOnce(command, { dir, preload: PRELOAD, kind: "targeted", coverage: false, probe: true }, async () => {
     for (const p of ["/api/bench/test-reset", "/work", "/missing"]) await (await fetch(base + p)).text();
     return 0;
   });
