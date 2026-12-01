@@ -6,7 +6,8 @@
  * invocation's footprint partial, and the tests still run.
  */
 import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { requestLog } from "./request-log";
 import type { InvocationCoverage, V8Script } from "./rules";
@@ -43,14 +44,18 @@ export interface InvocationOptions {
   defer?: boolean;
   /** Wait for this after the reset, before the app starts: the build is still being read. */
   startAfter?: Promise<unknown>;
+  /** Mark the readiness requests with this invocation's nonce, so the request log leaves them out (PQA-3201 A1; v3 only). */
+  probe?: boolean;
 }
 
 /**
- * The header on the action's own readiness requests: the preload marks them, and the request
- * log leaves them out of what the tests' invocation served. `preload.cjs` holds the same name.
+ * The header on the action's own readiness requests when an invocation asks for them to be
+ * marked (`probe`): its value is that invocation's nonce, which the preload reads from the
+ * `probe` file, so only these requests are left out of what the invocation served. Unmarked
+ * (the default), the readiness check sends exactly what it always sent. `preload.cjs` holds
+ * the same name.
  */
 export const PROBE_HEADER = "x-peeps-probe";
-const probe = { [PROBE_HEADER]: "1" };
 
 const READY_TIMEOUT_MS = 180_000;
 const STOP_TIMEOUT_MS = 30_000;
@@ -130,6 +135,12 @@ export async function runInvocation(
   const at = [Date.now()];
   rmSync(options.dir, { recursive: true, force: true });
   mkdirSync(options.dir, { recursive: true, mode: 0o700 });
+  let probe: Record<string, string> = {};
+  if (options.probe) {
+    const nonce = randomBytes(16).toString("hex");
+    writeFileSync(path.join(options.dir, "probe"), nonce, { mode: 0o600 });
+    probe = { [PROBE_HEADER]: nonce };
+  }
   const env = { ...app.env, PEEPS_INVOCATION: options.kind };
   if (app.reset !== null && (await shell(app.reset, app.cwd, env)) !== 0) {
     say(`app-reset failed before this ${options.kind} invocation: its server evidence reads partial`);

@@ -28,7 +28,12 @@ var ListProjects = class {
   onBegin(config) {
     const file = process.env.PEEPS_PROJECTS_FILE;
     if (!file) return;
-    const projects = config.projects.map((project) => ({ name: project.name, dependencies: project.dependencies, teardown: project.teardown }));
+    const projects = config.projects.map((project) => ({
+      name: project.name,
+      dependencies: project.dependencies,
+      teardown: project.teardown,
+      use: { baseURL: project.use?.baseURL, extraHTTPHeaders: project.use?.extraHTTPHeaders }
+    }));
     (0, import_node_fs.writeFileSync)(file, JSON.stringify(projects), { mode: 384 });
   }
   printsToStdio() {

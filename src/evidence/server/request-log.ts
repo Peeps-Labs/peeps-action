@@ -14,6 +14,8 @@
 /**
  * Lines one process keeps. A request past it is counted, not kept, and the log is refused:
  * a short log would undercount what the app served. The preload holds the same number.
+ * Every `/_next/static` asset is a line too: A4 measures the bench's and Peeps' ambient and
+ * per-file runs against it before relying on the log (review opus #15).
  */
 export const REQUEST_LOG_CAP = 50_000;
 
@@ -21,6 +23,10 @@ export const REQUEST_LOG_CAP = 50_000;
 export interface RequestLine {
   /** The process that took it. */
   pid: number;
+  /** Its order among every request that process took, probes included: requests in one millisecond stay ordered. */
+  seq: number;
+  /** `GET`, `POST`, `CONNECT`, …: a reset is a POST. */
+  method: string;
   /** The request target's path, without its query: the query can carry secrets, and routes don't read it. */
   path: string;
   /** The `x-forwarded-host` the request carried, or null for none. */
@@ -48,6 +54,8 @@ export interface RequestLog {
 }
 
 interface RawLine {
+  seq: number;
+  method: string;
   path: string;
   forwarded: string | null;
   probe: boolean;
@@ -71,6 +79,8 @@ function rawLine(v: unknown): v is RawLine {
   if (typeof v !== "object" || v === null) return false;
   const l = v as Record<string, unknown>;
   return (
+    isNum(l.seq) &&
+    typeof l.method === "string" &&
     typeof l.path === "string" &&
     (l.forwarded === null || typeof l.forwarded === "string") &&
     typeof l.probe === "boolean" &&
@@ -124,6 +134,7 @@ export function requestLog(started: readonly number[], logs: ReadonlyMap<number,
   // What the app took over a transport it can't count is the most useful thing to say: it has a fix.
   if (uncounted) return { ...lost, state: "transport_uncounted", overflow };
   if (missing || overflow) return { ...lost, overflow };
-  lines.sort((a, b) => a.startMs - b.startMs || a.pid - b.pid);
+  // Across processes, one millisecond doesn't say which came first: A11 reads such ties as unproven.
+  lines.sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
   return { state: "ok", lines, probes, inFlight, overflow };
 }

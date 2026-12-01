@@ -10,7 +10,7 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { prepareCaptureConfig } from "./capture-config";
 import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,7 +29,7 @@ import {
 import { PeepsHttpError, type PeepsClient } from "./peeps";
 import { workspaceTestSources } from "./footprint/test-sources";
 import type { AttemptFile } from "./evidence/browser/worker";
-import { prepareImpact, type PreparedImpact, type PreparedProject } from "./evidence/job";
+import { prepareImpact, type HarnessJob, type PreparedImpact, type PreparedProject } from "./evidence/job";
 import { coverageConflictIn } from "./evidence/browser/conflict";
 import { membersOf, type AttemptRecord, type ContextMarker, type ServerEvidence } from "./evidence/members";
 import { collectTables } from "./evidence/pg/collector";
@@ -110,6 +110,31 @@ export interface Executed {
   tests: number;
 }
 
+/**
+ * How this job runs its tests, for the harness digests (PQA-3201 A2, BUILD-PLAN §2.1): the
+ * app start, the environment the tests see, the suite's config, fixtures and setup, and what
+ * the `--list` resolved. A job can't see its matrix values, only its leg (`GITHUB_JOB`).
+ */
+export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: string, specFiles: string[]): HarnessJob {
+  const rel = (file: string) => path.relative(env.workspace, path.resolve(rootDirAbs, file)).split(path.sep).join("/");
+  const projects = list.config.projects ?? [];
+  return {
+    appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
+    extraEnv: [],
+    env: { ...process.env, CI: "1" },
+    suite: {
+      config: list.config.configFile ? rel(list.config.configFile) : null,
+      specs: specFiles,
+      globalSetups: [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat().map(rel),
+    },
+    projects: projects.length > 0 ? projects.map((p) => ({ name: p.name, dependencies: p.dependencies, use: p.use })) : undefined,
+    workers: list.config.workers,
+    retries: projects.every((p) => typeof p.retries === "number") && projects.length > 0 ? projects.map((p) => ({ project: p.name, retries: p.retries! })) : undefined,
+    matrix: { leg: process.env.GITHUB_JOB ?? "", values: null },
+    read: (file) => readFileSync(path.join(env.workspace, file), "utf8"),
+  };
+}
+
 export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
@@ -151,6 +176,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
           collect: negotiated.collect,
           repository: await localRepository(env.workspace),
           transport: peepsTransport(env.peepsUrl, () => peeps.token()),
+          harness: harnessJobOf(env, list, rootDirAbs, specFiles),
         })
       : null;
     fingerprinted();

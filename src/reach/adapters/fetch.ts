@@ -28,6 +28,31 @@ interface Marks {
   maybe?: Array<{ root: string; path: Fetched | null }>;
 }
 
+/**
+ * Every request one source makes, for a route's consumer edges (PQA-3201 A2): each direct
+ * request's path, or opaque when its address can't be read. A `x.get(…)` with a literal path
+ * counts too (an extra edge only widens); one with an unread address is left out unless `x`
+ * is a known client, as the reach leaves a binding it can't prove is one.
+ */
+export function requestsIn(file: string, text: string): { paths: string[]; opaque: boolean } {
+  const paths = new Set<string>();
+  let opaque = false;
+  if (!MENTIONS_REQUEST.test(text)) return { paths: [], opaque };
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const request = requestOf(node);
+      if (request) {
+        const path = pathOf(node);
+        if (path !== null) paths.add(path.path);
+        else if (request.direct) opaque = true;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : undefined));
+  return { paths: [...paths].sort(), opaque };
+}
+
 const marksOf = (sym: Sym): Marks => (sym.marks.fetch ??= {}) as Marks;
 const clientsOf = (facts: FileFacts): Set<string> => (facts.data.fetchClients ??= new Set<string>()) as Set<string>;
 

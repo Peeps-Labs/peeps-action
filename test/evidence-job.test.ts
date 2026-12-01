@@ -147,3 +147,28 @@ test("the binding names the codec version written, so a codec 1 recording never 
     assert.match(new URLSearchParams(sink.sent[0]!.path.split("?")[1]).get("binding") ?? "", new RegExp(`/codec${codecVersion}/`));
   }
 });
+
+test("the build's route closures are read and logged, and with the writer at 2 the fingerprint upload is today's bytes (PQA-3201 A2)", async (t) => {
+  const { root, app, sha } = await repository(t);
+  const { routeEvidenceOfNextDir } = await import("../src/evidence/fingerprint/read-build");
+  const scan = async (nextDir: string, prefix: string, extras: { repoRoot: string }) => {
+    const fingerprint = fingerprintNextDir(nextDir, prefix);
+    return { fingerprint, routes: routeEvidenceOfNextDir(nextDir, prefix, fingerprint, extras.repoRoot) };
+  };
+  const harness = {
+    appStart: { start: "npm start", readyUrl: "http://localhost:3000" },
+    extraEnv: [],
+    env: {},
+    suite: { config: null, specs: [], globalSetups: [] },
+    matrix: { leg: "e2e", values: null },
+    read: () => "",
+  };
+  const lines: string[] = [];
+  const v3Sink = transport();
+  await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: v3Sink, scan, harness }, (line) => lines.push(line));
+  assert.ok(lines.some((line) => /^route closures: 1 route\(s\), \d+ bytes, \d+ ms$/.test(line)), lines.join("\n"));
+  const todaySink = transport();
+  await prepareImpact({ appDir: app, sha, eventName: "push", leg: "e2e", collect, repository: await localRepository(app), transport: todaySink }, () => {});
+  assert.deepEqual(gunzipSync(v3Sink.sent[0]!.bytes), gunzipSync(todaySink.sent[0]!.bytes));
+  assert.equal(root.length > 0, true);
+});
