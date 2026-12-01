@@ -61,13 +61,13 @@ export interface AdmissionFlags {
   manifestsUnreadable: boolean;
   /** `basePath`, rewrites, i18n: a request's path isn't its route's. */
   routingConfig: boolean;
-  /** The app took requests the request log can't count (A1). */
+  /** The app took requests the request log can't count (A1): set from the recording, never from the build. */
   transportUncounted: boolean;
 }
 
 /** One route's build closure and what it owns (fingerprint v3 `routes[]`, the build side: A2). */
 export interface RouteClosure {
-  /** `route:<pattern>`. */
+  /** `route:<pattern>`; for a route Peeps can't place (`flags.unplaced`), its built entry's `out:` id, as the fingerprint keys it. */
   route: string;
   /** The `file:`/`fn:` ids in its build closure: entry chunk sources, its `.nft.json` server chunks' sources, traced workspace sources. */
   closure: string[];
