@@ -191,6 +191,8 @@ interface Module {
    */
   registry: { slots: string; acquire: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string> } | null;
   useCache: boolean;
+  /** `"use server"` at the top: every export is a server action. */
+  useServer: boolean;
   /** Top-level bindings that are shared state. */
   shared: Set<string>;
 }
@@ -359,11 +361,12 @@ export class StoreProgram {
   }
 
   private index(file: string, source: ts.SourceFile): Module {
-    const module: Module = { file, source, imports: new Map(), decls: new Map(), exports: new Map(), stars: [], sideEffects: [], strings: new Map(), registry: null, useCache: false, shared: new Set() };
+    const module: Module = { file, source, imports: new Map(), decls: new Map(), exports: new Map(), stars: [], sideEffects: [], strings: new Map(), registry: null, useCache: false, useServer: false, shared: new Set() };
     const exported = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
     const isDefault = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
     for (const statement of source.statements) {
       if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use cache") module.useCache = true;
+      if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use server") module.useServer = true;
       if (ts.isImportDeclaration(statement)) {
         const clause = statement.importClause;
         const spec = (statement.moduleSpecifier as ts.StringLiteral).text;
@@ -787,6 +790,32 @@ class FunctionWalk {
     return false;
   }
 
+  /**
+   * Browser-only code (an event handler, an effect) can still call a server action, which
+   * runs on the server as a request to this route: each action it names is reached, as a
+   * request of its own.
+   */
+  private serverActions(node: ts.Node): void {
+    const visit = (child: ts.Node) => {
+      if (ts.isIdentifier(child) && !this.lookup(child.text) && !this.inner.has(child.text)) {
+        const callee = this.callee(child);
+        if (callee.kind === "fn") {
+          const decl = callee.module.decls.get(callee.name);
+          const fn = decl ? this.program.functionNode(decl) : null;
+          const directive = fn?.body && ts.isBlock(fn.body) && fn.body.statements[0] && ts.isExpressionStatement(fn.body.statements[0]) && ts.isStringLiteral(fn.body.statements[0].expression) && fn.body.statements[0].expression.text === "use server";
+          if (callee.module.useServer || directive) {
+            const outer = this.awaited;
+            this.awaited = false;
+            this.apply(callee, [], []);
+            this.awaited = outer;
+          }
+        }
+      }
+      ts.forEachChild(child, visit);
+    };
+    visit(node);
+  }
+
   /** A module-level binding read or written: shared state if it is one. */
   private touch(module: Module, name: string): void {
     if (module.shared.has(name)) this.guards.shared = true;
@@ -1039,7 +1068,10 @@ class FunctionWalk {
     const component = ts.isIdentifier(tag) ? /^[A-Z]/.test(tag.text) : ts.isPropertyAccessExpression(tag);
     for (const attribute of attributes.properties) {
       // An event handler runs in the browser.
-      if (ts.isJsxAttribute(attribute) && ts.isIdentifier(attribute.name) && /^on[A-Z]/.test(attribute.name.text)) continue;
+      if (ts.isJsxAttribute(attribute) && ts.isIdentifier(attribute.name) && /^on[A-Z]/.test(attribute.name.text)) {
+        if (attribute.initializer) this.serverActions(attribute.initializer);
+        continue;
+      }
       const vals = ts.isJsxAttribute(attribute) ? (attribute.initializer && ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression ? this.evaluate(attribute.initializer.expression) : []) : this.evaluate(attribute.expression);
       if (component) this.escape(vals);
     }
@@ -1145,7 +1177,10 @@ class FunctionWalk {
     if (head.kind === ts.SyntaxKind.ImportKeyword || isRequire) return this.loadAtRunTime(node);
     const callee = this.callee(node.expression);
     // An effect hook's callback runs in the browser, after the server has rendered.
-    if (callee.kind === "package" && callee.spec === "react" && BROWSER_HOOKS.has(callee.chain[callee.chain.length - 1]!)) return [];
+    if (callee.kind === "package" && callee.spec === "react" && BROWSER_HOOKS.has(callee.chain[callee.chain.length - 1]!)) {
+      for (const arg of node.arguments) this.serverActions(arg);
+      return [];
+    }
     const syncCallee = (callee.kind === "method" && SYNC_CALLBACKS.has(callee.name)) || (callee.kind === "fn" && callee.module.registry?.acquire.has(callee.name) === true);
     if (syncCallee) for (const arg of node.arguments) this.syncFns.add(unwrap(arg));
     const args = node.arguments.map((arg) => this.evaluate(arg));

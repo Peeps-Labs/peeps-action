@@ -193,3 +193,16 @@ test("sol 7: a store taken after an await through a conditional-assignment acces
   const files = { "lib/reg.ts": registry, "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport async function POST(req: Request) { await req.text(); get("jobs", () => ({ n: 0 })).n++; return new Response(""); }\n` };
   assert.deepEqual(one(files, "app/api/x/route.ts"), ["late_store_take"]);
 });
+
+test("opus 10: a server action a client handler or effect calls runs on the server: its stores count for the page", async () => {
+  const { storeReach } = await import("../src/evidence/server/store-reach");
+  const files = {
+    ...BENCH,
+    "app/c/d/actions.ts": `"use server";\nimport { draftStore, setDraft } from "@/lib/draft-store";\nexport async function saveDraft(text: string) { setDraft(draftStore(), text); }\n`,
+    "app/c/d/editor.tsx": `"use client";\nimport { useEffect } from "react";\nimport { saveDraft } from "./actions";\nexport function Editor() {\n  useEffect(() => { void saveDraft("autosave"); }, []);\n  return <button onClick={() => saveDraft("x")}>Save</button>;\n}\n`,
+    "app/c/d/page.tsx": `import { Editor } from "./editor";\nexport default function Page() { return <Editor />; }\n`,
+    "app/c/e/page.tsx": `import { draftStore } from "@/lib/draft-store";\nexport default function Page() {\n  async function save(text: string) { "use server"; draftStore().text = text; }\n  return <form action={save}><button>Save</button></form>;\n}\n`,
+  };
+  const out = storeReach([route("/c/d", "app/c/d/page.tsx"), route("/c/e", "app/c/e/page.tsx")], sourceTree(files));
+  assert.deepEqual(out.map((r) => r.stores), [[{ id: "store:process:draft", access: "writer" }], [{ id: "store:process:draft", access: "writer" }]]);
+});
