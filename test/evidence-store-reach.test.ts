@@ -339,3 +339,12 @@ test("sol 11, opus 12: from a real build to a route's stores: the entries come f
   const source = { ...BENCH, "src/app/api/items/route.ts": `import { counters, nextTick } from "../../../../lib/request-counter";\nexport function POST() { nextTick(counters(), "items"); return new Response(""); }\n` };
   assert.deepEqual(storeReach([routeEntries(items)], sourceTree(source)), [{ route: "route:/api/items", stores: [{ id: "store:process:request-counters", access: ACCESS.writer }] }]);
 });
+
+test("a large web of recursion is walked once per function, not until a budget runs out: its writes, not every store", () => {
+  const N = 200;
+  const fns = Array.from({ length: N }, (_, i) => `export function f${i}(n: number): void { if (n <= 0) return; ${i === 137 ? "draftStore().text = String(n); " : ""}f${(i + 1) % N}(n - 1); f${(i + 7) % N}(n - 1); f${(i + 31) % N}(n - 1); }`).join("\n");
+  const files = { "lib/web.ts": `import { draftStore } from "./draft-store";\n${fns}\n`, "app/api/x/route.ts": `import { f0 } from "@/lib/web";\nexport function POST() { f0(3); return new Response(""); }\n` };
+  const started = Date.now();
+  assert.deepEqual(ONE(files), { "store:process:draft": ACCESS.writer });
+  assert.ok(Date.now() - started < 5_000, `took ${Date.now() - started} ms`);
+});
