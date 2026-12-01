@@ -175,3 +175,20 @@ test("the client chunks and stylesheets a client reference manifest names are in
     assert.ok(route(all, "route:/sso").closure.includes("file:src/app/globals.css"), prefix);
   }
 });
+
+test("requestsIn: a source's literal requests are paths, from the server or a client; one it can't read is opaque", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/:id/edit"], opaque: false });
+  assert.deepEqual(requestsIn("b.tsx", `"use client";\nexport function B() { axios.post("/api/save"); }`), { paths: ["/api/save"], opaque: false });
+  assert.deepEqual(requestsIn("c.ts", `export function C(url: string) { return fetch(url); }`), { paths: [], opaque: true });
+  // A `.get` on something not proven a client is no request, as the reach reads it.
+  assert.deepEqual(requestsIn("d.ts", `const m = new Map(); m.get(key);`), { paths: [], opaque: false });
+  assert.deepEqual(requestsIn("e.ts", `export const x = 1;`), { paths: [], opaque: false });
+});
+
+test("a build whose middleware or proxy refuses route mode writes no closures, only its admission", () => {
+  for (const name of ["middleware", "proxy"]) {
+    const all = closures(build((f) => f.set("server/middleware-manifest.json", JSON.stringify({ version: 3, middleware: { "/": { name, files: [`server/${name}.js`] } }, functions: {} }))));
+    assert.deepEqual([all.routes, all.admission], [[], [name]]);
+  }
+});

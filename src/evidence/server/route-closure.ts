@@ -246,6 +246,8 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const admission = (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config"] as const).filter((flag) => admitted.has(flag));
   const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
   if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true, unplaced };
+  // Middleware or a proxy runs before every route: route mode is refused, so no closure is written.
+  if (admitted.has("middleware") || admitted.has("proxy")) return { routes: [], admission, closureBudgetExceeded: false, unplaced };
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();
   const flagsOf = (id: string): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : [])];
   // A route Peeps can't place is no `route:` entity: the recording names it by its qualification cause instead.

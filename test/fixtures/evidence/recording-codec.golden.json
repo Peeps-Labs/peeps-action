@@ -2,6 +2,15 @@
   "format": "PQA-3201 recording codec payload (peeps src/server/repo-backed/pr-impact/infrastructure/recording-codec.ts)",
   "version": 3,
   "note": "payloadHex is the payload before gzip. A stored blob is any valid gzip of it. Encoders must produce payloadHex exactly from value; decoders must return value exactly from payloadHex and refuse every invalid entry.",
+  "fixedStoreIds": [
+    "store:*",
+    "store:process:*",
+    "store:cache",
+    "store:db",
+    "store:fs",
+    "store:tasks",
+    "store:external"
+  ],
   "cases": [
     {
       "name": "a minimal fingerprint",
