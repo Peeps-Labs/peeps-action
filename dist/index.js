@@ -757,7 +757,7 @@ var ACTION_VERSION = "1.17.0";
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
 var STORE_ACCESS = ["reader", "writer", "handle", "registers"];
 var GUARD_FLAGS = ["shared_state", "late_store_take", "background_work"];
-var ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted"];
+var ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted", "route_unplaced"];
 var HARNESS_COMPONENTS = ["app_start", "environment", "fixtures", "project", "matrix", "workers", "retries"];
 var QUALIFICATION_CAUSES = [
   "harness_unbound",
@@ -816,6 +816,37 @@ function byIndexes(a, b) {
   for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
   return a.length - b.length;
 }
+var KEYED_TEST = /^test:[0-9a-f]{32}$/;
+var KEYED_STORE = /^store:[0-9a-f]{32}$/;
+var kindOf = (id) => id.slice(0, id.indexOf(":") + 1);
+function checkV3(value) {
+  const every = (ids, ok, what) => {
+    for (const id of ids) if (!ok(id)) fail(`${what}: ${id.slice(0, 80)}`);
+  };
+  if (value.kind === "fingerprint") {
+    const entities = new Set(value.entities.map((entity) => entity.id));
+    const named2 = new Set(entities);
+    for (const entity of value.entities) if (entity.file) named2.add(entity.file);
+    const routeIds = new Set(value.routes.map((route) => route.id));
+    for (const set of value.closureSets) every(set, (id) => (kindOf(id) === "file:" || kindOf(id) === "fn:") && named2.has(id), "closure entry not a file: or fn: the fingerprint names");
+    for (const route of value.routes) {
+      every([route.id], (id) => kindOf(id) === "route:", "route id not route:");
+      every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
+      every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
+      every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
+    }
+    return;
+  }
+  every(value.inventory, (id) => KEYED_TEST.test(id), "inventory not a keyed test: id");
+  for (const member of value.members) {
+    if (member.bound?.state === "verified") every(member.bound.routes, (id) => kindOf(id) === "route:", "bound route not route:");
+    every(member.producers, (id) => kindOf(id) === "file:", "producer not file:");
+    every([...member.effects.writes, ...member.effects.reads], (id) => KEYED_STORE.test(id), "effects store not a keyed store: id");
+  }
+  for (const invocation of value.invocations) every(invocation.excess, (id) => kindOf(id) === "route:", "excess not route:");
+  const file = value.qualification.file;
+  if (file !== null && kindOf(file) !== "file:") fail(`qualification file not file: ${file.slice(0, 80)}`);
+}
 function versionOf(value) {
   if (value.kind === "fingerprint") return carries(value, FINGERPRINT_V3, "fingerprint") ? 3 : 1;
   const v3 = carries(value, FOOTPRINTS_V3, "footprints");
@@ -856,6 +887,7 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
   };
   const needs = versionOf(value);
   if (needs > Math.min(version, writer, CODEC_FORMAT_VERSION)) fail(`this value needs version ${needs}; Peeps reads ${version}, this writes ${writer}`);
+  if (needs === 3) checkV3(value);
   const strings = value.kind === "fingerprint" ? [
     ...value.entities.flatMap((e) => e.file === null ? [e.id] : [e.id, e.file]),
     ...value.global,
@@ -1029,7 +1061,7 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
     runList(value.contracts, "contracts");
     const invocations = value.invocations.map((invocation) => {
       if (invocation.runs.length === 0) fail("an invocation with no runs");
-      return { invocation, first: Math.min(...invocation.runs.map((run2) => position.get(run2) ?? -1)) };
+      return { invocation, first: invocation.runs.reduce((low, run2) => Math.min(low, position.get(run2) ?? -1), Number.POSITIVE_INFINITY) };
     });
     invocations.sort((a, b) => a.first - b.first);
     varint(invocations.length);
@@ -1224,16 +1256,19 @@ function layerOf(plain) {
   if (plain.startsWith("out:")) return "build";
   return "server";
 }
-function fingerprintV3(key, input2) {
+function fingerprintV3(fingerprint, key, input2) {
   const states = input2.closures.routes.map((route) => input2.states.get(route.id));
   if (states.some((state) => state === void 0)) return null;
   const keyed = (ids) => ids.map((id) => tokenOf(key, id));
-  const { sets, byRoute } = closureSetsOf(input2.closures.routes.map((route) => keyed(route.closure)));
+  const records = new Set(input2.closures.routes.map((route) => route.id));
+  const named2 = /* @__PURE__ */ new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`)]);
+  const { sets, byRoute } = closureSetsOf(input2.closures.routes.map((route) => keyed(route.closure.filter((id) => named2.has(id)))));
   const routes = input2.closures.routes.map((route, i) => ({
     id: tokenOf(key, route.id),
     closure: byRoute[i],
-    outputs: keyed(route.outputs),
-    consumers: keyed(route.consumers),
+    outputs: keyed(route.outputs.filter((id) => fingerprint.entities.has(id))),
+    // A consumer is another route record (Peeps' check).
+    consumers: keyed(route.consumers.filter((id) => records.has(id))),
     flags: [...route.flags],
     stores: states[i].stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
     guards: [...states[i].guards]
@@ -1252,7 +1287,7 @@ function fingerprintRecording(fingerprint, key, v3) {
     });
   }
   const global = fingerprint.global.filter((plain) => fingerprint.entities.has(plain)).map((plain) => tokenOf(key, plain));
-  const sections = v3 ? fingerprintV3(key, v3) : null;
+  const sections = v3 ? fingerprintV3(fingerprint, key, v3) : null;
   return { kind: "fingerprint", entities, global, ...sections ?? {} };
 }
 function footprintsRecording(key, input2) {

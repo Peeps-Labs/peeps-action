@@ -33,7 +33,7 @@ export const GUARD_FLAGS = ["shared_state", "late_store_take", "background_work"
 export type GuardFlag = (typeof GUARD_FLAGS)[number];
 
 /** The fingerprint's `admission` u8: what keeps a project out of verified selection. */
-export const ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted"] as const;
+export const ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted", "route_unplaced"] as const;
 export type AdmissionFlag = (typeof ADMISSION_FLAGS)[number];
 
 /** The harness binding's components, in BUILD-PLAN §2.1's order. */
