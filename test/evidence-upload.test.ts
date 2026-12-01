@@ -215,7 +215,7 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
   assert.deepEqual(blob.routes, [
     {
       id: tokenOf(key, "route:/sso"),
-      closure: [tokenOf(key, "file:src/app/sso/page.tsx")],
+      closure: [0],
       outputs: [tokenOf(key, "out:server/app/sso.html")],
       consumers: [tokenOf(key, "route:/api/items")],
       flags: ["prerendered"],
@@ -227,10 +227,25 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
     },
   ]);
   assert.match(tokenOf(key, "store:*"), /^store:[0-9a-f]{32}$/);
+  assert.deepEqual(blob.closureSets, [[tokenOf(key, "file:src/app/sso/page.tsx")]]);
   assert.deepEqual([blob.admission, blob.closureBudgetExceeded, blob.harness], [[], false, harness]);
   assert.ok(!JSON.stringify(blob).includes("sso"), "no plaintext leaves");
+  // It encodes as version 3 once the writer is 3, and reads back as itself.
+  const { decodePayload: decode } = await import("../src/evidence/codec");
+  const bytes = encodePayload(blob, 3, 3);
+  assert.equal(bytes[4], 3);
+  assert.deepEqual(decode(bytes).kind === "fingerprint" && (decode(bytes) as typeof blob).routes!.length, 1);
   // Without every route's state there is no v3 section: the fingerprint stays at version 1.
   const partial = compose(fingerprint, key, { closures, states: new Map(), harness });
   assert.equal("routes" in partial, false);
   assert.equal(encodePayload(partial)[4], 1);
+});
+
+test("closures factor into sets: ids every route shares are one set, each route names the sets that make its closure (PQA-3201 A2)", async () => {
+  const { closureSetsOf } = await import("../src/evidence/recording");
+  const closures = [["shared:a", "shared:b", "own:1"], ["shared:a", "shared:b", "own:2", "pair:x"], ["shared:a", "shared:b", "pair:x"]];
+  const { sets, byRoute } = closureSetsOf(closures);
+  closures.forEach((closure, i) => assert.deepEqual(byRoute[i]!.flatMap((at) => sets[at]!).sort(), [...closure].sort(), `route ${i}`));
+  assert.equal(sets.length, 4, "shared, own:1, own:2, pair");
+  assert.ok(sets.every((set) => set.length > 0));
 });

@@ -5,7 +5,8 @@
     "token = '<kind>:' + hex(HMAC-SHA256(projectKey, namespace + NUL + value))[0:32], where namespace is the kind, except 'table' for both table:r and table:w (one table's two directions share an id). A file's value is its repo-relative, /-separated path with no leading ./ or /, case kept.",
     "route literal = hex(HMAC-SHA256(projectKey, 'route-segment' + NUL + literal))[0:16], the literal decoded and lowercased. Route encoding per domain/route-hash.ts: split on /, strip ;..., drop empty, decode (undecodable -> :id), classify markers per side before lowercasing, hash literals.",
     "meetRows: surfaceMeetsPath's table; plaintext and encoded (surface as matcher, path as path) must give 'meets'.",
-    "nextManifestRows / nextSourceRows: the action's nextEntry gives 'normalised' (null = file entity only); encoding it as a matcher gives encodedMatcher. 'normalised' is written in Next's bracket form; any spelling that encodes to encodedMatcher is equivalent."
+    "nextManifestRows / nextSourceRows: the action's nextEntry gives 'normalised' (null = file entity only); encoding it as a matcher gives encodedMatcher. 'normalised' is written in Next's bracket form; any spelling that encodes to encodedMatcher is equivalent.",
+    "identity = 'test:' + hex(HMAC-SHA256(projectKey, 'test' + NUL + value))[0:32], where value is JSON.stringify([path, titlePath, project, repeat]): the spec's repo-relative path, its title path, the Playwright project's name ('' for the unnamed one) and the repeat index (PQA-3201 v3 inventory)."
   ],
   "rootKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "keyVersion": "V1",
@@ -395,6 +396,32 @@
       "normalised": "/cart",
       "encodedMatcher": "/509e4ffc4c07715c",
       "fileToken": "file:2392d3680584ed274b2a62eea2f25f17"
+    }
+  ],
+  "identities": [
+    {
+      "path": "tests/fresh-state.spec.ts",
+      "titlePath": ["fresh state", "resets — “quoted” ünïcode"],
+      "project": "chromium",
+      "repeat": 0,
+      "value": "[\"tests/fresh-state.spec.ts\",[\"fresh state\",\"resets — “quoted” ünïcode\"],\"chromium\",0]",
+      "token": "test:684984315801cc027348b9742bf1446c"
+    },
+    {
+      "path": "tests/a.spec.ts",
+      "titlePath": [],
+      "project": "",
+      "repeat": 0,
+      "value": "[\"tests/a.spec.ts\",[],\"\",0]",
+      "token": "test:79d2c3d133d1292ef670b69c013bbfda"
+    },
+    {
+      "path": "tests/a.spec.ts",
+      "titlePath": ["x"],
+      "project": "",
+      "repeat": 2,
+      "value": "[\"tests/a.spec.ts\",[\"x\"],\"\",2]",
+      "token": "test:2210f976ebf2fd646754a1553dff0a6a"
     }
   ]
 }

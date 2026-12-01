@@ -41,10 +41,10 @@ import {
   type AdmissionFlag,
   type AttemptIsolation,
   type HarnessDigest,
-  type InventoryIdentity,
   type RecordedInvocation,
   type RecordingQualification,
-  type RouteClosure,
+  type RouteState,
+  type RouteFlag,
   type TestBound,
   type TestEffects,
 } from "./server/bound-types";
@@ -88,8 +88,10 @@ export type RecordingBlob =
       kind: "fingerprint";
       entities: FingerprintEntity[];
       global: string[];
-      /** Version 3: all four, or none. One record per `route:` entity, every route. */
-      routes?: RouteClosure[];
+      /** Version 3: all five, or none. Each distinct set of build-closure ids, once; a route names the sets whose union is its closure. */
+      closureSets?: string[][];
+      /** One record per `route:` entity, every route. */
+      routes?: RecordedRoute[];
       admission?: AdmissionFlag[];
       closureBudgetExceeded?: boolean;
       harness?: HarnessDigest[];
@@ -99,18 +101,27 @@ export type RecordingBlob =
       browser: { name: string; version: string } | null;
       universe: { layers: Layer[]; measured: EvidenceKind[]; loadedFiles: string[]; ambient: string[] };
       members: RecordedMember[];
-      /** Version 3: all four, or none, with every member's version 3 fields. The exact-base inventory. */
-      inventory?: InventoryIdentity[];
+      /** Version 3: all four, or none, with every member's version 3 fields. The exact-base inventory, as keyed `test:` ids. */
+      inventory?: string[];
       /** The member runs that are isolation-contract tests. */
       contracts?: string[];
       invocations?: RecordedInvocation[];
       qualification?: RecordingQualification;
     };
 
+/** A route as fingerprint version 3 stores it: its closure as positions in `closureSets`. */
+export interface RecordedRoute extends RouteState {
+  id: string;
+  closure: number[];
+  outputs: string[];
+  consumers: string[];
+  flags: RouteFlag[];
+}
+
 type Fingerprint = Extract<RecordingBlob, { kind: "fingerprint" }>;
 type Footprints = Extract<RecordingBlob, { kind: "footprints" }>;
 
-const FINGERPRINT_V3 = ["routes", "admission", "closureBudgetExceeded", "harness"] as const;
+const FINGERPRINT_V3 = ["closureSets", "routes", "admission", "closureBudgetExceeded", "harness"] as const;
 const FOOTPRINTS_V3 = ["inventory", "contracts", "invocations", "qualification"] as const;
 const MEMBER_V3 = ["bound", "isolation", "producers", "effects"] as const;
 
@@ -137,33 +148,10 @@ function carries(value: object, fields: readonly string[], what: string): boolea
   return present > 0;
 }
 
-/** An inventory identity's one dictionary string. */
-export function identityString(identity: InventoryIdentity): string {
-  return JSON.stringify([identity.path, identity.titlePath, identity.project, identity.repeat]);
-}
-
-function identityOf(entry: string): InventoryIdentity {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(entry);
-  } catch {
-    fail("bad identity");
-  }
-  if (
-    !Array.isArray(parsed) ||
-    parsed.length !== 4 ||
-    typeof parsed[0] !== "string" ||
-    parsed[0] === "" ||
-    !Array.isArray(parsed[1]) ||
-    !parsed[1].every((title) => typeof title === "string") ||
-    typeof parsed[2] !== "string" ||
-    !Number.isSafeInteger(parsed[3]) ||
-    (parsed[3] as number) < 0
-  )
-    fail("bad identity");
-  const identity: InventoryIdentity = { path: parsed[0], titlePath: parsed[1], project: parsed[2], repeat: parsed[3] as number };
-  if (identityString(identity) !== entry) fail("non-canonical identity");
-  return identity;
+/** Two ascending index lists, element by element; a prefix first. */
+function byIndexes(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i]! - b[i]!;
+  return a.length - b.length;
 }
 
 /**
@@ -224,13 +212,14 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
       ? [
           ...value.entities.flatMap((e) => (e.file === null ? [e.id] : [e.id, e.file])),
           ...value.global,
-          ...(value.routes ?? []).flatMap((r) => [r.id, ...r.closure, ...r.outputs, ...r.consumers, ...r.stores.map((store) => store.id)]),
+          ...(value.closureSets ?? []).flat(),
+          ...(value.routes ?? []).flatMap((r) => [r.id, ...r.outputs, ...r.consumers, ...r.stores.map((store) => store.id)]),
         ]
       : [
           ...value.universe.loadedFiles,
           ...value.universe.ambient,
           ...value.members.flatMap((m) => [...m.tokens, ...(m.bound?.state === "verified" ? m.bound.routes : []), ...(m.producers ?? []), ...(m.effects?.writes ?? []), ...(m.effects?.reads ?? [])]),
-          ...(value.inventory ?? []).map(identityString),
+          ...(value.inventory ?? []),
           ...(value.invocations ?? []).flatMap((invocation) => invocation.excess),
           ...(value.qualification?.file ? [value.qualification.file] : []),
         ];
@@ -262,11 +251,36 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
     }
     indexList(value.global);
     if (needs === 3) {
+      // Each set in canonical order, and where each of the value's sets went.
+      const sets = value.closureSets!.map((set, at) => {
+        const indexes = [...new Set(set)].map((e) => indexOf.get(e)!).sort((a, b) => a - b);
+        if (indexes.length === 0) fail("an empty closure set");
+        return { at, indexes };
+      });
+      sets.sort((a, b) => byIndexes(a.indexes, b.indexes));
+      const setPosition = new Map<number, number>();
+      sets.forEach((set, i) => {
+        if (i > 0 && byIndexes(sets[i - 1]!.indexes, set.indexes) === 0) fail("a duplicate closure set");
+        setPosition.set(set.at, i);
+      });
+      varint(sets.length);
+      for (const set of sets) gaps(set.indexes);
+      const named = new Set<number>();
       const routes = ascending(value.routes!, (a, b) => byBytes(a.id, b.id), "route");
       varint(routes.length);
       for (const route of routes) {
         varint(indexOf.get(route.id)!);
-        indexList(route.closure);
+        const closure = [
+          ...new Set(
+            route.closure.map((at) => {
+              const to = setPosition.get(at);
+              if (to === undefined) fail(`no closure set ${at}`);
+              named.add(to);
+              return to;
+            }),
+          ),
+        ].sort((a, b) => a - b);
+        gaps(closure);
         indexList(route.outputs);
         indexList(route.consumers);
         u8(bitmask(ROUTE_FLAGS, route.flags, "flags"));
@@ -280,6 +294,7 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
         });
         u8(bitmask(GUARD_FLAGS, route.guards, "guards"));
       }
+      if (named.size !== sets.length) fail("a closure set no route names");
       u8(bitmask(ADMISSION_FLAGS, value.admission!, "admission"));
       u8(value.closureBudgetExceeded ? 1 : 0);
       const harness = ascending(
@@ -368,7 +383,7 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
       });
       gaps(ascending(positions, (a, b) => a - b, `${what} run`));
     };
-    indexList(value.inventory!.map(identityString));
+    indexList(value.inventory!);
     runList(value.contracts!, "contracts");
     const invocations = value.invocations!.map((invocation) => {
       if (invocation.runs.length === 0) fail("an invocation with no runs");
@@ -548,18 +563,39 @@ function readFingerprintV3(
     if (mask >> vocabulary.length !== 0) fail(`${what}: unknown bit`);
     return vocabulary.filter((_, index) => (mask & (1 << index)) !== 0);
   };
-  const routes: RouteClosure[] = [];
+  const ascendingList = () => {
+    const indexes: number[] = [];
+    let index = -1;
+    const length = varint();
+    for (let i = 0; i < length; i++) indexes.push((index += varint() + 1));
+    return indexes;
+  };
+  const setIndexes: number[][] = [];
+  const setCount = varint();
+  for (let i = 0; i < setCount; i++) {
+    const indexes = ascendingList();
+    if (indexes.length === 0) fail("an empty closure set");
+    if (i > 0 && byIndexes(setIndexes[i - 1]!, indexes) >= 0) fail("closure sets out of order");
+    setIndexes.push(indexes);
+  }
+  const closureSets = setIndexes.map((indexes) => indexes.map(entry));
+  const named = new Set<number>();
+  const routes: RecordedRoute[] = [];
   const count = varint();
   let previous = -1;
   for (let i = 0; i < count; i++) {
     const id = varint();
     if (id <= previous) fail("routes out of order");
     previous = id;
-    const closure = indexList();
+    const closure = ascendingList();
+    for (const at of closure) {
+      if (at >= closureSets.length) fail(`no closure set ${at}`);
+      named.add(at);
+    }
     const outputs = indexList();
     const consumers = indexList();
     const flags = fromBits(ROUTE_FLAGS, u8(), "flags");
-    const stores: RouteClosure["stores"] = [];
+    const stores: RecordedRoute["stores"] = [];
     let store = -1;
     const storeCount = varint();
     for (let s = 0; s < storeCount; s++) {
@@ -571,6 +607,7 @@ function readFingerprintV3(
     const guards = fromBits(GUARD_FLAGS, u8(), "guards");
     routes.push({ id: entry(id), closure, outputs, consumers, flags, stores, guards });
   }
+  if (named.size !== closureSets.length) fail("a closure set no route names");
   const admission = fromBits(ADMISSION_FLAGS, u8(), "admission");
   const budget = u8();
   if (budget > 1) fail("bad closure budget byte");
@@ -585,7 +622,7 @@ function readFingerprintV3(
     if (known > 1) fail("bad harness digest byte");
     harness.push({ component: HARNESS_COMPONENTS[component]!, digest: known === 1 ? Buffer.from(raw(8)).toString("hex") : null });
   }
-  return { routes, admission, closureBudgetExceeded: budget === 1, harness };
+  return { closureSets, routes, admission, closureBudgetExceeded: budget === 1, harness };
 }
 
 function readMemberV3(u8: ReadU8, varint: ReadVarint, indexList: () => string[]): Required<Pick<RecordedMember, (typeof MEMBER_V3)[number]>> {
@@ -635,7 +672,7 @@ function readFootprintsV3(
     for (let i = 0; i < length; i++) runs.push((position += varint() + 1));
     return runs.map((each) => runAt(each, what));
   };
-  const inventory = indexList().map(identityOf);
+  const inventory = indexList();
   const contracts = runList("contracts");
   const invocations: RecordedInvocation[] = [];
   const seen = new Set<string>();

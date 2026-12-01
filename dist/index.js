@@ -792,7 +792,7 @@ var RECORDING_CODEC_VERSION = 2;
 var CODEC_FORMAT_VERSION = 3;
 var LAYERS = ["browser", "server", "worker_thread", "worker_process", "build", "database"];
 var EVIDENCE_KINDS = ["code", "out", "css", "route", "table"];
-var FINGERPRINT_V3 = ["routes", "admission", "closureBudgetExceeded", "harness"];
+var FINGERPRINT_V3 = ["closureSets", "routes", "admission", "closureBudgetExceeded", "harness"];
 var FOOTPRINTS_V3 = ["inventory", "contracts", "invocations", "qualification"];
 var MEMBER_V3 = ["bound", "isolation", "producers", "effects"];
 var MAGIC = [80, 81, 73, 82];
@@ -812,8 +812,9 @@ function carries(value, fields, what) {
   if (present > 0 && present < fields.length) fail(`${what}: some version 3 fields without the rest`);
   return present > 0;
 }
-function identityString(identity2) {
-  return JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]);
+function byIndexes(a, b) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
 }
 function versionOf(value) {
   if (value.kind === "fingerprint") return carries(value, FINGERPRINT_V3, "fingerprint") ? 3 : 1;
@@ -858,12 +859,13 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
   const strings = value.kind === "fingerprint" ? [
     ...value.entities.flatMap((e) => e.file === null ? [e.id] : [e.id, e.file]),
     ...value.global,
-    ...(value.routes ?? []).flatMap((r) => [r.id, ...r.closure, ...r.outputs, ...r.consumers, ...r.stores.map((store) => store.id)])
+    ...(value.closureSets ?? []).flat(),
+    ...(value.routes ?? []).flatMap((r) => [r.id, ...r.outputs, ...r.consumers, ...r.stores.map((store) => store.id)])
   ] : [
     ...value.universe.loadedFiles,
     ...value.universe.ambient,
     ...value.members.flatMap((m) => [...m.tokens, ...m.bound?.state === "verified" ? m.bound.routes : [], ...m.producers ?? [], ...m.effects?.writes ?? [], ...m.effects?.reads ?? []]),
-    ...(value.inventory ?? []).map(identityString),
+    ...value.inventory ?? [],
     ...(value.invocations ?? []).flatMap((invocation) => invocation.excess),
     ...value.qualification?.file ? [value.qualification.file] : []
   ];
@@ -893,11 +895,35 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
     }
     indexList(value.global);
     if (needs === 3) {
+      const sets = value.closureSets.map((set, at) => {
+        const indexes = [...new Set(set)].map((e) => indexOf.get(e)).sort((a, b) => a - b);
+        if (indexes.length === 0) fail("an empty closure set");
+        return { at, indexes };
+      });
+      sets.sort((a, b) => byIndexes(a.indexes, b.indexes));
+      const setPosition = /* @__PURE__ */ new Map();
+      sets.forEach((set, i) => {
+        if (i > 0 && byIndexes(sets[i - 1].indexes, set.indexes) === 0) fail("a duplicate closure set");
+        setPosition.set(set.at, i);
+      });
+      varint(sets.length);
+      for (const set of sets) gaps(set.indexes);
+      const named2 = /* @__PURE__ */ new Set();
       const routes = ascending(value.routes, (a, b) => byBytes(a.id, b.id), "route");
       varint(routes.length);
       for (const route of routes) {
         varint(indexOf.get(route.id));
-        indexList(route.closure);
+        const closure = [
+          ...new Set(
+            route.closure.map((at) => {
+              const to = setPosition.get(at);
+              if (to === void 0) fail(`no closure set ${at}`);
+              named2.add(to);
+              return to;
+            })
+          )
+        ].sort((a, b) => a - b);
+        gaps(closure);
         indexList(route.outputs);
         indexList(route.consumers);
         u8(bitmask(ROUTE_FLAGS, route.flags, "flags"));
@@ -911,6 +937,7 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
         });
         u8(bitmask(GUARD_FLAGS, route.guards, "guards"));
       }
+      if (named2.size !== sets.length) fail("a closure set no route names");
       u8(bitmask(ADMISSION_FLAGS, value.admission, "admission"));
       u8(value.closureBudgetExceeded ? 1 : 0);
       const harness = ascending(
@@ -998,7 +1025,7 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
       });
       gaps(ascending(positions, (a, b) => a - b, `${what} run`));
     };
-    indexList(value.inventory.map(identityString));
+    indexList(value.inventory);
     runList(value.contracts, "contracts");
     const invocations = value.invocations.map((invocation) => {
       if (invocation.runs.length === 0) fail("an invocation with no runs");
@@ -1034,17 +1061,6 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
     varint(file === null ? 0 : indexOf.get(file) + 1);
   }
   return new Uint8Array(bytes);
-}
-
-// src/evidence/fingerprint/wire.ts
-function fromWire(wire) {
-  return {
-    entities: new Map(wire.entities),
-    files: new Map(wire.files),
-    global: wire.global,
-    scripts: new Map(wire.scripts),
-    sheets: new Map(wire.sheets)
-  };
 }
 
 // src/evidence/hash.ts
@@ -1107,6 +1123,60 @@ function evidenceTokens(key, evidence) {
   return [.../* @__PURE__ */ new Set([...evidence.keys.map((k) => tokenOf(key, k)), ...evidence.paths.map((p) => pathToken(key, p))])].sort();
 }
 
+// src/evidence/harness.ts
+var NOT_HARNESS = /^(?:GITHUB_|RUNNER_|ACTIONS_|PEEPS_)|^CI$/;
+function harnessEnvNames(extraEnv, referenced) {
+  return [.../* @__PURE__ */ new Set([...extraEnv, ...referenced])].filter((name) => !NOT_HARNESS.test(name)).sort();
+}
+var NAME = "[A-Za-z_][A-Za-z0-9_]*";
+var DOTTED = new RegExp(`\\bprocess\\.env\\.(${NAME})`, "g");
+var BRACKETED = new RegExp(`\\bprocess\\.env\\[\\s*(["'\`])(${NAME})\\1\\s*\\]`, "g");
+var byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value).filter(([, v]) => v !== void 0);
+    return `{${entries.sort(([a], [b]) => byText(a, b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+function harnessDigests(key, input2) {
+  const of = (component, value) => ({ component, digest: keyedId(key, "harness", `${component}\0${canonical(value)}`).slice(0, 16) });
+  const out = /* @__PURE__ */ new Map();
+  out.set("app_start", of("app_start", input2.appStart));
+  out.set(
+    "environment",
+    input2.env === "unreadable" ? { component: "environment", digest: null } : of("environment", [...new Set(input2.env.names)].sort(byText).map((name) => [name, input2.env === "unreadable" ? null : input2.env.values[name] ?? null]))
+  );
+  out.set(
+    "fixtures",
+    input2.fixtures === "unreadable" ? { component: "fixtures", digest: null } : of("fixtures", [...input2.fixtures].sort((a, b) => byText(a.file, b.file)).map((f) => [f.file, f.bytes]))
+  );
+  if (input2.projects)
+    out.set(
+      "project",
+      of(
+        "project",
+        [...input2.projects].sort((a, b) => byText(a.name, b.name)).map((p) => ({ name: p.name, dependencies: [...p.dependencies ?? []].sort(byText), baseURL: p.use?.baseURL ?? null, extraHTTPHeaders: p.use?.extraHTTPHeaders ?? null }))
+      )
+    );
+  out.set("matrix", of("matrix", input2.matrix));
+  if (input2.workers !== void 0) out.set("workers", of("workers", input2.workers));
+  if (input2.retries) out.set("retries", of("retries", [...input2.retries].sort((a, b) => byText(a.project, b.project)).map((r) => [r.project, r.retries])));
+  return HARNESS_COMPONENTS.filter((c) => out.has(c)).map((c) => out.get(c));
+}
+
+// src/evidence/fingerprint/wire.ts
+function fromWire(wire) {
+  return {
+    entities: new Map(wire.entities),
+    files: new Map(wire.files),
+    global: wire.global,
+    scripts: new Map(wire.scripts),
+    sheets: new Map(wire.sheets)
+  };
+}
+
 // src/evidence/port.ts
 var sortedUnique = (values) => [...new Set(values)].sort();
 function unionEvidence(parts) {
@@ -1128,23 +1198,45 @@ function layerOf(plain) {
   if (plain.startsWith("out:")) return "build";
   return "server";
 }
-function fingerprintV3(key, input2) {
-  const routes = [];
-  for (const route of input2.closures.routes) {
-    const state = input2.states.get(route.id);
-    if (!state) return null;
-    const keyed = (ids) => ids.map((id) => tokenOf(key, id));
-    routes.push({
-      id: tokenOf(key, route.id),
-      closure: keyed(route.closure),
-      outputs: keyed(route.outputs),
-      consumers: keyed(route.consumers),
-      flags: [...route.flags],
-      stores: state.stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
-      guards: [...state.guards]
-    });
+function closureSetsOf(closures) {
+  const holders = /* @__PURE__ */ new Map();
+  closures.forEach((closure, route) => {
+    for (const id of new Set(closure)) {
+      let list = holders.get(id);
+      if (!list) holders.set(id, list = []);
+      list.push(route);
+    }
+  });
+  const groups = /* @__PURE__ */ new Map();
+  for (const [id, routes] of holders) {
+    const group = routes.join(",");
+    let entry = groups.get(group);
+    if (!entry) groups.set(group, entry = { ids: [], routes });
+    entry.ids.push(id);
   }
-  return { routes, admission: [...input2.closures.admission], closureBudgetExceeded: input2.closures.closureBudgetExceeded, harness: input2.harness.map((h) => ({ ...h })) };
+  const sets = [];
+  const byRoute = closures.map(() => []);
+  for (const { ids, routes } of groups.values()) {
+    const at = sets.push(ids.sort()) - 1;
+    for (const route of routes) byRoute[route].push(at);
+  }
+  return { sets, byRoute };
+}
+function fingerprintV3(key, input2) {
+  const states = input2.closures.routes.map((route) => input2.states.get(route.id));
+  if (states.some((state) => state === void 0)) return null;
+  const keyed = (ids) => ids.map((id) => tokenOf(key, id));
+  const { sets, byRoute } = closureSetsOf(input2.closures.routes.map((route) => keyed(route.closure)));
+  const routes = input2.closures.routes.map((route, i) => ({
+    id: tokenOf(key, route.id),
+    closure: byRoute[i],
+    outputs: keyed(route.outputs),
+    consumers: keyed(route.consumers),
+    flags: [...route.flags],
+    stores: states[i].stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
+    guards: [...states[i].guards]
+  }));
+  return { closureSets: sets, routes, admission: [...input2.closures.admission], closureBudgetExceeded: input2.closures.closureBudgetExceeded, harness: input2.harness.map((h) => ({ ...h })) };
 }
 function fingerprintRecording(fingerprint, key, v3) {
   const entities = [];
@@ -1235,10 +1327,24 @@ async function uploadEvidence(transport, input2, log = say) {
 
 // src/evidence/job.ts
 var toolchain = (codecVersion = RECORDING_CODEC_VERSION) => `peeps-action@${ACTION_VERSION}/codec${codecVersion}/routes${ROUTE_ENCODER_VERSION}`;
+function harnessInputOf(job, scanned) {
+  const sources = scanned.harness;
+  const routes = scanned.routes;
+  let fixtures = "unreadable";
+  if (sources && !sources.unreadable) {
+    try {
+      fixtures = sources.fixtures.map((file) => ({ file, bytes: job.read(file) }));
+    } catch {
+      fixtures = "unreadable";
+    }
+  }
+  const env = sources && routes && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...routes.envNames]), values: job.env } : "unreadable";
+  return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
+}
 var FINGERPRINT_BUDGET_MS = 9e4;
-async function scannerFingerprint(nextDir, sourcePrefix) {
-  const answer = await runBundled(import_node_path7.default.join(__dirname, "reach.js"), { kind: "fingerprint", root: nextDir, nextDir, sourcePrefix }, FINGERPRINT_BUDGET_MS);
-  return answer && answer !== "timeout" ? fromWire(answer) : null;
+async function scannerBuild(nextDir, sourcePrefix, extras) {
+  const answer = await runBundled(import_node_path7.default.join(__dirname, "reach.js"), { kind: "fingerprint", root: nextDir, nextDir, sourcePrefix, ...extras }, FINGERPRINT_BUDGET_MS);
+  return answer && answer !== "timeout" ? { fingerprint: fromWire(answer), routes: answer.routes, harness: answer.harness } : null;
 }
 var say2 = (line) => console.log(`[peeps] ${line}`);
 async function prepareImpact(input2, log = say2) {
@@ -1266,17 +1372,31 @@ async function prepareImpact(input2, log = say2) {
     log("not recording what this job's tests ran: the checkout isn't the job's commit, or a pull request's isn't GitHub's merge");
     return null;
   }
-  let fingerprint;
+  let scanned;
   try {
-    fingerprint = await (input2.fingerprint ?? scannerFingerprint)(nextDir, sourcePrefix);
-    if (!fingerprint) throw new Error("no answer in time");
+    const repoRoot = (0, import_node_fs3.realpathSync)((await input2.repository.git("rev-parse", "--show-toplevel")).trim());
+    const fingerprintOnly = input2.fingerprint;
+    scanned = fingerprintOnly ? await fingerprintOnly(nextDir, sourcePrefix).then((fingerprint2) => fingerprint2 && { fingerprint: fingerprint2 }) : await (input2.scan ?? scannerBuild)(nextDir, sourcePrefix, { repoRoot, ...input2.harness ? { suite: input2.harness.suite } : {} });
+    if (!scanned) throw new Error("no answer in time");
   } catch (error) {
     log(`not recording what this job's tests ran: the build couldn't be fingerprinted (${String(error).slice(0, 300)})`);
     return null;
   }
+  const { fingerprint } = scanned;
+  if (scanned.routes) {
+    const { closures, ms, dynamicEnv } = scanned.routes;
+    const bytes = Buffer.byteLength(JSON.stringify(closures.routes));
+    const refused = closures.admission.length > 0 ? ` (${closures.admission.join(", ")}: no closures)` : closures.closureBudgetExceeded ? " (over budget)" : "";
+    log(`route closures: ${closures.routes.length} route(s), ${bytes} bytes, ${ms} ms${refused}`);
+    if (closures.unplaced.length > 0) log(`${closures.unplaced.length} route(s) Peeps can't place, such as ${closures.unplaced[0]}`);
+    if (dynamicEnv.length > 0) log(`the app's server code reads process.env[\u2026] with a computed name in ${dynamicEnv.length} file(s), such as ${dynamicEnv[0]}: those names aren't bound`);
+  }
+  if (scanned.harness?.dynamic.length) log(`the suite's config reads process.env[\u2026] with a computed name in ${scanned.harness.dynamic[0]}: those names aren't bound`);
+  const harnessInput = input2.harness ? harnessInputOf(input2.harness, scanned) : null;
   const projects = [];
   for (const collect of asked) {
-    const blob = fingerprintRecording(fingerprint, collect.key);
+    const v3 = scanned.routes && harnessInput && Math.min(collect.codecVersion, RECORDING_CODEC_VERSION) >= 3 ? { closures: scanned.routes.closures, states: /* @__PURE__ */ new Map(), harness: harnessDigests(collect.key, harnessInput) } : void 0;
+    const blob = fingerprintRecording(fingerprint, collect.key, v3);
     const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }

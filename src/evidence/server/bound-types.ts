@@ -19,6 +19,15 @@ export type RouteFlag = (typeof ROUTE_FLAGS)[number];
 export const STORE_ACCESS = ["reader", "writer", "handle", "registers"] as const;
 export type StoreAccess = (typeof STORE_ACCESS)[number];
 
+/**
+ * The plaintext store ids with a fixed meaning (BUILD-PLAN §10). The action keys each with the
+ * project key as it keys any id; Peeps keys the same literal to recognise it. `store:*` is
+ * every store and `store:process:*` every process store; a total reset is `store:process:*`
+ * with access `writer`.
+ */
+export const FIXED_STORE_IDS = ["store:*", "store:process:*", "store:cache", "store:db", "store:fs", "store:tasks", "store:external"] as const;
+export type FixedStoreId = (typeof FIXED_STORE_IDS)[number];
+
 /** A route's `guards` u8. */
 export const GUARD_FLAGS = ["shared_state", "late_store_take", "background_work"] as const;
 export type GuardFlag = (typeof GUARD_FLAGS)[number];
@@ -136,7 +145,7 @@ export interface TestEffects {
   reads: string[];
 }
 
-/** A test identity in a recording's unfiltered discovery: the dictionary string `JSON.stringify([path, titlePath, project, repeat])`. */
+/** A test identity in a recording's unfiltered discovery; stored keyed, as `identityToken` (hash.ts) gives it. */
 export interface InventoryIdentity {
   path: string;
   titlePath: string[];

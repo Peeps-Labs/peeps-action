@@ -56,6 +56,11 @@ export function tokenOf(key: Buffer, plain: string): string {
   return `${kind}:${keyedId(key, kind, rest)}`;
 }
 
+/** A test identity in a recording's inventory (PQA-3201 A2), as Peeps keys it: `test:` and the HMAC of `[path, titlePath, project, repeat]`. */
+export function identityToken(key: Buffer, identity: { path: string; titlePath: string[]; project: string; repeat: number }): string {
+  return `test:${keyedId(key, "test", JSON.stringify([identity.path, identity.titlePath, identity.project, identity.repeat]))}`;
+}
+
 /** A route a test requested, as its `route:` token. */
 export function pathToken(key: Buffer, path: string): string {
   return `route:${encodePath(key, path)}`;

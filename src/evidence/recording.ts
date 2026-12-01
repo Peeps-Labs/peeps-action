@@ -4,7 +4,8 @@
  * route. Pure.
  */
 import { LAYERS, type FingerprintEntity, type Layer, type RecordedMember, type RecordingBlob } from "./codec";
-import type { HarnessDigest, RouteClosure, RouteClosures, RouteState } from "./server/bound-types";
+import type { RecordedRoute } from "./codec";
+import type { HarnessDigest, RouteClosures, RouteState } from "./server/bound-types";
 import type { Fingerprint } from "./fingerprint/rules";
 import { evidenceTokens, keyedId, tokenOf } from "./hash";
 import { unionEvidence, type AttemptEvidence, type EvidenceKind } from "./port";
@@ -25,24 +26,51 @@ export interface FingerprintV3Input {
   harness: HarnessDigest[];
 }
 
-/** The version 3 sections, every id keyed; null when a route has no state, so nothing reads a missing state as none. */
-function fingerprintV3(key: Buffer, input: FingerprintV3Input): Pick<Extract<RecordingBlob, { kind: "fingerprint" }>, "routes" | "admission" | "closureBudgetExceeded" | "harness"> | null {
-  const routes: RouteClosure[] = [];
-  for (const route of input.closures.routes) {
-    const state = input.states.get(route.id);
-    if (!state) return null;
-    const keyed = (ids: readonly string[]) => ids.map((id) => tokenOf(key, id));
-    routes.push({
-      id: tokenOf(key, route.id),
-      closure: keyed(route.closure),
-      outputs: keyed(route.outputs),
-      consumers: keyed(route.consumers),
-      flags: [...route.flags],
-      stores: state.stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
-      guards: [...state.guards],
-    });
+/**
+ * Closures factored into sets: the ids every route holds alike form one set, so a shared chunk
+ * group is stored once, not once per route. Each id's set is the routes that hold it.
+ */
+export function closureSetsOf(closures: ReadonlyArray<readonly string[]>): { sets: string[][]; byRoute: number[][] } {
+  const holders = new Map<string, number[]>();
+  closures.forEach((closure, route) => {
+    for (const id of new Set(closure)) {
+      let list = holders.get(id);
+      if (!list) holders.set(id, (list = []));
+      list.push(route);
+    }
+  });
+  const groups = new Map<string, { ids: string[]; routes: number[] }>();
+  for (const [id, routes] of holders) {
+    const group = routes.join(",");
+    let entry = groups.get(group);
+    if (!entry) groups.set(group, (entry = { ids: [], routes }));
+    entry.ids.push(id);
   }
-  return { routes, admission: [...input.closures.admission], closureBudgetExceeded: input.closures.closureBudgetExceeded, harness: input.harness.map((h) => ({ ...h })) };
+  const sets: string[][] = [];
+  const byRoute: number[][] = closures.map(() => []);
+  for (const { ids, routes } of groups.values()) {
+    const at = sets.push(ids.sort()) - 1;
+    for (const route of routes) byRoute[route]!.push(at);
+  }
+  return { sets, byRoute };
+}
+
+/** The version 3 sections, every id keyed; null when a route has no state, so nothing reads a missing state as none. */
+function fingerprintV3(key: Buffer, input: FingerprintV3Input): Pick<Extract<RecordingBlob, { kind: "fingerprint" }>, "closureSets" | "routes" | "admission" | "closureBudgetExceeded" | "harness"> | null {
+  const states = input.closures.routes.map((route) => input.states.get(route.id));
+  if (states.some((state) => state === undefined)) return null;
+  const keyed = (ids: readonly string[]) => ids.map((id) => tokenOf(key, id));
+  const { sets, byRoute } = closureSetsOf(input.closures.routes.map((route) => keyed(route.closure)));
+  const routes: RecordedRoute[] = input.closures.routes.map((route, i) => ({
+    id: tokenOf(key, route.id),
+    closure: byRoute[i]!,
+    outputs: keyed(route.outputs),
+    consumers: keyed(route.consumers),
+    flags: [...route.flags],
+    stores: states[i]!.stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
+    guards: [...states[i]!.guards],
+  }));
+  return { closureSets: sets, routes, admission: [...input.closures.admission], closureBudgetExceeded: input.closures.closureBudgetExceeded, harness: input.harness.map((h) => ({ ...h })) };
 }
 
 export function fingerprintRecording(fingerprint: Fingerprint, key: Buffer, v3?: FingerprintV3Input): RecordingBlob {
