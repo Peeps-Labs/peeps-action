@@ -1177,27 +1177,7 @@ function fromWire(wire) {
   };
 }
 
-// src/evidence/port.ts
-var sortedUnique = (values) => [...new Set(values)].sort();
-function unionEvidence(parts) {
-  const partial2 = sortedUnique(parts.flatMap((p) => p.partial));
-  const layers = new Set(parts.filter((p) => p.partial.length > 0).flatMap((p) => p.layers ?? LAYERS));
-  return {
-    keys: sortedUnique(parts.flatMap((p) => p.keys)),
-    paths: sortedUnique(parts.flatMap((p) => p.paths)),
-    partial: partial2,
-    ...partial2.length > 0 ? { layers: LAYERS.filter((layer) => layers.has(layer)) } : {},
-    reasons: sortedUnique(parts.flatMap((p) => p.reasons))
-  };
-}
-
-// src/evidence/recording.ts
-var VALUE_HEX = 16;
-function layerOf(plain) {
-  if (plain.startsWith("fn:browser:") || plain.startsWith("css:")) return "browser";
-  if (plain.startsWith("out:")) return "build";
-  return "server";
-}
+// src/evidence/server/closure-sets.ts
 function closureSetsOf(closures) {
   const holders = /* @__PURE__ */ new Map();
   closures.forEach((closure, route) => {
@@ -1221,6 +1201,28 @@ function closureSetsOf(closures) {
     for (const route of routes) byRoute[route].push(at);
   }
   return { sets, byRoute };
+}
+
+// src/evidence/port.ts
+var sortedUnique = (values) => [...new Set(values)].sort();
+function unionEvidence(parts) {
+  const partial2 = sortedUnique(parts.flatMap((p) => p.partial));
+  const layers = new Set(parts.filter((p) => p.partial.length > 0).flatMap((p) => p.layers ?? LAYERS));
+  return {
+    keys: sortedUnique(parts.flatMap((p) => p.keys)),
+    paths: sortedUnique(parts.flatMap((p) => p.paths)),
+    partial: partial2,
+    ...partial2.length > 0 ? { layers: LAYERS.filter((layer) => layers.has(layer)) } : {},
+    reasons: sortedUnique(parts.flatMap((p) => p.reasons))
+  };
+}
+
+// src/evidence/recording.ts
+var VALUE_HEX = 16;
+function layerOf(plain) {
+  if (plain.startsWith("fn:browser:") || plain.startsWith("css:")) return "browser";
+  if (plain.startsWith("out:")) return "build";
+  return "server";
 }
 function fingerprintV3(key, input2) {
   const states = input2.closures.routes.map((route) => input2.states.get(route.id));
