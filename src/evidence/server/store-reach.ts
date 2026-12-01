@@ -209,6 +209,19 @@ const emptySummary = (): Summary => ({ effects: new Map(), writesParams: new Set
 /** Code Peeps can't follow: every store, and every guard tripped. */
 const allGuards = (): GuardFacts => ({ acquires: true, late: true, background: true, shared: true });
 const unboundedSummary = (): Summary => ({ ...emptySummary(), effects: new Map([[ALL_STORES, "writer" as StoreAccess]]), guards: allGuards() });
+/** A value's paths stop growing here: a deeper part reads as this one, which is never narrower. */
+const MAX_PATH = 8;
+/** Each value once: the lists a walk carries would otherwise double on every pass and call. */
+function uniq(vals: readonly Val[]): Val[] {
+  const seen = new Map<string, Val>();
+  for (const val of vals) {
+    const capped = val.path.length > MAX_PATH ? { ...val, path: val.path.slice(0, MAX_PATH) } : val;
+    const key = JSON.stringify(capped, (k, v) => (k === "seed" ? undefined : v));
+    if (!seen.has(key)) seen.set(key, capped);
+  }
+  return [...seen.values()];
+}
+
 /** Fold what a dependency does into a summary. */
 const mergeSummary = (into: Summary, from: Summary): void => {
   for (const [store, access] of from.effects) add(into.effects, store, access);
@@ -702,8 +715,8 @@ class FunctionWalk {
   run(decl: ts.Node): Summary {
     const fn = this.program.functionNode(decl);
     if (fn) this.walkFunction(fn, true);
-    else if (ts.isVariableDeclaration(decl) && decl.initializer) this.returns.push(...this.evaluate(decl.initializer));
-    else if (ts.isExportAssignment(decl)) this.returns.push(...this.evaluate(decl.expression));
+    else if (ts.isVariableDeclaration(decl) && decl.initializer) this.returns = uniq(this.evaluate(decl.initializer));
+    else if (ts.isExportAssignment(decl)) this.returns = uniq(this.evaluate(decl.expression));
     else if (ts.isClassDeclaration(decl)) {
       this.scopes.push(new Map());
       ts.forEachChild(decl, (child) => this.visit(child));
@@ -731,7 +744,7 @@ class FunctionWalk {
   }
 
   private done(): Summary {
-    return { effects: this.effects, writesParams: this.writesParams, escapesParams: this.escapesParams, returns: this.returns, paramCalls: this.paramCalls, guards: this.guards };
+    return { effects: this.effects, writesParams: this.writesParams, escapesParams: this.escapesParams, returns: uniq(this.returns), paramCalls: this.paramCalls, guards: this.guards };
   }
 
   private sink(): Sink {
@@ -762,7 +775,7 @@ class FunctionWalk {
     } else if (body) {
       this.settled.add(unwrap(body));
       const vals = this.evaluate(body);
-      if (top) this.returns.push(...vals);
+      if (top) this.returns = uniq([...this.returns, ...vals]);
     }
     this.scopes.pop();
     this.awaited = outer;
@@ -856,7 +869,7 @@ class FunctionWalk {
 
   private bind(name: ts.BindingName, vals: Val[], scope: Map<string, Val[]>): void {
     if (ts.isIdentifier(name)) {
-      scope.set(name.text, [...(scope.get(name.text) ?? []), ...vals]);
+      scope.set(name.text, uniq([...(scope.get(name.text) ?? []), ...vals]));
       return;
     }
     for (const element of name.elements) {
@@ -897,7 +910,7 @@ class FunctionWalk {
     if (ts.isReturnStatement(node)) {
       if (node.expression) this.settled.add(unwrap(node.expression));
       const vals = node.expression ? this.evaluate(node.expression) : [];
-      if (top) this.returns.push(...vals);
+      if (top) this.returns = uniq([...this.returns, ...vals]);
       return;
     }
     if (ts.isExpressionStatement(node) && this.detached(node)) this.guards.background = true;
@@ -972,6 +985,10 @@ class FunctionWalk {
   }
 
   evaluate(node: ts.Expression | ts.Node): Val[] {
+    return uniq(this.evaluateAll(node));
+  }
+
+  private evaluateAll(node: ts.Expression | ts.Node): Val[] {
     if (!ts.isExpression(node) && !ts.isJsxAttributes(node)) {
       this.visit(node);
       return [];
@@ -1033,7 +1050,7 @@ class FunctionWalk {
           for (let i = this.scopes.length - 1; i >= 0; i--) {
             const scope = this.scopes[i]!;
             if (scope.has(name)) {
-              scope.set(name, [...scope.get(name)!, ...right]);
+              scope.set(name, uniq([...scope.get(name)!, ...right]));
               break;
             }
           }
@@ -1262,7 +1279,8 @@ class FunctionWalk {
         for (const val of callee.vals) {
           if (val.kind !== "param" || val.path.length > 0) continue;
           const calls = this.paramCalls.get(val.index) ?? [];
-          calls.push(args);
+          // A few argument lists say what the callback gets; more add nothing new, only time.
+          if (calls.length < 4) calls.push(args.map(uniq));
           this.paramCalls.set(val.index, calls);
         }
         for (const vals of args) this.escape(vals);
@@ -1312,7 +1330,7 @@ class FunctionWalk {
       if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) for (const call of calls) this.walkFunction(fn, false, call.map(argsOf));
       else for (const call of calls) this.apply(this.callee(fn), call.map(argsOf), []);
     }
-    return argsOf(summary.returns);
+    return uniq(argsOf(summary.returns));
   }
 
   /** A package binding used other than by a call to it: the db client or fs handed on. */
