@@ -8,6 +8,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
+import { requestLog } from "./request-log";
 import type { InvocationCoverage, V8Script } from "./rules";
 
 export interface AppCommand {
@@ -43,6 +44,13 @@ export interface InvocationOptions {
   /** Wait for this after the reset, before the app starts: the build is still being read. */
   startAfter?: Promise<unknown>;
 }
+
+/**
+ * The header on the action's own readiness requests: the preload marks them, and the request
+ * log leaves them out of what the tests' invocation served. `preload.cjs` holds the same name.
+ */
+export const PROBE_HEADER = "x-peeps-probe";
+const probe = { [PROBE_HEADER]: "1" };
 
 const READY_TIMEOUT_MS = 180_000;
 const STOP_TIMEOUT_MS = 30_000;
@@ -97,10 +105,20 @@ export function readInvocationCoverage(dir: string, problems: string[]): Invocat
       unreadable++;
     }
   }
+  // Each registered process's request log, written when it ended (`request-log.ts`).
+  const logs = new Map<number, unknown>();
+  for (const pid of pids("log-")) {
+    try {
+      logs.set(pid, JSON.parse(readFileSync(path.join(dir, `log-${pid}.json`), "utf8")));
+    } catch {
+      // Unreadable: that process's log reads lost.
+    }
+  }
   rmSync(dir, { recursive: true, force: true });
   // V8 names each file coverage-<pid>-<time>-<n>.json.
   const covered = [...new Set(names.filter((n) => n.startsWith("coverage-")).map((n) => Number(n.split("-")[1])).filter(Number.isInteger))];
-  return { started: pids("pid-"), taken: pids("taken-"), covered, files, unreadable, problems };
+  const started = pids("pid-");
+  return { started, taken: pids("taken-"), covered, files, unreadable, problems, requests: requestLog(started, logs) };
 }
 
 export async function runInvocation(
@@ -121,7 +139,7 @@ export async function runInvocation(
   await options.startAfter?.catch(() => undefined);
   // Whatever answers before the app starts (a server left running, another job's) isn't it.
   try {
-    if ((await fetch(app.readyUrl, { signal: AbortSignal.timeout(2_000) })).ok) {
+    if ((await fetch(app.readyUrl, { headers: probe, signal: AbortSignal.timeout(2_000) })).ok) {
       say(`something already answers ${app.readyUrl} before the app starts: this ${options.kind} invocation's server evidence reads partial`);
       problems.push("ready_before_start");
     }
@@ -162,7 +180,7 @@ export async function runInvocation(
     async () => {
       if (exited) return true;
       try {
-        return (await fetch(app.readyUrl, { signal: AbortSignal.timeout(5_000) })).ok;
+        return (await fetch(app.readyUrl, { headers: probe, signal: AbortSignal.timeout(5_000) })).ok;
       } catch {
         return false;
       }
