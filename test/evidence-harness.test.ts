@@ -102,3 +102,19 @@ test("harnessSources: fixture modules a spec reaches, global setup and teardown,
   assert.equal(got.unreadable, false);
   assert.equal(harnessSources({ files: [], read, config: "missing.config.ts", specs: [], globalSetups: [] }).unreadable, true);
 });
+
+test("harnessJobOf: the app start, the suite's config and setup repo-relative, and the --list's resolved workers, retries and projects (PQA-3201 A2)", () => {
+  const { harnessJobOf } = require("../src/report") as typeof import("../src/report");
+  const env = { workspace: "/repo", app: { start: "npm start", readyUrl: "http://localhost:3000", reset: null } } as never;
+  const list = {
+    config: { configFile: "/repo/e2e/playwright.config.ts", workers: 1, globalSetup: "./setup.ts", globalTeardown: null, projects: [{ name: "chromium", dependencies: [], retries: 2, use: { baseURL: "http://localhost:3000" } }] },
+    suites: [],
+  };
+  const job = harnessJobOf(env, list, "/repo/e2e", ["e2e/a.spec.ts"]);
+  assert.deepEqual(job.appStart, { start: "npm start", readyUrl: "http://localhost:3000" });
+  assert.deepEqual(job.suite, { config: "e2e/playwright.config.ts", specs: ["e2e/a.spec.ts"], globalSetups: ["e2e/setup.ts"] });
+  assert.deepEqual([job.workers, job.retries], [1, [{ project: "chromium", retries: 2 }]]);
+  assert.deepEqual(job.projects, [{ name: "chromium", dependencies: [], use: { baseURL: "http://localhost:3000" } }]);
+  // A project the JSON gave no retries for leaves retries out, never a guess.
+  assert.equal(harnessJobOf(env, { ...list, config: { ...list.config, projects: [{ name: "x" }] } }, "/repo/e2e", []).retries, undefined);
+});

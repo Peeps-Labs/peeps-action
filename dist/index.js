@@ -267,7 +267,7 @@ function withProjectLinks(list, file) {
   const byName = new Map(links.map((link) => [link.name, link]));
   const projects = (list.config.projects ?? []).map((project) => {
     const link = byName.get(project.name);
-    return link ? { ...project, dependencies: link.dependencies ?? [], ...link.teardown ? { teardown: link.teardown } : {} } : project;
+    return link ? { ...project, dependencies: link.dependencies ?? [], ...link.teardown ? { teardown: link.teardown } : {}, ...link.use ? { use: link.use } : {} } : project;
   });
   return { ...list, config: { ...list.config, projects } };
 }
@@ -2641,6 +2641,25 @@ function listedTestsOf(list, rootDir) {
   for (const suite of list.suites) walk3(suite, [], true);
   return out;
 }
+function harnessJobOf(env, list, rootDirAbs, specFiles) {
+  const rel = (file) => import_node_path16.default.relative(env.workspace, import_node_path16.default.resolve(rootDirAbs, file)).split(import_node_path16.default.sep).join("/");
+  const projects = list.config.projects ?? [];
+  return {
+    appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
+    extraEnv: [],
+    env: { ...process.env, CI: "1" },
+    suite: {
+      config: list.config.configFile ? rel(list.config.configFile) : null,
+      specs: specFiles,
+      globalSetups: [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat().map(rel)
+    },
+    projects: projects.length > 0 ? projects.map((p) => ({ name: p.name, dependencies: p.dependencies, use: p.use })) : void 0,
+    workers: list.config.workers,
+    retries: projects.every((p) => typeof p.retries === "number") && projects.length > 0 ? projects.map((p) => ({ project: p.name, retries: p.retries })) : void 0,
+    matrix: { leg: process.env.GITHUB_JOB ?? "", values: null },
+    read: (file) => (0, import_node_fs7.readFileSync)(import_node_path16.default.join(env.workspace, file), "utf8")
+  };
+}
 async function runReport(env, peeps) {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
@@ -2674,7 +2693,8 @@ async function runReport(env, peeps) {
       leg: process.env.GITHUB_JOB ?? "",
       collect: negotiated.collect,
       repository: await localRepository(env.workspace),
-      transport: peepsTransport(env.peepsUrl, () => peeps.token())
+      transport: peepsTransport(env.peepsUrl, () => peeps.token()),
+      harness: harnessJobOf(env, list, rootDirAbs, specFiles)
     }) : null;
     fingerprinted();
     let reach = computed;
