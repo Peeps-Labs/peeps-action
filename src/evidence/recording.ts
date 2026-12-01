@@ -4,6 +4,7 @@
  * route. Pure.
  */
 import { LAYERS, type FingerprintEntity, type Layer, type RecordedMember, type RecordingBlob } from "./codec";
+import type { HarnessDigest, RouteClosure, RouteClosures, RouteState } from "./server/bound-types";
 import type { Fingerprint } from "./fingerprint/rules";
 import { evidenceTokens, keyedId, tokenOf } from "./hash";
 import { unionEvidence, type AttemptEvidence, type EvidenceKind } from "./port";
@@ -16,7 +17,35 @@ function layerOf(plain: string): Layer {
   return "server";
 }
 
-export function fingerprintRecording(fingerprint: Fingerprint, key: Buffer): RecordingBlob {
+/** What a version 3 fingerprint adds (PQA-3201 A2), all plaintext until keyed here. */
+export interface FingerprintV3Input {
+  closures: RouteClosures;
+  /** Each route's stores and guards (A9, A10), by route id. A route without one leaves the fingerprint at version 1. */
+  states: ReadonlyMap<string, RouteState>;
+  harness: HarnessDigest[];
+}
+
+/** The version 3 sections, every id keyed; null when a route has no state, so nothing reads a missing state as none. */
+function fingerprintV3(key: Buffer, input: FingerprintV3Input): Pick<Extract<RecordingBlob, { kind: "fingerprint" }>, "routes" | "admission" | "closureBudgetExceeded" | "harness"> | null {
+  const routes: RouteClosure[] = [];
+  for (const route of input.closures.routes) {
+    const state = input.states.get(route.id);
+    if (!state) return null;
+    const keyed = (ids: readonly string[]) => ids.map((id) => tokenOf(key, id));
+    routes.push({
+      id: tokenOf(key, route.id),
+      closure: keyed(route.closure),
+      outputs: keyed(route.outputs),
+      consumers: keyed(route.consumers),
+      flags: [...route.flags],
+      stores: state.stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
+      guards: [...state.guards],
+    });
+  }
+  return { routes, admission: [...input.closures.admission], closureBudgetExceeded: input.closures.closureBudgetExceeded, harness: input.harness.map((h) => ({ ...h })) };
+}
+
+export function fingerprintRecording(fingerprint: Fingerprint, key: Buffer, v3?: FingerprintV3Input): RecordingBlob {
   const entities: FingerprintEntity[] = [];
   for (const [plain, values] of fingerprint.entities) {
     const source = fingerprint.files.get(plain);
@@ -29,7 +58,8 @@ export function fingerprintRecording(fingerprint: Fingerprint, key: Buffer): Rec
   }
   // Only what the upload names: a global id that is no entity can't be read.
   const global = fingerprint.global.filter((plain) => fingerprint.entities.has(plain)).map((plain) => tokenOf(key, plain));
-  return { kind: "fingerprint", entities, global };
+  const sections = v3 ? fingerprintV3(key, v3) : null;
+  return { kind: "fingerprint", entities, global, ...(sections ?? {}) };
 }
 
 export interface MemberEvidence {

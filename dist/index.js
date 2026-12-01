@@ -1053,7 +1053,7 @@ var ROUTE_ENCODER_VERSION = 1;
 var KEY_BYTES = 32;
 var ID_HEX = 32;
 var SEGMENT_HEX = 16;
-var KINDS = /* @__PURE__ */ new Set(["fn", "file", "css", "out"]);
+var KINDS = /* @__PURE__ */ new Set(["fn", "file", "css", "out", "store"]);
 function parseProjectKey(text2) {
   if (typeof text2 !== "string") return null;
   if (/^[0-9a-f]{64}$/.test(text2)) return Buffer.from(text2, "hex");
@@ -1128,7 +1128,25 @@ function layerOf(plain) {
   if (plain.startsWith("out:")) return "build";
   return "server";
 }
-function fingerprintRecording(fingerprint, key) {
+function fingerprintV3(key, input2) {
+  const routes = [];
+  for (const route of input2.closures.routes) {
+    const state = input2.states.get(route.id);
+    if (!state) return null;
+    const keyed = (ids) => ids.map((id) => tokenOf(key, id));
+    routes.push({
+      id: tokenOf(key, route.id),
+      closure: keyed(route.closure),
+      outputs: keyed(route.outputs),
+      consumers: keyed(route.consumers),
+      flags: [...route.flags],
+      stores: state.stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
+      guards: [...state.guards]
+    });
+  }
+  return { routes, admission: [...input2.closures.admission], closureBudgetExceeded: input2.closures.closureBudgetExceeded, harness: input2.harness.map((h) => ({ ...h })) };
+}
+function fingerprintRecording(fingerprint, key, v3) {
   const entities = [];
   for (const [plain, values] of fingerprint.entities) {
     const source = fingerprint.files.get(plain);
@@ -1140,7 +1158,8 @@ function fingerprintRecording(fingerprint, key) {
     });
   }
   const global = fingerprint.global.filter((plain) => fingerprint.entities.has(plain)).map((plain) => tokenOf(key, plain));
-  return { kind: "fingerprint", entities, global };
+  const sections = v3 ? fingerprintV3(key, v3) : null;
+  return { kind: "fingerprint", entities, global, ...sections ?? {} };
 }
 function footprintsRecording(key, input2) {
   const members = input2.members.map(({ run, attempts, evidence }) => {

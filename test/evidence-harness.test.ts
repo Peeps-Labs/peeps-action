@@ -78,3 +78,27 @@ test("envNamesIn: static process.env names, dotted or bracketed with a literal; 
 test("harnessEnvNames: the action's extraEnv and the names the sources reference, without CI's own", () => {
   assert.deepEqual(harnessEnvNames(["PEEPS_EXTRA", "MY_FLAG"], ["GITHUB_SHA", "RUNNER_OS", "ACTIONS_ID", "CI", "PEEPS_TOKEN", "BENCH_URL", "CIRCLE"]), ["BENCH_URL", "CIRCLE", "MY_FLAG"]);
 });
+
+test("harnessSources: fixture modules a spec reaches, global setup and teardown, and the env names of the config graph", () => {
+  const { harnessSources } = require("../src/evidence/harness-sources") as typeof import("../src/evidence/harness-sources");
+  const repo = new Map<string, string>([
+    ["playwright.config.ts", `import { defineConfig } from "@playwright/test";\nimport { url } from "./config/url";\nexport default defineConfig({ workers: process.env.CI ? 1 : undefined, use: { baseURL: url } });`],
+    ["config/url.ts", `export const url = process.env.BENCH_URL ?? "http://localhost:3000";`],
+    ["tests/fixtures.ts", `import { test as base } from "@playwright/test";\nimport { token } from "./token";\nexport const test = base.extend({ admin: async ({}, use) => use(token) });`],
+    ["tests/token.ts", `export const token = process.env.BENCH_ADMIN_TOKEN;`],
+    ["tests/a.spec.ts", `import { test } from "./fixtures";\nimport { helper } from "./helper";\ntest("a", async () => { process.env.ONLY_IN_A_SPEC; });`],
+    ["tests/helper.ts", `export const helper = () => process.env[name];`],
+    ["tests/setup.ts", `export default async () => { process.env.SETUP_ONLY; };`],
+  ]);
+  const read = (file: string) => {
+    const text = repo.get(file);
+    if (text === undefined) throw new Error(`no ${file}`);
+    return text;
+  };
+  const got = harnessSources({ files: [...repo.keys()], read, config: "playwright.config.ts", specs: ["tests/a.spec.ts"], globalSetups: ["tests/setup.ts"] });
+  assert.deepEqual(got.fixtures, ["tests/fixtures.ts", "tests/setup.ts"]);
+  assert.deepEqual(got.envNames, ["BENCH_ADMIN_TOKEN", "BENCH_URL", "CI", "SETUP_ONLY"]);
+  assert.deepEqual(got.dynamic, []);
+  assert.equal(got.unreadable, false);
+  assert.equal(harnessSources({ files: [], read, config: "missing.config.ts", specs: [], globalSetups: [] }).unreadable, true);
+});
