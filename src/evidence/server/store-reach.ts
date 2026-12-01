@@ -25,7 +25,7 @@
 import ts from "typescript";
 import { parseSource } from "../../reach/parse";
 import type { RouteBuild, RouteState, StoreAccess, TestEffects } from "./bound-types";
-import { sharedBindings } from "./guard-rules";
+import { IMMUTABLE, madeClass, sharedBindings } from "./guard-rules";
 
 export interface SourceTree {
   /** A repository-relative file's text, or null when it isn't there. */
@@ -101,7 +101,14 @@ const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "
 /** Methods that read and hand back part of the object: what they return is still the store's. */
 const PART_READS = new Set(["find", "findLast", "at", "get", "filter", "slice", "values", "entries", "flat", "concat"]);
 /** Methods that read and return something new, or nothing. */
-const PLAIN_READS = new Set(["map", "forEach", "some", "every", "includes", "indexOf", "lastIndexOf", "findIndex", "findLastIndex", "has", "keys", "join", "toString", "reduce", "reduceRight", "flatMap", "toSorted", "toReversed", "toSpliced", "with", "startsWith", "endsWith", "trim", "toISOString", "toJSON", "valueOf"]);
+const PLAIN_READS = new Set([
+  "map", "forEach", "some", "every", "includes", "indexOf", "lastIndexOf", "findIndex", "findLastIndex", "has", "keys", "join", "toString", "reduce", "reduceRight", "flatMap", "toSorted", "toReversed", "toSpliced", "with",
+  // A string's, a number's or a date's: none changes anything.
+  "startsWith", "endsWith", "trim", "trimStart", "trimEnd", "toUpperCase", "toLowerCase", "toLocaleUpperCase", "toLocaleLowerCase", "split", "replace", "replaceAll", "padStart", "padEnd", "charAt", "charCodeAt", "codePointAt", "substring", "substr", "localeCompare", "match", "matchAll", "search", "normalize", "repeat",
+  "toFixed", "toPrecision", "toExponential", "toLocaleString", "toISOString", "toJSON", "valueOf", "getTime", "toDateString", "toTimeString", "toLocaleDateString", "toLocaleTimeString", "toUTCString",
+]);
+/** The path segment of a value put into a fresh literal: changing the literal changes nothing it holds. */
+const IN_LITERAL = "∈";
 /** Array methods whose callback runs on each element before they return. */
 const ARRAY_CALLBACKS = new Set(["map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "reduceRight", "flatMap"]);
 /** Globals that change their first argument. */
@@ -119,7 +126,9 @@ type Val =
   | { kind: "store"; store: string; seed: Seed | null; path: string[] }
   | { kind: "param"; index: number; path: string[] }
   | { kind: "module"; file: string; path: string[] }
-  | { kind: "pkg"; spec: string; path: string[] };
+  | { kind: "pkg"; spec: string; path: string[] }
+  /** A module-level binding (A10): changing it, or what it holds, is shared state. `mutable`: its shape can hold state. */
+  | { kind: "binding"; file: string; name: string; mutable: boolean; path: string[]; leaves: boolean };
 
 /** What the state guards (A10) need from a call, beside its stores. */
 export interface GuardFacts {
@@ -206,6 +215,20 @@ const SYNC_CALLBACKS = new Set(["map", "forEach", "filter", "find", "findIndex",
 
 const isAsync = (fn: ts.Node | null): boolean => !!fn && ts.canHaveModifiers(fn) && (ts.getModifiers(fn) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
 
+/** Packages whose calls are known to finish before they return. */
+const SYNC_PACKAGE = /^(?:next(?:\/|$)|react(?:-dom)?(?:\/|$)|server-only$|client-only$|(?:node:)?(?:path|url|util|crypto|buffer|os|querystring|assert)$)/;
+
+/** How many times a name appears in this code. */
+function uses(node: ts.Node, name: string): number {
+  let count = 0;
+  const visit = (child: ts.Node) => {
+    if (ts.isIdentifier(child) && child.text === name) count++;
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return count;
+}
+
 /** An `await` in this code, not counting the functions it declares. */
 function containsAwait(node: ts.Node): boolean {
   let found = false;
@@ -246,6 +269,26 @@ const ASSIGNMENTS = new Set([
   ts.SyntaxKind.QuestionQuestionEqualsToken,
 ]);
 export const isAssignment = (kind: ts.SyntaxKind): boolean => ASSIGNMENTS.has(kind);
+
+/** A module-level declaration whose value can hold state: a literal, a `new`, a class, an IIFE, a store. */
+function mutableShape(decl: ts.Node): boolean {
+  if (ts.isClassDeclaration(decl)) return true;
+  if (!ts.isVariableDeclaration(decl) || !decl.initializer) return false;
+  const init = unwrap(decl.initializer);
+  return ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || (ts.isNewExpression(init) && !IMMUTABLE.has(madeClass(init))) || (ts.isCallExpression(init) && (ts.isArrowFunction(unwrap(init.expression)) || ts.isFunctionExpression(unwrap(init.expression))));
+}
+
+/** A declaration whose value is literals all the way down: `["a", "b"] as const`, `{ max: 3 }`. */
+function literalLeaves(decl: ts.Node): boolean {
+  if (!ts.isVariableDeclaration(decl) || !decl.initializer) return false;
+  const leaf = (node: ts.Expression): boolean => {
+    const value = unwrap(node);
+    if (ts.isArrayLiteralExpression(value)) return value.elements.every((e) => !ts.isSpreadElement(e) && leaf(e));
+    if (ts.isObjectLiteralExpression(value)) return value.properties.every((p) => ts.isPropertyAssignment(p) && leaf(p.initializer));
+    return ts.isLiteralExpression(value) || ts.isNoSubstitutionTemplateLiteral(value) || ts.isPrefixUnaryExpression(value) || value.kind === ts.SyntaxKind.NullKeyword || value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword;
+  };
+  return leaf(decl.initializer);
+}
 
 /** Can whoever holds this value change the store through it? */
 function mutable(val: Extract<Val, { kind: "store" }>): boolean {
@@ -610,6 +653,10 @@ class FunctionWalk {
   private syncFns = new Set<ts.Node>();
   /** Expressions whose promise is awaited or returned. */
   private settled = new Set<ts.Node>();
+  /** The innermost function body being walked. */
+  private body: ts.Node | null = null;
+  /** The resolve parameters of the awaited promises' executors being walked. */
+  private resolvers: string[] = [];
 
   constructor(
     private program: StoreProgram,
@@ -660,6 +707,8 @@ class FunctionWalk {
     // A callback may run after the caller's awaits, or long after: its takes count as late,
     // unless it runs before the call it's passed to returns. Its own awaits stay inside it.
     const outer = this.awaited;
+    const outerBody = this.body;
+    this.body = fn.body ?? null;
     if (!top && !this.syncFns.has(fn)) this.awaited = true;
     const scope = new Map<string, Val[]>();
     fn.parameters.forEach((parameter, index) => this.bind(parameter.name, top ? [{ kind: "param", index, path: [] }] : (bound[index] ?? []), scope));
@@ -681,21 +730,61 @@ class FunctionWalk {
     }
     this.scopes.pop();
     this.awaited = outer;
+    this.body = outerBody;
   }
 
-  /** `f();`, `void f();`, `p.then(…);`: a promise left running. */
+  /** `f();`, `void f();`, `p.then(…);`, `Promise.all([…]);`: a promise left running. */
   private detached(statement: ts.ExpressionStatement): boolean {
     let expression = unwrap(statement.expression);
     if (ts.isVoidExpression(expression)) expression = unwrap(expression.expression);
+    return this.promiseCall(expression);
+  }
+
+  /**
+   * A call that starts work and hands back its promise: `.then`/`.catch`/`.finally`, the
+   * `Promise` combinators, `fetch`, an async function of the repository (a namespace's member
+   * or a module object's method included), or a package call outside the few known to be
+   * synchronous. Not awaited, returned or kept, its work outlives the response.
+   */
+  private promiseCall(expression: ts.Expression): boolean {
     if (!ts.isCallExpression(expression)) return false;
     const callee = unwrap(expression.expression);
-    if (ts.isPropertyAccessExpression(callee) && ["then", "catch", "finally"].includes(callee.name.text)) return true;
-    if (!ts.isIdentifier(callee) || this.lookup(callee.text) || this.inner.has(callee.text)) return false;
-    if (callee.text === "fetch" && !this.module.decls.has("fetch") && !this.module.imports.has("fetch")) return true;
-    const target = this.callee(callee);
-    if (target.kind !== "fn") return false;
-    const decl = target.module.decls.get(target.name);
-    return !!decl && isAsync(this.program.functionNode(decl));
+    const chain: string[] = [];
+    let root: ts.Expression = callee;
+    while (ts.isPropertyAccessExpression(root)) {
+      chain.unshift(root.name.text);
+      root = unwrap(root.expression);
+    }
+    const last = chain[chain.length - 1];
+    if (last && ["then", "catch", "finally"].includes(last)) return true;
+    if (!ts.isIdentifier(root) || this.lookup(root.text) || this.inner.has(root.text)) return false;
+    const name = root.text;
+    const ownName = this.module.decls.has(name) || this.module.imports.has(name);
+    if (!ownName && name === "Promise" && chain.length === 1 && ["all", "allSettled", "race", "any"].includes(chain[0]!)) return true;
+    if (!ownName && (name === "fetch" || (name === "globalThis" && chain.join(".") === "fetch"))) return true;
+    const binding = this.module.imports.get(name);
+    if (binding && !binding.target) return !this.program.local(binding.spec) && !SYNC_PACKAGE.test(binding.spec);
+    // The repository's function, or a member of a namespace or a module object.
+    let hit: { module: Module; name: string } | null = null;
+    let member = chain;
+    if (this.module.decls.has(name)) hit = { module: this.module, name };
+    else if (binding?.target) {
+      if (binding.imported === "*") {
+        hit = chain[0] ? this.program.exportOf(binding.target, chain[0]) : null;
+        member = chain.slice(1);
+      } else hit = this.program.exportOf(binding.target, binding.imported);
+    }
+    if (!hit) return false;
+    const decl = hit.module.decls.get(hit.name);
+    if (!decl) return false;
+    if (member.length === 0) return isAsync(this.program.functionNode(decl));
+    if (member.length === 1 && ts.isVariableDeclaration(decl) && decl.initializer && ts.isObjectLiteralExpression(unwrap(decl.initializer))) {
+      const property = (unwrap(decl.initializer) as ts.ObjectLiteralExpression).properties.find((p) => p.name && ts.isIdentifier(p.name) && p.name.text === member[0]);
+      if (!property) return false;
+      if (ts.isMethodDeclaration(property)) return isAsync(property);
+      if (ts.isPropertyAssignment(property)) return isAsync(unwrap(property.initializer));
+    }
+    return false;
   }
 
   /** A module-level binding read or written: shared state if it is one. */
@@ -732,6 +821,8 @@ class FunctionWalk {
         const init = declaration.initializer && unwrap(declaration.initializer);
         if (init && ts.isIdentifier(declaration.name) && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) this.inner.add(declaration.name.text);
         if (init && ts.isIdentifier(declaration.name) && (node.declarationList.flags & ts.NodeFlags.Const) !== 0) this.constInits.set(declaration.name.text, init);
+        // A promise kept in a local nobody awaits, returns or hands on: left running.
+        if (init && ts.isIdentifier(declaration.name) && this.promiseCall(init) && this.body && uses(this.body, declaration.name.text) <= 1) this.guards.background = true;
         this.bind(declaration.name, declaration.initializer ? this.evaluate(declaration.initializer) : [], this.scopes[this.scopes.length - 1]!);
       }
       return;
@@ -779,8 +870,13 @@ class FunctionWalk {
   /** A store change through a value: a write to the store, or a mutated parameter. */
   private write(vals: Val[]): void {
     for (const val of vals) {
+      // A fresh literal that holds the value is what changes; and a binding whose leaves are all literals can't change below its top.
+      if (val.path[val.path.length - 1] === IN_LITERAL) continue;
+      if (val.kind === "binding" && val.leaves && val.path.length > 0) continue;
       if (val.kind === "store") add(this.effects, val.store, ACCESS.writer);
       else if (val.kind === "param") this.writesParams.add(val.index);
+      // Module state outlives the reset, wherever the write is made from.
+      else if (val.kind === "binding") this.guards.shared = true;
     }
   }
 
@@ -795,6 +891,8 @@ class FunctionWalk {
       if (val.kind === "store") {
         if (mutable(val)) add(this.effects, val.store, ACCESS.handle);
       } else if (val.kind === "param") this.escapesParams.add(val.index);
+      // Module state handed to code Peeps can't read may be changed there.
+      else if (val.kind === "binding" && val.mutable && !(val.leaves && val.path.length > 0)) this.guards.shared = true;
     }
   }
 
@@ -854,9 +952,13 @@ class FunctionWalk {
       // A promise's executor runs at once; a timer in it is waited for when the promise is.
       const confined = promise && this.settled.has(expression);
       if (promise) for (const arg of expression.arguments ?? []) this.syncFns.add(unwrap(arg));
+      const executor = confined ? expression.arguments?.[0] && unwrap(expression.arguments[0]) : undefined;
+      const resolve = executor && (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) && executor.parameters[0] && ts.isIdentifier(executor.parameters[0].name) ? executor.parameters[0].name.text : null;
+      if (resolve) this.resolvers.push(resolve);
       if (confined) this.confined++;
       const args = (expression.arguments ?? []).map((arg) => this.evaluate(arg));
       if (confined) this.confined--;
+      if (resolve) this.resolvers.pop();
       return this.apply(callee, args, expression.arguments ?? []);
     }
     if (ts.isBinaryExpression(expression)) {
@@ -906,13 +1008,14 @@ class FunctionWalk {
           if (ts.isComputedPropertyName(property.name)) this.evaluate(property.name.expression);
           vals.push(...this.evaluate(property.initializer));
         } else if (ts.isShorthandPropertyAssignment(property)) vals.push(...this.identifier(property.name.text));
-        else if (ts.isSpreadAssignment(property)) vals.push(...this.evaluate(property.expression));
+        else if (ts.isSpreadAssignment(property)) vals.push(...this.evaluate(property.expression).map((v) => ({ ...v, path: [...v.path, "[]"] })));
         else if (ts.isMethodDeclaration(property) || ts.isGetAccessor(property) || ts.isSetAccessor(property)) this.visit(property);
       }
-      return vals;
+      return vals.map((v) => ({ ...v, path: [...v.path, IN_LITERAL] }));
     }
-    if (ts.isArrayLiteralExpression(expression)) return expression.elements.flatMap((element) => this.evaluate(element));
-    if (ts.isSpreadElement(expression)) return this.evaluate(expression.expression);
+    if (ts.isArrayLiteralExpression(expression)) return expression.elements.flatMap((element) => this.evaluate(element)).map((v) => ({ ...v, path: [...v.path, IN_LITERAL] }));
+    // `[...x]`, `{ ...x }`: x's elements and fields, not x.
+    if (ts.isSpreadElement(expression)) return this.evaluate(expression.expression).map((v) => ({ ...v, path: [...v.path, "[]"] }));
     if (ts.isJsxElement(expression) || ts.isJsxSelfClosingElement(expression)) {
       const opening = ts.isJsxElement(expression) ? expression.openingElement : expression;
       this.jsx(opening.tagName, opening.attributes);
@@ -1025,7 +1128,10 @@ class FunctionWalk {
     for (const [store, access] of summary.effects) add(this.effects, store, access);
     this.applyGuards(summary.guards);
     this.program.load(hit.module.file, this.sink());
-    return summary.returns.filter((v) => v.kind === "store");
+    const decl = hit.module.decls.get(hit.name);
+    const held: Val[] = summary.returns.filter((v) => v.kind === "store");
+    if (decl && !this.program.functionNode(decl)) held.push({ kind: "binding", file: hit.module.file, name: hit.name, mutable: mutableShape(decl), path: [], leaves: literalLeaves(decl) });
+    return held;
   }
 
   /** A callee's guard facts, at this point in the caller's order. */
@@ -1186,10 +1292,23 @@ class FunctionWalk {
     else add(this.effects, store, ACCESS.writer);
   }
 
+  /**
+   * A timer waited for: inside an awaited promise's executor, and it settles that promise (its
+   * callback is the resolve, or calls it). Any other timer can fire after the response.
+   */
+  private settles(callback: ts.Expression | undefined): boolean {
+    if (this.confined === 0 || !callback) return false;
+    const resolve = this.resolvers[this.resolvers.length - 1];
+    if (!resolve) return false;
+    const fn = unwrap(callback);
+    if (ts.isIdentifier(fn)) return fn.text === resolve;
+    return (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && uses(fn.body, resolve) > 0;
+  }
+
   private globalCall(chain: string[], args: Val[][], nodes: readonly ts.Expression[]): Val[] {
     const name = chain.join(".");
     if (name === "fetch") this.outbound(nodes);
-    if (name === "waitUntil" || name === "setInterval" || (SCHEDULERS.has(name) && this.confined === 0)) this.guards.background = true;
+    if (name === "waitUntil" || name === "setInterval" || (SCHEDULERS.has(name) && !this.settles(nodes[0]))) this.guards.background = true;
     if (GLOBAL_WRITERS.has(name)) this.write(args[0] ?? []);
     return [];
   }
@@ -1235,7 +1354,8 @@ class FunctionWalk {
         else this.unbounded();
       } else if (val.kind === "pkg") out.push(...this.packageCall({ spec: val.spec, chain: [...val.path, name] }, args));
     }
-    receiver = receiver.filter((v) => v.kind === "store" || v.kind === "param");
+    // A module binding with no changeable shape (`const schema = z.object(…)`): an unknown method on it is no write.
+    receiver = receiver.filter((v) => v.kind === "store" || v.kind === "param" || (v.kind === "binding" && (v.mutable || MUTATORS.has(name))));
     const clients = receiver.filter((v): v is Extract<Val, { kind: "store" }> => v.kind === "store" && !v.store.startsWith("store:process:"));
     if (clients.length > 0) {
       if (CLIENT_SELF.has(name)) return [...out, ...clients.map((c) => ({ ...c, path: [] }))];

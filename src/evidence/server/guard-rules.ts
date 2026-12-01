@@ -9,8 +9,14 @@
  */
 import ts from "typescript";
 
-const CONTAINERS = new Set(["Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Array", "Object"]);
+/** Classes whose instances hold no state anyone can change. Any other `new` at top level is shared. */
+export const IMMUTABLE = new Set(["RegExp", "TextEncoder", "TextDecoder", "Intl.Collator", "Intl.DateTimeFormat", "Intl.NumberFormat", "Intl.PluralRules", "Intl.RelativeTimeFormat", "Intl.ListFormat", "Intl.Segmenter"]);
 const READONLY = /^Readonly(?:Set|Map|Array)$/;
+const PRIMITIVE_TYPES = new Set([ts.SyntaxKind.StringKeyword, ts.SyntaxKind.NumberKeyword, ts.SyntaxKind.BooleanKeyword, ts.SyntaxKind.BigIntKeyword, ts.SyntaxKind.SymbolKeyword]);
+
+/** A type whose values can't be changed: a primitive, a literal type, or a union of those. */
+const primitiveType = (type: ts.TypeNode): boolean =>
+  PRIMITIVE_TYPES.has(type.kind) || ts.isLiteralTypeNode(type) || (ts.isUnionTypeNode(type) && type.types.every(primitiveType));
 const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "add", "delete", "clear"]);
 const OBJECT_WRITERS = new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf"]);
 
@@ -27,14 +33,34 @@ function root(node: ts.Expression): string | null {
   return ts.isIdentifier(current) ? current.text : null;
 }
 
-/** A write through a member of a binding: `x.a = …`, `x[k]++`, `delete x.a`, `x.push(…)`, `Object.assign(x, …)`. */
+/**
+ * A write through a member of a binding: `x.a = …`, `x[k]++`, `delete x.a`, `x.push(…)`,
+ * `Object.assign(x, …)`, through any alias of it in the module (`const t = x; t.a++`).
+ */
 function mutatedRoots(source: ts.SourceFile): Set<string> {
+  const aliases = new Map<string, string>();
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isIdentifier(unwrap(node.initializer))) aliases.set(node.name.text, (unwrap(node.initializer) as ts.Identifier).text);
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const original = (name: string): string => {
+    const seen = new Set<string>();
+    let current = name;
+    while (aliases.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = aliases.get(current)!;
+    }
+    return current;
+  };
   const out = new Set<string>();
+  const add = (name: string | null) => {
+    if (name) out.add(original(name));
+  };
   const member = (node: ts.Expression) => {
     const target = unwrap(node);
     if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return;
-    const name = root(target);
-    if (name) out.add(name);
+    add(root(target));
   };
   const visit = (node: ts.Node) => {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) member(node.left);
@@ -42,15 +68,9 @@ function mutatedRoots(source: ts.SourceFile): Set<string> {
     else if (ts.isDeleteExpression(node)) member(node.expression);
     else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const callee = node.expression;
-      if (MUTATORS.has(callee.name.text)) {
-        const name = root(callee.expression);
-        if (name) out.add(name);
-      }
+      if (MUTATORS.has(callee.name.text)) add(root(callee.expression));
       const receiver = unwrap(callee.expression);
-      if (ts.isIdentifier(receiver) && (receiver.text === "Object" || receiver.text === "Reflect") && OBJECT_WRITERS.has(callee.name.text) && node.arguments[0]) {
-        const name = root(node.arguments[0]);
-        if (name) out.add(name);
-      }
+      if (ts.isIdentifier(receiver) && (receiver.text === "Object" || receiver.text === "Reflect") && OBJECT_WRITERS.has(callee.name.text) && node.arguments[0]) add(root(node.arguments[0]));
     }
     ts.forEachChild(node, visit);
   };
@@ -58,10 +78,20 @@ function mutatedRoots(source: ts.SourceFile): Set<string> {
   return out;
 }
 
+/** The class a `new` makes: `Map`, `Intl.NumberFormat`. */
+export const madeClass = (init: ts.NewExpression): string =>
+  ts.isIdentifier(init.expression) ? init.expression.text : ts.isPropertyAccessExpression(init.expression) && ts.isIdentifier(init.expression.expression) ? `${init.expression.expression.text}.${init.expression.name.text}` : "";
+
 export function sharedBindings(source: ts.SourceFile, registrySlots: string | null): Set<string> {
   const shared = new Set<string>();
   const literals = new Set<string>();
   for (const statement of source.statements) {
+    // A class with a static field holding something changeable: the class is shared state.
+    if (ts.isClassDeclaration(statement) && statement.name) {
+      const statics = statement.members.some((m) => ts.isPropertyDeclaration(m) && (ts.getModifiers(m) ?? []).some((mod) => mod.kind === ts.SyntaxKind.StaticKeyword) && m.initializer && !ts.isLiteralExpression(unwrap(m.initializer)) && !ts.isNoSubstitutionTemplateLiteral(unwrap(m.initializer)));
+      if (statics) shared.add(statement.name.text);
+      continue;
+    }
     if (!ts.isVariableStatement(statement)) continue;
     const list = statement.declarationList;
     const constant = (list.flags & ts.NodeFlags.Const) !== 0;
@@ -75,10 +105,15 @@ export function sharedBindings(source: ts.SourceFile, registrySlots: string | nu
       }
       const init = declaration.initializer && unwrap(declaration.initializer);
       if (!init) continue;
-      if (ts.isNewExpression(init) && ts.isIdentifier(init.expression) && CONTAINERS.has(init.expression.text)) {
+      if (ts.isNewExpression(init)) {
+        const made = madeClass(init);
+        // Readonly by type, and holding only primitives: writing it, or anything in it, is a type error.
         const type = declaration.type;
-        const readonly = type && ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && READONLY.test(type.typeName.text);
-        if (!readonly) shared.add(name);
+        const readonly = type && ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && READONLY.test(type.typeName.text) && (type.typeArguments ?? []).every(primitiveType);
+        if (!IMMUTABLE.has(made) && !readonly) shared.add(name);
+      } else if (ts.isCallExpression(init) && (ts.isArrowFunction(unwrap(init.expression)) || ts.isFunctionExpression(unwrap(init.expression)))) {
+        // An IIFE: whatever it closes over lives as long as the module.
+        shared.add(name);
       } else if ((ts.isObjectLiteralExpression(init) && init.properties.length === 0) || (ts.isArrayLiteralExpression(init) && init.elements.length === 0)) shared.add(name);
       else if (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init)) literals.add(name);
     }
