@@ -88,10 +88,18 @@ function entries(input: BuildInput, unreadable: () => void): Entry[] {
   return out.filter((e) => !seen.has(e.id) && (seen.add(e.id), true));
 }
 
+/**
+ * A dependency bundled into a chunk: the runtime's, as a traced one is. Next's template copies
+ * are the exception: each belongs to the route whose entry instantiates it (`rules.ts` rule 7).
+ */
+const DEPENDENCY = /(?:^|\/)node_modules\//;
+const TEMPLATE = /(?:^|\/)node_modules\/next\/(?:src|dist(?:\/esm)?)\/build\/templates\//;
+
 /** The keys of one built script or sheet, and the sources they are in. */
 function keysOf(index: ScriptIndex | undefined, into: Set<string>): void {
   if (!index) return;
   for (const span of index.spans) {
+    if (span.source && DEPENDENCY.test(span.source) && !TEMPLATE.test(span.source)) continue;
     if (span.key && (span.key.startsWith("fn:") || span.key.startsWith("file:"))) into.add(span.key);
     if (span.source) into.add(`file:${span.source}`);
   }

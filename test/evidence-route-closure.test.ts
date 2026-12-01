@@ -142,3 +142,25 @@ test("read from a .next on disk, the closures are the same as from its files", (
   const { fingerprintNextDir, routeClosuresOfNextDir } = require("../src/evidence/fingerprint/read-build") as typeof import("../src/evidence/fingerprint/read-build");
   assert.deepEqual(routeClosuresOfNextDir(dir, "", fingerprintNextDir(dir, "")), closures(files));
 });
+
+test("a dependency bundled into a route's chunk is not in its closure; Next's template copy for that route is", () => {
+  const all = closures(
+    build((files) => {
+      const page = chunk(
+        [
+          { source: "webpack://_N_E/./src/app/w/page.tsx", code: "function WPage() {\n  return 1;\n}" },
+          { source: "webpack://_N_E/./node_modules/left-pad/index.js", code: "function leftPad() {\n  return 2;\n}" },
+          { source: "webpack://_N_E/./node_modules/next/dist/esm/build/templates/app-page.js?page=/w/page", code: "function handler() {\n  return 3;\n}" },
+        ],
+        "page.js.map",
+        "(self.webpackChunk_N_E = self.webpackChunk_N_E || []).push([[1], {",
+      );
+      files.set("server/app/w/page.js", page.code);
+      files.set("server/app/w/page.js.map", page.map);
+    }),
+  );
+  const w = route(all, "route:/w");
+  assert.ok(!w.closure.some((id) => id.includes("left-pad")), w.closure.join(", "));
+  assert.ok(w.closure.some((id) => id.includes("build/templates/app-page.js")), w.closure.join(", "));
+  assert.ok(w.closure.includes("file:src/app/w/page.tsx"));
+});
