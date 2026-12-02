@@ -159,6 +159,13 @@ export interface GuardFacts {
   /** It touches module-level shared state (`guard-rules.ts`). */
   shared: boolean;
   /**
+   * A proven-fresh registration it makes may come after an await: no late take, but its key can
+   * enter the registry after the next test's reset, so A11's drained bit can't excuse it.
+   */
+  lateRegister: boolean;
+  /** It makes a proven-fresh registration, itself or through a call: late in a caller after an await. */
+  registersFresh: boolean;
+  /**
    * The first place each was set, `file:line code (reason)`, and what made the route `store:*`
    * (Fable 11): for the logs, never uploaded.
    */
@@ -173,13 +180,15 @@ export interface GuardWhy {
   shared?: string;
 }
 
-const noGuards = (): GuardFacts => ({ acquires: false, late: false, background: false, shared: false, why: {} });
+const noGuards = (): GuardFacts => ({ acquires: false, late: false, background: false, shared: false, lateRegister: false, registersFresh: false, why: {} });
 const orGuards = (into: GuardFacts, from: GuardFacts) => {
   for (const flag of ["acquires", "late", "background", "shared"] as const) {
     if (from[flag] && !into.why[flag] && from.why[flag]) into.why[flag] = from.why[flag];
     into[flag] ||= from[flag];
   }
   if (!into.why.store && from.why.store) into.why.store = from.why.store;
+  into.lateRegister ||= from.lateRegister;
+  into.registersFresh ||= from.registersFresh;
 };
 
 export interface Summary {
@@ -241,7 +250,7 @@ type Callee =
 
 const emptySummary = (): Summary => ({ effects: new Map(), writesParams: new Set(), escapesParams: new Set(), returns: [], paramCalls: new Map(), guards: noGuards() });
 /** Code Peeps can't follow: every store, and every guard tripped. */
-const allGuards = (why?: string): GuardFacts => ({ acquires: true, late: true, background: true, shared: true, why: why ? { store: why, acquires: why, late: why, background: why, shared: why } : {} });
+const allGuards = (why?: string): GuardFacts => ({ acquires: true, late: true, background: true, shared: true, lateRegister: true, registersFresh: true, why: why ? { store: why, acquires: why, late: why, background: why, shared: why } : {} });
 const unboundedSummary = (why: string): Summary => ({ ...emptySummary(), effects: new Map([[ALL_STORES, "writer" as StoreAccess]]), guards: allGuards(why) });
 /** A value's paths stop growing here: a deeper part reads as this one, which is never narrower. */
 const MAX_PATH = 8;
@@ -1534,7 +1543,7 @@ class FunctionWalk {
   private applyGuards(callee: GuardFacts): void {
     const late = callee.late || (callee.acquires && this.awaited);
     const why = !callee.late && late ? { ...callee.why, late: `${this.here()} (a call after an await takes a store${callee.why.acquires ? `: ${callee.why.acquires}` : ""})` } : callee.why;
-    orGuards(this.guards, { ...callee, late, why });
+    orGuards(this.guards, { ...callee, late, why, lateRegister: callee.lateRegister || (callee.registersFresh && this.awaited) });
   }
 
   private call(node: ts.CallExpression): Val[] {
@@ -1648,7 +1657,11 @@ class FunctionWalk {
       // A proven-fresh registration is a membership write and a value read: it takes nothing
       // until its handle is written or handed out (BUILD-PLAN §10, membership vs value).
       const seed = store === ALL_PROCESS ? null : freshSeed(create, this.module.strings);
-      if (seed !== null && this.program.seedsAgree(module, name, store.slice("store:process:".length), seed)) return [{ ...val, fresh: true, ...(this.awaited ? { late: true as const } : {}) }];
+      if (seed !== null && this.program.seedsAgree(module, name, store.slice("store:process:".length), seed)) {
+        this.guards.registersFresh = true;
+        if (this.awaited) this.guards.lateRegister = true;
+        return [{ ...val, fresh: true, ...(this.awaited ? { late: true as const } : {}) }];
+      }
       this.guards.acquires = true;
       this.guards.why.acquires ??= `${this.here()} (takes ${store})`;
       if (this.awaited) this.trip("late", `takes ${store} after an await`);

@@ -337,3 +337,13 @@ test("why: each tripped guard and a store:* name the code that made them; a clea
   assert.match(unresolved?.["store:*"] ?? "", /@\/lib\/gone/);
   assert.equal(routeStates([route("/f", "app/c/timing/fleet-status/page.tsx")], sourceTree(BENCH))[0]!.why, undefined);
 });
+
+test("membership: a route whose fresh registration may come after an await says so (not uploaded), for A11's drained bit", () => {
+  const page = `import { resolveVariant } from "@/lib/variant";\nexport default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {\n  const sp = await searchParams;\n  return <p>{await resolveVariant(sp, ["a"])}</p>;\n}\n`;
+  const out = routeStates(
+    [route("/v", "app/c/forms/signup/page.tsx"), route("/s", "app/c/cleanup/shared-draft/save/route.ts")],
+    sourceTree({ ...BENCH, "app/c/forms/signup/page.tsx": page }),
+  );
+  assert.equal(out[0]!.lateRegistration, true);
+  assert.equal(out[1]!.lateRegistration, undefined, "the save route takes its store before its await");
+});
