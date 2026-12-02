@@ -212,3 +212,17 @@ test("follows an own-host link", async ({ page, request }) => {
   assert.deepEqual(verified(got.get("inspects a forwarded link")), ["/api/lab/reserve"]);
   assert.ok(verified(got.get("follows an own-host link")).includes("/lab/device/:id"));
 });
+
+test("a cursor read from a response, only ever in the query, leaves the path bounded (challenges.spec.ts:2237 pagination)", () => {
+  const got = run({
+    "bench-tests/page.spec.ts": spec(`test("pages", async ({ request }) => {
+  let cursor = null;
+  do {
+    const res = await request.get(\`/c/other?v=1\${cursor ? \`&cursor=\${cursor}\` : ""}\`);
+    const body = await res.json();
+    cursor = body.nextCursor;
+  } while (cursor);
+});`),
+  });
+  assert.ok(verified(got.get("pages")).includes("/c/other"));
+});

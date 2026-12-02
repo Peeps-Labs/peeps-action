@@ -313,6 +313,11 @@ export class Producers {
       return [UNKNOWN];
     }
     if (ts.isIdentifier(node)) return this.name(node.text, ctx);
+    // A URL's or request's origin: proven an origin, and derived from the request's Host (review A6-4, sol 8).
+    if (ts.isPropertyAccessExpression(node) && (node.name.text === "origin" || node.name.text === "host" || node.name.text === "hostname")) {
+      this.hostRead = true;
+      return node.name.text === "origin" ? [{ kind: "str", text: "${origin}" }] : [UNKNOWN];
+    }
     if (ts.isPropertyAccessExpression(node)) return this.field(this.evaluate(node.expression, ctx), node.name.text);
     if (ts.isElementAccessExpression(node)) {
       const of = this.evaluate(node.expression, ctx);
