@@ -11,7 +11,7 @@ import ts from "typescript";
  * process.env[n])`, `for (const n of NAMES)`, `process.env[KEY]` with a `const` string) names
  * that list.
  */
-export function envNamesIn(text: string, file = "source.tsx"): { names: string[]; dynamic: boolean } {
+export function envNamesIn(text: string, file = "source.tsx", imported?: ImportedList): { names: string[]; dynamic: boolean } {
   let source: ts.SourceFile;
   try {
     source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
@@ -45,7 +45,7 @@ export function envNamesIn(text: string, file = "source.tsx"): { names: string[]
       else if (ts.isElementAccessExpression(parent) && parent.expression === node) {
         if (ts.isStringLiteralLike(parent.argumentExpression)) names.add(parent.argumentExpression.text);
         else {
-          const listed = constantNames(source, parent.argumentExpression);
+          const listed = constantNames(source, parent.argumentExpression, imported);
           if (listed) for (const name of listed) names.add(name);
           else dynamic = true;
         }
@@ -83,7 +83,7 @@ const READ_ONLY = new Set([...ELEMENT_CALLBACK, "includes", "indexOf", "join", "
  * an element of a `const` array of string literals that is never changed, through a callback
  * of a read-only array method or a `for…of`, never reassigned. Anything else: null.
  */
-function constantNames(source: ts.SourceFile, expr: ts.Expression): string[] | null {
+function constantNames(source: ts.SourceFile, expr: ts.Expression, imported?: ImportedList): string[] | null {
   const e = unwrapExpr(expr);
   if (ts.isStringLiteralLike(e)) return [e.text];
   if (!ts.isIdentifier(e)) return null;
@@ -97,11 +97,11 @@ function constantNames(source: ts.SourceFile, expr: ts.Expression): string[] | n
       if (!(ts.isArrowFunction(at) || ts.isFunctionExpression(at)) || !ts.isCallExpression(call) || call.arguments[0] !== at) return null;
       const callee = call.expression;
       if (!ts.isPropertyAccessExpression(callee) || !ELEMENT_CALLBACK.has(callee.name.text)) return null;
-      return constantList(source, callee.expression);
+      return constantList(source, callee.expression, imported);
     }
     if (ts.isForOfStatement(at) && ts.isVariableDeclarationList(at.initializer) && at.initializer.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) {
       if (!(at.initializer.flags & ts.NodeFlags.Const) && assigned(at.statement, name)) return null;
-      return constantList(source, at.expression);
+      return constantList(source, at.expression, imported);
     }
   }
   const declared = declarationsOf(source, name);
@@ -110,18 +110,49 @@ function constantNames(source: ts.SourceFile, expr: ts.Expression): string[] | n
   return isConst(declared[0]!) && ts.isStringLiteralLike(init) ? [init.text] : null;
 }
 
-/** A `const` array of string literals, declared once in the file and only ever read. */
-function constantList(source: ts.SourceFile, expr: ts.Expression): string[] | null {
+/** The constant list another module exports under a name, by the specifier this one imports it from; null when it isn't one. */
+export type ImportedList = (specifier: string, name: string) => string[] | null;
+
+/** The names of `export const NAME = [...]` in a module, when that list is a constant one (see `constantList`). */
+export function exportedConstantList(text: string, name: string, file = "source.ts"): string[] | null {
+  let source: ts.SourceFile;
+  try {
+    source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  } catch {
+    return null;
+  }
+  const declared = declarationsOf(source, name);
+  const statement = declared[0]?.parent.parent;
+  if (declared.length !== 1 || !statement || !ts.isVariableStatement(statement) || !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) return null;
+  return constantList(source, declared[0]!.name as ts.Identifier);
+}
+
+/**
+ * A `const` array of string literals, declared once in the file (or imported from a module that
+ * exports one) and only ever read here.
+ */
+function constantList(source: ts.SourceFile, expr: ts.Expression, imported?: ImportedList): string[] | null {
   const e = unwrapExpr(expr);
   if (ts.isArrayLiteralExpression(e)) return e.elements.every(ts.isStringLiteralLike) ? e.elements.map((el) => (el as ts.StringLiteralLike).text) : null;
   if (!ts.isIdentifier(e)) return null;
   const declared = declarationsOf(source, e.text);
-  if (declared.length !== 1 || !isConst(declared[0]!) || !declared[0]!.initializer) return null;
-  const init = unwrapExpr(declared[0]!.initializer);
-  if (!ts.isArrayLiteralExpression(init) || !init.elements.every(ts.isStringLiteralLike)) return null;
+  const specifiers = importsOf(source, e.text);
+  let names: string[] | null = null;
+  let own: ts.Node | undefined;
+  if (declared.length === 1 && specifiers.length === 0) {
+    own = declared[0]!.name;
+    const init = declared[0]!.initializer ? unwrapExpr(declared[0]!.initializer) : undefined;
+    if (!isConst(declared[0]!) || !init || !ts.isArrayLiteralExpression(init) || !init.elements.every(ts.isStringLiteralLike)) return null;
+    names = init.elements.map((el) => (el as ts.StringLiteralLike).text);
+  } else if (declared.length === 0 && specifiers.length === 1 && imported) {
+    const [specifier, exported, local] = specifiers[0]!;
+    own = local;
+    names = imported(specifier, exported);
+  }
+  if (!names || !own) return null;
   let readOnly = true;
   const visit = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && node.text === e.text && node !== declared[0]!.name) {
+    if (ts.isIdentifier(node) && node.text === e.text && node !== own) {
       const p = node.parent;
       const ok =
         (ts.isPropertyAccessExpression(p) && p.expression === node && READ_ONLY.has(p.name.text) && ts.isCallExpression(p.parent) && p.parent.expression === p) ||
@@ -132,7 +163,20 @@ function constantList(source: ts.SourceFile, expr: ts.Expression): string[] | nu
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return readOnly ? init.elements.map((el) => (el as ts.StringLiteralLike).text) : null;
+  return readOnly ? names : null;
+}
+
+/** Named imports binding `local`: [specifier, the exported name, the local binding]. */
+function importsOf(source: ts.SourceFile, local: string): Array<[string, string, ts.Identifier]> {
+  const out: Array<[string, string, ts.Identifier]> = [];
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (statement.importClause?.name?.text === local) out.push([statement.moduleSpecifier.text, "default", statement.importClause.name]);
+    if (bindings && ts.isNamespaceImport(bindings) && bindings.name.text === local) out.push([statement.moduleSpecifier.text, "*", bindings.name]);
+    if (bindings && ts.isNamedImports(bindings)) for (const el of bindings.elements) if (el.name.text === local) out.push([statement.moduleSpecifier.text, (el.propertyName ?? el.name).text, el.name]);
+  }
+  return out;
 }
 
 const unwrapExpr = (n: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) ? unwrapExpr(n.expression) : n);

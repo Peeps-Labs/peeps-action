@@ -161,3 +161,22 @@ test("a whole or dynamic environment read contributes nothing and is logged; it 
   const got = harnessInputOf(job, enriched, () => "");
   assert.deepEqual(got.env, { names: ["BENCH_URL"], values: job.env });
 });
+
+test("a constant list imported from another module names its entries; one that module changes or doesn't export as const stays dynamic (the bench's MAIL_PROVIDER_ENV)", () => {
+  const { harnessSources } = require("../src/evidence/harness-sources") as typeof import("../src/evidence/harness-sources");
+  const repo = new Map<string, string>([
+    ["playwright.config.ts", `import { test } from "./tests/fixtures";\nexport default {};`],
+    ["lib/mail-route.ts", `export const MAIL_PROVIDER_ENV = [\n  "POSTMARK_API_TOKEN",\n  "MAILOSAUR_API_KEY",\n] as const;`],
+    ["lib/mutable.ts", `export const LIST = ["A"];\nLIST.push("B");`],
+    ["tests/fixtures.ts", `import { MAIL_PROVIDER_ENV } from "../lib/mail-route";\nimport { LIST } from "../lib/mutable";\nconst mail = MAIL_PROVIDER_ENV.filter((name) => process.env[name]);\nexport const test = base.extend({});`],
+    ["tests/other.ts", `import { LIST } from "../lib/mutable";\nexport const x = LIST.filter((n) => process.env[n]);`],
+  ]);
+  const read = (file: string) => {
+    const text = repo.get(file);
+    if (text === undefined) throw new Error(`no ${file}`);
+    return text;
+  };
+  const got = harnessSources({ files: [...repo.keys()], read, config: "playwright.config.ts", specs: [], globalSetups: ["tests/other.ts"] });
+  assert.deepEqual(got.envNames, ["MAILOSAUR_API_KEY", "POSTMARK_API_TOKEN"]);
+  assert.deepEqual(got.dynamic, ["tests/other.ts"]);
+});

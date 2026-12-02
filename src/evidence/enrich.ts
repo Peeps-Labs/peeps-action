@@ -89,7 +89,7 @@ export function enrichNextDir(
           got = { paths: [], opaque: true };
         }
         if (server) {
-          const env = envNamesIn(text);
+          const env = envNamesIn(text, source);
           for (const name of env.names) names.add(name);
           if (env.dynamic) wholeEnv.push(source);
         }

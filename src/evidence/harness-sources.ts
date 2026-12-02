@@ -10,7 +10,7 @@
  * not bound, and it is walked only to find the fixtures it imports.
  */
 import { Resolver } from "../reach/text-graph";
-import { envNamesIn } from "./harness-env";
+import { envNamesIn, exportedConstantList } from "./harness-env";
 
 export interface HarnessSourcesInput {
   /** Tracked files, repo-relative. */
@@ -81,7 +81,11 @@ export function harnessSources(input: HarnessSourcesInput): HarnessSources {
       unreadable = true;
       return;
     }
-    const found = envNamesIn(source);
+    const found = envNamesIn(source, file, (specifier, name) => {
+      const target = resolver.resolve(file, specifier);
+      const targetText = target !== null && files.has(target) ? text(target) : null;
+      return targetText === null || name === "default" || name === "*" ? null : exportedConstantList(targetText, name, target!);
+    });
     for (const name of found.names) names.add(name);
     if (found.dynamic) dynamic.add(file);
     for (const next of imports(file, source)) walk(next);
