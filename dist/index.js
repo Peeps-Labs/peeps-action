@@ -2434,8 +2434,8 @@ async function recordServer(input2) {
     const label = files.map((file) => import_node_path14.default.basename(file)).join(", ");
     timing(label, run.timings);
     const after = counts();
-    const servedTainted = tainted;
     if (settleBuild(input2.buildDir ?? ambientRun.build)) tainted = true;
+    const servedTainted = tainted;
     const read = run.read ?? (() => run.coverage);
     flush();
     deferred = () => {

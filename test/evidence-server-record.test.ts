@@ -114,8 +114,9 @@ test("once a run changed the build directory, every later run's footprint is unk
     invoke: async (_a, _o, tests) => ({ exitCode: await tests(), coverage: ran("Badge") }),
     buildDir: { snapshot: () => undefined, settle: () => settled[call++]! },
   });
-  // ambient clean; a's run only created (removed): b clean; b's run rewrote a built file: c unknown.
-  assert.deepEqual(["a", "b", "c"].map((id) => result.server.byTest.get(id)!.reasons), [[], [], ["build_dir_changed"]]);
+  // ambient clean; a's run only created (removed): b clean before it; b's run rewrote a built
+  // file, so b's own run and every later one are unknown (PQA-3201 A4: the drift's own invocation too).
+  assert.deepEqual(["a", "b", "c"].map((id) => result.server.byTest.get(id)!.reasons), [[], ["build_dir_changed"], ["build_dir_changed"]]);
   assert.deepEqual(result.server.ambient.reasons, []);
 });
 

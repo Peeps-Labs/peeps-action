@@ -197,8 +197,9 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     const label = files.map((file) => path.basename(file)).join(", ");
     timing(label, run.timings);
     const after = counts();
-    const servedTainted = tainted;
+    // The run that rewrote a built file may have served what it wrote, as may every later one.
     if (settleBuild(input.buildDir ?? ambientRun.build)) tainted = true;
+    const servedTainted = tainted;
     const read = run.read ?? (() => run.coverage!);
     flush();
     deferred = () => {
