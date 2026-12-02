@@ -362,7 +362,7 @@ test("attribution and isolation read one static predicate: what attribution call
   for (const p of ["/_next/image", "/_next/static", "/_next/staticx/a.js", "/public/a.js", "/base/_next/static/a.js"]) assert.equal(isBuildStatic(p), false, p);
 });
 
-test("a window that ends at its last step recovers the attempt's own late requests (A12 replay #7–#10), and one whose step end would reach past the next attempt's begin keeps its slot end with teardown unproven", async () => {
+test("a window that ends at its last step recovers the attempt's own late requests (A12 replay #7–#10), and one whose step end would reach past the next attempt's begin keeps its slot end with teardown and drain unproven", async () => {
   const { windowsOf } = await import("../src/evidence/server/isolation");
   const rec = (testId: string, start: number, slotEnd: number, end: number) => ({ testId, retry: 0, repeatEachIndex: 0, status: "passed", workerStartMs: start, workerEndMs: end, workerSlotEndMs: slotEnd, parallelIndex: 0 });
   // a's own request at 205 lies past its slot end (200) but inside its step end (210).
@@ -370,7 +370,7 @@ test("a window that ends at its last step recovers the attempt's own late reques
   assert.deepEqual(flags(attemptIsolation(windowsOf([rec("a", 100, 200, 210), rec("b", 300, 400, 400)]), log(lines), OPTS)), { "a#0": ALL, "b#0": ALL });
   // Step end past b's begin: the slot end stands, teardown isn't proven, and the windows still don't overlap.
   const clipped = flags(attemptIsolation(windowsOf([rec("a", 100, 200, 320), rec("b", 300, 400, 400)]), log(lines), OPTS));
-  assert.deepEqual(clipped["a#0"], ["reset_first", "work_drained", "non_overlapping"]);
+  assert.deepEqual(clipped["a#0"], ["reset_first", "non_overlapping"]);
   assert.deepEqual(clipped["b#0"], ALL);
 });
 
@@ -381,4 +381,13 @@ test("an aborted request whose handler ended its response before the next reset 
   assert.deepEqual(flags(attemptIsolation(attempts, log([...lines, aborted(280)]), OPTS))["a#0"], ALL);
   assert.equal(flags(attemptIsolation(attempts, log([...lines, aborted()]), OPTS))["a#0"]!.includes("work_drained"), false, "no handler end: not drained");
   assert.equal(flags(attemptIsolation(attempts, log([...lines, aborted(310)]), OPTS))["a#0"]!.includes("work_drained"), false, "ended after the next reset began");
+});
+
+test("a window clipped to its slot end clears work_drained too: a request in the clipped span, the attempt's own, may not have finished (Fable r2 N1)", async () => {
+  const { windowsOf } = await import("../src/evidence/server/isolation");
+  const rec = (testId: string, start: number, slotEnd: number, end: number) => ({ testId, retry: 0, repeatEachIndex: 0, status: "passed", workerStartMs: start, workerEndMs: end, workerSlotEndMs: slotEnd, parallelIndex: 0 });
+  // A: slot end 120, step end 155; B begins 150. A's /a at 130 never answered.
+  const lines = [line(RESET, 101, 105), line("/a", 130, null, null), line(RESET, 151, 155)];
+  const out = flags(attemptIsolation(windowsOf([rec("a", 100, 120, 155), rec("b", 150, 200, 200)]), log(lines), OPTS));
+  assert.deepEqual(out["a#0"], ["reset_first", "non_overlapping"]);
 });

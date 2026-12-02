@@ -3061,7 +3061,7 @@ function attemptIsolation(attempts, log, options) {
     if (options.teardownProven === true && !clipped.has(a) && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
     const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary || l.handlerEndMs !== void 0 && l.handlerEndMs <= boundary;
     const confined = (l) => nextReset !== void 0 && l.pid === nextReset.pid && options.confined?.(l) === true;
-    if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
+    if (!clipped.has(a) && own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
 }
@@ -3149,6 +3149,7 @@ function testEffects(routes, reached, direct = { writes: [], reads: [] }) {
 var EVERY_STORE = { writes: ["store:*"], reads: ["store:*"] };
 var sameIdentity = (a, b) => a.path === b.path && a.project === b.project && a.repeat === b.repeat && a.titlePath.length === b.titlePath.length && a.titlePath.every((t, i) => t === b.titlePath[i]);
 var canonical2 = (route) => route.replace(/%5f/gi, "_");
+var WILDCARD = /(?:^|\/)(?:\*\*?\+?|:[^/]+)(?:\/|$)/;
 var attemptKey = (testId, retry, repeat) => `${testId}\0${retry}\0${repeat}`;
 var recordRanNothing = (r) => typeof r.workerStartMs === "number" && typeof r.workerEndMs === "number" && ranNothing({ status: r.status, beginMs: r.workerStartMs, endMs: r.workerEndMs });
 function specOf(record, files) {
@@ -3160,9 +3161,10 @@ function reachedRoutes(paths, states, appRoutes) {
   const out = /* @__PURE__ */ new Set();
   for (const raw of paths) {
     const p = canonical2(raw);
-    const serving = states.filter((state) => canonical2(state.route) === `route:${p}` || routeMeetsPath(canonical2(state.route), p));
+    const meets = (route) => WILDCARD.test(p) ? patternsIntersect(route, p) : surfaceMeetsFetched(route, p);
+    const serving = states.filter((state) => canonical2(state.route) === `route:${p}` || meets(canonical2(state.route).replace(/^route:/, "")));
     if (serving.length > 0) for (const state of serving) out.add(state.route);
-    else if (appRoutes === null || appRoutes.some((route) => canonical2(route) === p || routeMeetsPath(`route:${canonical2(route)}`, p))) out.add(`route:unknown:${raw}`);
+    else if (appRoutes === null || appRoutes.some((route) => canonical2(route) === p || meets(canonical2(route)))) out.add(`route:unknown:${raw}`);
   }
   return [...out];
 }

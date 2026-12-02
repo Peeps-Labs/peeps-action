@@ -70,7 +70,7 @@ const ordered = (set: Set<IsolationFlag>): IsolationFlag[] => ISOLATION_FLAGS.fi
 export function attemptIsolation(attempts: readonly AttemptWindow[], log: RequestLog, options: IsolationOptions): AttemptEvidence[] {
   // Only a skip before the attempt started (duration 0) ran nothing: one skipped part way ran its fixture, the reset included (A12 review).
   const sorted = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
-  // A window never ends after the next attempt's begin on its step end: its slot end stands, and its teardown is unproven (A12 replay).
+  // A window never ends after the next attempt's begin on its step end: its slot end stands, and its teardown and drain are unproven (A12 replay; Fable r2 N1).
   const clipped = new Set<AttemptWindow>();
   const ran = sorted.map((a, i) => {
     const next = sorted[i + 1];
@@ -118,7 +118,8 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
     // Or, its connection closed first, the app's handler still ended the response by then: the work finished (A12 replay group A).
     const finished = (l: RequestLine) => (l.status !== null && l.endMs !== null && l.endMs <= boundary) || (l.handlerEndMs !== undefined && l.handlerEndMs <= boundary);
     const confined = (l: RequestLine) => nextReset !== undefined && l.pid === nextReset.pid && options.confined?.(l) === true;
-    if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
+    // A clipped window lost the lines its steps still made past its slot end: their work isn't proven drained (Fable r2 N1).
+    if (!clipped.has(a) && own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
 }
