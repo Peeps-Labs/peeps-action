@@ -87,6 +87,11 @@ the test in, or runs everything.
 - **One worker for the reset.** Isolation evidence pairs each attempt with the requests the
   app served while it ran, which works only with `workers` = 1. With more workers the reset
   proves nothing, coupled tests stay in, and a change that writes shared state doesn't narrow.
+  - A reset counts as total only when every path that answers success runs it unconditionally
+    (an error answer first is fine) and it clears every registry prefix your code makes stores
+    with. A reset behind a condition, one that drops only some of the slots it iterates, or one
+    that leaves a second prefix's stores alive isn't total: the job keeps running every test
+    those stores could couple, and the log says why.
   - A build asset (`/_next/static/…`) the browser loads after a test ends doesn't count against
     that test's teardown: Next serves it without running your code. Anything else that starts
     after the test ends and before the next reset does, `/_next/image` and `public/` files
