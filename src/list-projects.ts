@@ -5,8 +5,15 @@
  * needs them to keep a setup or teardown project's files out of runs of their own
  * (PQA-3201 PR 3). Bundled to `dist/list-projects.js`; dependency-free.
  */
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import type { FullConfig, Reporter } from "@playwright/test/reporter";
+
+/** Each header's value as its sha256: it binds the same, with no plaintext copy of a token on disk (review Fable A2 #8). */
+function hashedHeaders(headers: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, `sha256:${createHash("sha256").update(String(value)).digest("hex")}`]));
+}
 
 export default class ListProjects implements Reporter {
   onBegin(config: FullConfig): void {
@@ -17,7 +24,7 @@ export default class ListProjects implements Reporter {
       name: project.name,
       dependencies: project.dependencies,
       teardown: project.teardown,
-      use: { baseURL: project.use?.baseURL, extraHTTPHeaders: project.use?.extraHTTPHeaders },
+      use: { baseURL: project.use?.baseURL, extraHTTPHeaders: hashedHeaders(project.use?.extraHTTPHeaders) },
     }));
     writeFileSync(file, JSON.stringify(projects), { mode: 0o600 });
     // PQA-3201 A2: every global setup and teardown. The public config holds only the first of each;
