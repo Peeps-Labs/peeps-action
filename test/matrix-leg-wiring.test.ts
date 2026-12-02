@@ -62,3 +62,31 @@ test("runReport caps every project at version 2 before the fingerprint when the 
   assert.deepEqual(seen[0]?.collect.map((c) => c.codecVersion), [2]);
   assert.ok(lines.some((l) => l.includes("recording at version 2 for verified selection because this job's leg can't be told apart: a job in a called workflow")), lines.join("\n"));
 });
+
+// Fable A13 non-blocking 1: the announce-side cap (namedLegCodec in runReport) is wired.
+async function announceWith(t: TestContext, impact: unknown) {
+  const root = await fixture(t);
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, GITHUB_SHA: "0".repeat(40), GITHUB_JOB: "e2e", RUNNER_TEMP: root, PATH: process.env.PATH, HOME: process.env.HOME });
+  const bodies: Record<string, unknown>[] = [];
+  const realLog = console.log;
+  console.log = () => {};
+  const peeps = { post: async (_p: string, body: Record<string, unknown>) => { bodies.push(body); throw new Error("stop at the announce"); }, get: async () => ({}), token: async () => "t" } as unknown as PeepsClient;
+  try {
+    await assert.rejects(runReport(env, peeps, { matrixLeg: { parts: {}, ambiguous: null }, negotiate: async () => ({ protocol: true, scan: false, collect: [collect] }), prepareImpact: async () => impact as never }), /stop at the announce/);
+  } finally {
+    console.log = realLog;
+  }
+  return bodies[0]!;
+}
+
+test("runReport announces no version 3 field when no leg is named (no impact): no inventory, filter, leg or tree", async (t) => {
+  const body = await announceWith(t, null);
+  for (const k of ["inventory", "filter", "leg", "treeSha"]) assert.equal(k in body, false, `${k} sent: ${JSON.stringify(Object.keys(body))}`);
+});
+
+test("runReport announces the named leg with the inventory", async (t) => {
+  const leg = "a".repeat(64);
+  const body = await announceWith(t, { fingerprint: {}, projects: [{ projectId: "p1", collect, receipt: { r: 1 }, harness: [] }], states: null, leg });
+  assert.equal(body.leg, leg);
+  assert.ok("inventory" in body, JSON.stringify(Object.keys(body)));
+});

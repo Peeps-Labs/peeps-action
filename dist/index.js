@@ -3550,7 +3550,7 @@ function harnessJobOf(env, list, rootDirAbs, specFiles) {
     matrix: { leg: process.env.GITHUB_JOB ?? "", values: null }
   };
 }
-async function runReport(env, peeps, options = {}) {
+async function runReport(env, peeps, options) {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
@@ -3561,7 +3561,7 @@ async function runReport(env, peeps, options = {}) {
   const files = await specFilePayload(env, list);
   const specFiles = specFilesOf(list).map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.join(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
   const started = Date.now();
-  const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
+  const matrixLeg = options.matrixLeg;
   const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
