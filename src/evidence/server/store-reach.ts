@@ -169,6 +169,12 @@ export interface GuardFacts {
   /** It makes a proven-fresh registration, itself or through a call: late in a caller after an await. */
   registersFresh: boolean;
   /**
+   * It calls the registry's proven total reset (every slot it iterates dropped), itself or
+   * through a call: action-only, never uploaded (Fable B4). A `store:process:*` write from
+   * anything else (a direct `globalThis` write, a registry function Peeps couldn't read) drops nothing.
+   */
+  totalReset: boolean;
+  /**
    * The first place each was set, `file:line code (reason)`, and what made the route `store:*`
    * (Fable 11): for the logs, never uploaded.
    */
@@ -183,7 +189,7 @@ export interface GuardWhy {
   shared?: string;
 }
 
-const noGuards = (): GuardFacts => ({ acquires: false, late: false, background: false, shared: false, lateRegister: false, registersFresh: false, why: {} });
+const noGuards = (): GuardFacts => ({ acquires: false, late: false, background: false, shared: false, lateRegister: false, registersFresh: false, totalReset: false, why: {} });
 const orGuards = (into: GuardFacts, from: GuardFacts) => {
   for (const flag of ["acquires", "late", "background", "shared"] as const) {
     if (from[flag] && !into.why[flag] && from.why[flag]) into.why[flag] = from.why[flag];
@@ -192,6 +198,7 @@ const orGuards = (into: GuardFacts, from: GuardFacts) => {
   if (!into.why.store && from.why.store) into.why.store = from.why.store;
   into.lateRegister ||= from.lateRegister;
   into.registersFresh ||= from.registersFresh;
+  into.totalReset ||= from.totalReset;
 };
 
 export interface Summary {
@@ -258,7 +265,7 @@ type Callee =
 
 const emptySummary = (): Summary => ({ effects: new Map(), writesParams: new Set(), escapesParams: new Set(), returns: [], paramCalls: new Map(), guards: noGuards() });
 /** Code Peeps can't follow: every store, and every guard tripped. */
-const allGuards = (why?: string): GuardFacts => ({ acquires: true, late: true, background: true, shared: true, lateRegister: true, registersFresh: true, why: why ? { store: why, acquires: why, late: why, background: why, shared: why } : {} });
+const allGuards = (why?: string): GuardFacts => ({ acquires: true, late: true, background: true, shared: true, lateRegister: true, registersFresh: true, totalReset: false, why: why ? { store: why, acquires: why, late: why, background: why, shared: why } : {} });
 const unboundedSummary = (why: string): Summary => ({ ...emptySummary(), effects: new Map([[ALL_STORES, "writer" as StoreAccess]]), guards: allGuards(why) });
 /** A value's paths stop growing here: a deeper part reads as this one, which is never narrower. */
 const MAX_PATH = 8;
@@ -559,6 +566,21 @@ export class StoreProgram {
       const { names, unbounded } = this.allExports(file);
       return unbounded || names.some((name) => acquired(file, name) !== null);
     };
+    // `export * as ns from` a module that hands out an acquire function: its creators go by
+    // `ns.<name>` anywhere, out of sight of the scan, so no key is proven (Fable N14).
+    for (const file of files) {
+      if (!CODE_FILE.test(file)) continue;
+      const text = this.tree.read(file);
+      if (text === null || !/export\s*\*\s*as\s/.test(text)) continue;
+      const module = this.module(file);
+      if (!module) return null;
+      for (const statement of module.source.statements) {
+        if (!ts.isExportDeclaration(statement) || !statement.exportClause || !ts.isNamespaceExport(statement.exportClause)) continue;
+        const spec = statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null;
+        const target = spec === null ? null : this.tree.resolve(file, spec);
+        if (spec === null || (target ? CODE_FILE.test(target) && exposes(target) : this.local(spec))) return null;
+      }
+    }
     // The names an acquire function goes by: its own, and each a module re-exports it as.
     const names = new Set(slots.acquire.keys());
     const scanned = new Set<string>();
@@ -1840,6 +1862,8 @@ class FunctionWalk {
     }
     if (registry?.reset.has(name) || registry?.unknown.has(name)) {
       add(this.effects, ALL_PROCESS, ACCESS.writer);
+      // Only the proven total reset drops every slot (Fable B4).
+      if (registry.reset.has(name)) this.guards.totalReset = true;
       return [];
     }
     const summary = this.program.summary(module, name);
