@@ -28,10 +28,12 @@ export interface FingerprintV3Input {
   harness: HarnessDigest[];
   /** Plaintext `file:` ids the closures name that no legacy entity holds, each with its value hash: v3 entities only (review sol P2-7). */
   extraEntities?: Array<[string, string]>;
+  /** Next itself serves the app (`closedWorld`): proven, else false. */
+  closedWorld: boolean;
 }
 
 /** The version 3 sections, every id keyed; null when a route has no state, so nothing reads a missing state as none. */
-function fingerprintV3(fingerprint: Fingerprint, key: Buffer, input: FingerprintV3Input): Pick<Extract<RecordingBlob, { kind: "fingerprint" }>, "closureSets" | "routes" | "admission" | "closureBudgetExceeded" | "harness"> | null {
+function fingerprintV3(fingerprint: Fingerprint, key: Buffer, input: FingerprintV3Input): Pick<Extract<RecordingBlob, { kind: "fingerprint" }>, "closureSets" | "routes" | "admission" | "closureBudgetExceeded" | "harness" | "closedWorld"> | null {
   const states = input.closures.routes.map((route) => input.states.get(route.id));
   if (states.some((state) => state === undefined)) return null;
   // With no admission refusal, Peeps reads every `route:` entity as one with a record. A
@@ -58,7 +60,10 @@ function fingerprintV3(fingerprint: Fingerprint, key: Buffer, input: Fingerprint
     stores: states[i]!.stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
     guards: [...states[i]!.guards],
   }));
-  return { closureSets: sets, routes, admission: [...input.closures.admission], closureBudgetExceeded: input.closures.closureBudgetExceeded, harness: input.harness.map((h) => ({ ...h })) };
+  return { closureSets: sets, routes, admission: [...input.closures.admission], closureBudgetExceeded: input.closures.closureBudgetExceeded, harness: input.harness.map((h) => ({ ...h })),
+    // Middleware or a proxy runs before every route: never a closed world, whatever the caller says.
+    closedWorld: input.closedWorld && !input.closures.admission.includes("middleware") && !input.closures.admission.includes("proxy"),
+  };
 }
 
 export function fingerprintRecording(fingerprint: Fingerprint, key: Buffer, v3?: FingerprintV3Input): RecordingBlob {

@@ -212,7 +212,7 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
   };
   const states = new Map([["route:/api/items", { stores: [], guards: [] }], ["route:/sso", { stores: [{ id: "store:process:variant", access: "reader" as const }, { id: "store:*", access: "writer" as const }], guards: ["shared_state" as const] }]]);
   const harness = [{ component: "workers" as const, digest: "0011223344556677" }];
-  const blob = compose(fingerprint, key, { closures, states, harness });
+  const blob = compose(fingerprint, key, { closures, states, harness, closedWorld: true });
   assert.equal(blob.kind, "fingerprint");
   if (blob.kind !== "fingerprint") return;
   // Only what Peeps can check: closure entries the fingerprint names, out: entities, consumers that are records.
@@ -234,7 +234,7 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
     },
   ]);
   assert.match(tokenOf(key, "store:*"), /^store:[0-9a-f]{32}$/);
-  assert.deepEqual([blob.admission, blob.closureBudgetExceeded, blob.harness], [[], false, harness]);
+  assert.deepEqual([blob.admission, blob.closureBudgetExceeded, blob.harness, blob.closedWorld], [[], false, harness, true]);
   assert.ok(!JSON.stringify(blob).includes("sso"), "no plaintext leaves");
   // It encodes as version 3 once the writer is 3, and reads back as itself.
   const { decodePayload: decode } = await import("../src/evidence/codec");
@@ -242,7 +242,7 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
   assert.equal(bytes[4], 3);
   assert.deepEqual(decode(bytes).kind === "fingerprint" && (decode(bytes) as typeof blob).routes!.length, 2);
   // Without every route's state there is no v3 section: the fingerprint stays at version 1.
-  const partial = compose(fingerprint, key, { closures, states: new Map(), harness });
+  const partial = compose(fingerprint, key, { closures, states: new Map(), harness, closedWorld: true });
   assert.equal("routes" in partial, false);
   assert.equal(encodePayload(partial)[4], 1);
 });
@@ -260,14 +260,16 @@ test("with no admission refusal, a route: entity the closures miss keeps the fin
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
   const routeEntities = [...fingerprint.entities.keys()].filter((id) => id.startsWith("route:"));
   assert.ok(routeEntities.length > 0);
-  const missing = compose(fingerprint, key, { closures: { routes: [], admission: [], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [] });
+  const missing = compose(fingerprint, key, { closures: { routes: [], admission: [], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [], closedWorld: true });
   assert.equal("routes" in missing, false);
-  const over = compose(fingerprint, key, { closures: { routes: [], admission: ["closure_over_budget"], closureBudgetExceeded: true, unplaced: [] }, states: new Map(), harness: [] });
+  const over = compose(fingerprint, key, { closures: { routes: [], admission: ["closure_over_budget"], closureBudgetExceeded: true, unplaced: [] }, states: new Map(), harness: [], closedWorld: true });
   assert.ok(over.kind === "fingerprint" && over.routes?.length === 0 && over.closureBudgetExceeded === true);
   assert.equal(encodePayload(over, 3, 3)[4], 3);
   // An admission bit lifts it: a proxy's fingerprint carries no records, and is version 3.
-  const proxy = compose(fingerprint, key, { closures: { routes: [], admission: ["proxy"], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [] });
+  const proxy = compose(fingerprint, key, { closures: { routes: [], admission: ["proxy"], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [], closedWorld: true });
   assert.deepEqual(proxy.kind === "fingerprint" && proxy.routes, []);
+  assert.equal(proxy.kind === "fingerprint" && proxy.closedWorld, false, "a proxy runs before every route: never a closed world");
+  assert.equal(over.kind === "fingerprint" && over.closedWorld, true);
   assert.equal(encodePayload(proxy, 3, 3)[4], 3);
 });
 
@@ -324,7 +326,7 @@ test("legacy payloads are A1's bytes, pinned, whatever Peeps reads (review sol P
 test("the action's own encoder refuses what Peeps' checkV3 refuses: a kind-only id, the reserved unplaced flag, an unrecorded route: entity (review opus #9)", async () => {
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
   const closures = { routes: [{ id: "route:/sso", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] as never[] }], admission: [] as never[], closureBudgetExceeded: false, unplaced: [] };
-  const blob = compose(fingerprint, key, { closures, states: new Map([["route:/sso", { stores: [], guards: [] }]]), harness: [] });
+  const blob = compose(fingerprint, key, { closures, states: new Map([["route:/sso", { stores: [], guards: [] }]]), harness: [], closedWorld: false });
   assert.ok(blob.kind === "fingerprint" && blob.routes);
   if (blob.kind !== "fingerprint") return;
   assert.doesNotThrow(() => encodePayload(blob, 3, 3));
