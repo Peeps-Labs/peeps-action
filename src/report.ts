@@ -36,7 +36,8 @@ import { collectTables } from "./evidence/pg/collector";
 import { openScratch } from "./evidence/scratch";
 import { FILES_PER_RUN, recordServer, runAmbient, specFilter, type AmbientRun } from "./evidence/server/record";
 import { runInvocation } from "./evidence/server/lifecycle";
-import { attemptIsolation, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
+import { attemptIsolation, confinedBy, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
+import type { RouteState } from "./evidence/server/bound-types";
 import { workspaceResetPath } from "./evidence/server/reset-route";
 import { bounded, completionFields, inventoryOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
 import { peepsTransport, uploadEvidence } from "./evidence/upload";
@@ -262,7 +263,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
     const workers = typeof (list.config as { workers?: unknown }).workers === "number" ? ((list.config as { workers: number }).workers) : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
   } finally {
     fingerprinted();
     // Whatever ended this, the early ambient run's app stops before the job goes on.
@@ -350,7 +351,7 @@ export async function executeAndReport(
     /** Version 3 (A7): each batch's tests, so its completion carries its share of the effective plan and the terminals. */
     sets?: Array<{ batchId: string; tests: Array<{ path: string; titlePath: string; pwProject: string }> }>;
     /** A targeted run's per-attempt isolation evidence (A11): the negotiated codec, the resolved workers, the spec files (workspace-relative). */
-    isolation?: { codecVersion: number; workers: number | null; specFiles: string[] };
+    isolation?: { codecVersion: number; workers: number | null; specFiles: string[]; states?: Array<{ route: string } & RouteState> | null };
   },
 ): Promise<void> {
   const scratch = await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "peeps-"));
@@ -414,7 +415,7 @@ export async function executeAndReport(
       const attempts = windowsOf(evidence.read("att-") as AttemptRecord[]);
       // Held for the completion call, which carries them (A7).
       const records = evidence.read("att-") as AttemptRecord[];
-      const isolation: AttemptEvidence[] = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers }) : [];
+      const isolation: AttemptEvidence[] = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers, confined: confinedBy(isolating.states) }) : [];
       // On the completion call (A7): each attempt by its identity, the reporter's record names it.
       const identityOf = new Map(records.flatMap((r) => (r.identity ? [[r.testId, r.identity] as const] : [])));
       isolationEntries = isolation.flatMap((a) => {

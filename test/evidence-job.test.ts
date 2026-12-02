@@ -172,3 +172,14 @@ test("the build's route closures are read and logged, and with the writer at 2 t
   assert.deepEqual(gunzipSync(v3Sink.sent[0]!.bytes), gunzipSync(todaySink.sent[0]!.bytes));
   assert.equal(root.length > 0, true);
 });
+
+test("the build's route states come back with the prepared impact, for a targeted run's confinement (PQA-3201 A7)", async (t) => {
+  const { app, sha } = await repository(t);
+  const states = [{ route: "route:/c/cleanup/shared-draft/save", stores: [{ id: "store:process:draft", access: "writer" as const }], guards: [] }];
+  const scan = async (nextDir: string, prefix: string) => ({
+    fingerprint: fingerprintNextDir(nextDir, prefix),
+    routes: { closures: { routes: [], admission: [], closureBudgetExceeded: false, unplaced: [] }, envNames: [], dynamicEnv: [], ms: 0, states, statesMs: 0 },
+  });
+  const impact = await prepare({ appDir: app, sha, eventName: "pull_request", leg: "chromium", collect: [{ projectId: "p1", ...collect }], repository: await localRepository(app), transport: transport(), scan: scan as never }, () => {});
+  assert.deepEqual(impact?.states, states);
+});

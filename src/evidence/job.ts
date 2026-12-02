@@ -35,6 +35,8 @@ export interface PreparedImpact {
   fingerprint: Fingerprint;
   /** Each project whose fingerprint Peeps took, with its receipt for the announce. */
   projects: PreparedProject[];
+  /** Each route's stores and guards, as the scan read them (A9, A10): a targeted run's confinement reads them (A11, A7). */
+  states?: Array<{ route: string } & RouteState> | null;
 }
 
 export interface PrepareInput {
@@ -177,5 +179,5 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
     const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }
-  return projects.length > 0 ? { fingerprint, projects } : null;
+  return projects.length > 0 ? { fingerprint, projects, states: scanned.routes?.states ?? null } : null;
 }

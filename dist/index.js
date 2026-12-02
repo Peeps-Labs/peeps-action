@@ -1443,7 +1443,7 @@ async function prepareImpact(input2, log = say2) {
     const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }
-  return projects.length > 0 ? { fingerprint, projects } : null;
+  return projects.length > 0 ? { fingerprint, projects, states: scanned.routes?.states ?? null } : null;
 }
 
 // src/evidence/browser/conflict.ts
@@ -2498,6 +2498,41 @@ function windowsOf(records) {
   }
   return out;
 }
+var segmentsOf2 = (path26) => path26.split("/").filter((segment) => segment !== "");
+var decoded = (segment) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+function routeMeetsPath(route, path26) {
+  const want = segmentsOf2(route.replace(/^route:/, "")).filter((segment) => !/^\(.*\)$/.test(segment) && !segment.startsWith("@"));
+  const have = segmentsOf2(path26).map(decoded);
+  const meet = (i, j) => {
+    if (i === want.length) return j === have.length;
+    const segment = want[i];
+    if (/^\[\[\.\.\..+\]\]$/.test(segment)) {
+      for (let k = j; k <= have.length; k++) if (meet(i + 1, k)) return true;
+      return false;
+    }
+    if (/^\[\.\.\..+\]$/.test(segment)) {
+      for (let k = j + 1; k <= have.length; k++) if (meet(i + 1, k)) return true;
+      return false;
+    }
+    if (j >= have.length) return false;
+    if (/^\[.+\]$/.test(segment)) return meet(i + 1, j + 1);
+    return decoded(segment) === have[j] && meet(i + 1, j + 1);
+  };
+  return meet(0, 0);
+}
+function confinedBy(states) {
+  if (!states) return () => false;
+  return (line) => {
+    const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && state.stores.every((store) => store.id.startsWith("store:process:")));
+  };
+}
 
 // src/evidence/server/reset-route.ts
 var import_node_path15 = __toESM(require("node:path"));
@@ -2940,7 +2975,7 @@ async function runReport(env, peeps) {
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
     const workers = typeof list.config.workers === "number" ? list.config.workers : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
   } finally {
     fingerprinted();
     await earlyAmbient;
@@ -3033,7 +3068,7 @@ async function executeAndReport(env, peeps, input2) {
       const resetPath = await workspaceResetPath(env.workspace, isolating.specFiles);
       const attempts = windowsOf(evidence.read("att-"));
       const records = evidence.read("att-");
-      const isolation = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers }) : [];
+      const isolation = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers, confined: confinedBy(isolating.states) }) : [];
       const identityOf = new Map(records.flatMap((r) => r.identity ? [[r.testId, r.identity]] : []));
       isolationEntries = isolation.flatMap((a) => {
         const identity2 = identityOf.get(a.testId);
