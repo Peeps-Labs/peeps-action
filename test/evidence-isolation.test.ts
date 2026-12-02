@@ -327,8 +327,14 @@ test("B4: resetIsTotal needs the route's totalReset fact, and confinedBy accepts
     sourceTree({ ...BENCH, "app/api/login/route.ts": `export function POST() { (globalThis as any).sessions = {}; return new Response(""); }\n` }),
     () => false,
   );
-  assert.equal(resetIsTotal(states, RESET), true);
+  // Process state outside the registry (Fable action-proof review): the reset can't drop it, so it isn't total.
+  const { resetNotTotalWhy } = await import("../src/evidence/server/isolation");
+  assert.equal(resetIsTotal(states, RESET), false);
+  assert.match(resetNotTotalWhy(states, RESET) ?? "", /outside the registry/);
   assert.equal(resetIsTotal(states, "/api/login"), false, "a globalThis write is no reset");
+  const bench = routeStatesUnder({ routes: [{ id: "route:/api/bench/test-reset", closure: ["file:app/api/bench/test-reset/route.ts"], outputs: [], consumers: [], flags: [] }], admission: [], closureBudgetExceeded: false, unplaced: [] }, sourceTree(BENCH), () => false);
+  assert.equal(resetIsTotal(bench, RESET), true, "the bench alone");
+  assert.equal(resetNotTotalWhy(bench, RESET), null);
   assert.equal(confinedBy(states)(line("/api/login", 100, 300)), false, "store:process:* is never confined");
   // Hand-built: a wildcard writer without the fact.
   assert.equal(resetIsTotal([{ route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" }], guards: [] }], RESET), false);
