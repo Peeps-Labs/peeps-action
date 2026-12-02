@@ -1,10 +1,12 @@
 /**
  * Which module-level bindings are shared state (PQA-3201 A10 `shared_state`; FINAL §3.3
  * point 4): state one request leaves for the next that no reset can drop. A top-level
- * `let`/`var`; a top-level `new Map/Set/WeakMap/WeakSet/WeakRef/Array/Object` unless its type
- * is `ReadonlySet/ReadonlyMap/ReadonlyArray`, so writing it is a type error (the bench lint's
- * rule, eslint.config.mjs:27-38); an empty `{}` or `[]`; and a top-level literal that code in
- * the module mutates, the gap that lint names. The registry's own `globalThis` binding is the
+ * `let`/`var`; a top-level `new WeakRef/Array/Object/…` unless its type is
+ * `ReadonlySet/ReadonlyMap/ReadonlyArray`, so writing it is a type error (the bench lint's
+ * rule, eslint.config.mjs:27-38); a `new Set/Map/WeakSet/WeakMap` holding anything but
+ * primitives, or one the module changes (`add`, `set`, `delete`, `clear`, an index write) or
+ * lets leave (handed to a call, returned, held elsewhere, exported: S4b review); an empty `{}` or
+ * `[]`; and a top-level literal that code in the module mutates, the gap that lint names. The registry's own `globalThis` binding is the
  * store, not shared state: it is excluded.
  */
 import ts from "typescript";
@@ -108,9 +110,80 @@ export function immutableEvidence(decl: ts.VariableDeclaration): boolean {
 export const madeClass = (init: ts.NewExpression): string =>
   ts.isIdentifier(init.expression) ? init.expression.text : ts.isPropertyAccessExpression(init.expression) && ts.isIdentifier(init.expression.expression) ? `${init.expression.expression.text}.${init.expression.name.text}` : "";
 
+/** Containers whose contents change only through their methods (S4b review, Fable precision). */
+const CONTAINERS = new Set(["Set", "Map", "WeakSet", "WeakMap"]);
+
+/** A primitive literal: a string, a number, a boolean, a template without substitutions, null. */
+const primitiveLiteral = (node: ts.Expression): boolean => {
+  const at = unwrap(node);
+  return ts.isStringLiteralLike(at) || ts.isNumericLiteral(at) || at.kind === ts.SyntaxKind.TrueKeyword || at.kind === ts.SyntaxKind.FalseKeyword || at.kind === ts.SyntaxKind.NullKeyword || (ts.isPrefixUnaryExpression(at) && ts.isNumericLiteral(at.operand));
+};
+
+/**
+ * A container's initializer that holds only primitives: none, an array literal of primitives, of
+ * primitive pairs (a Map's entries), or a module constant array literal of primitives.
+ */
+function primitiveContents(init: ts.NewExpression, consts: ReadonlyMap<string, ts.Expression>): boolean {
+  const arg = init.arguments?.[0];
+  if (!arg) return true;
+  let list = unwrap(arg);
+  if (ts.isIdentifier(list)) {
+    const held = consts.get(list.text);
+    if (!held) return false;
+    list = unwrap(held);
+  }
+  if (!ts.isArrayLiteralExpression(list)) return false;
+  return list.elements.every((e) => primitiveLiteral(e) || (ts.isArrayLiteralExpression(unwrap(e)) && (unwrap(e) as ts.ArrayLiteralExpression).elements.every(primitiveLiteral)));
+}
+
+/**
+ * Module bindings that leave the module's own reads: handed to a call or `new` (but a copy,
+ * `Array.from(x)` or `new Set(x)`), returned, held in an object, an array or another binding,
+ * assigned, or exported. A container that leaves can be changed where Peeps doesn't look.
+ */
+function escapedRoots(source: ts.SourceFile, names: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  const visit = (node: ts.Node, parent: ts.Node | null) => {
+    if (ts.isIdentifier(node) && names.has(node.text) && parent) {
+      const p = parent;
+      const read =
+        ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === node) ||
+        (ts.isPropertyAccessExpression(p) && p.name === node) ||
+        (ts.isForOfStatement(p) && p.expression === node) ||
+        (ts.isSpreadElement(p) && false) ||
+        ts.isTypeOfExpression(p) ||
+        (ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword || p.operatorToken.kind === ts.SyntaxKind.InKeyword) && p.right === node) ||
+        (ts.isVariableDeclaration(p) && p.name === node) ||
+        ts.isTypeReferenceNode(p) || ts.isTypeQueryNode(p) || ts.isPropertyAssignment(p) && p.name === node;
+      const copied =
+        (ts.isCallExpression(p) && p.arguments[0] === node && p.expression.getText(source) === "Array.from") ||
+        (ts.isNewExpression(p) && ts.isIdentifier(p.expression) && CONTAINERS.has(p.expression.text) && p.arguments?.[0] === node) ||
+        (ts.isSpreadElement(p));
+      if (!read && !copied) out.add(node.text);
+    }
+    // A declaration's own export: `export const X = …`, `export { X }`, `export default X`.
+    if (ts.isVariableStatement(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) for (const d of node.declarationList.declarations) if (ts.isIdentifier(d.name) && names.has(d.name.text)) out.add(d.name.text);
+    if (ts.isExportSpecifier(node)) {
+      const local = (node.propertyName ?? node.name).text;
+      if (names.has(local)) out.add(local);
+    }
+    if (ts.isExportAssignment(node) && ts.isIdentifier(unwrap(node.expression)) && names.has((unwrap(node.expression) as ts.Identifier).text)) out.add((unwrap(node.expression) as ts.Identifier).text);
+    ts.forEachChild(node, (child) => visit(child, node));
+  };
+  visit(source, null);
+  return out;
+}
+
 export function sharedBindings(source: ts.SourceFile, registrySlots: string | null): Set<string> {
   const shared = new Set<string>();
   const literals = new Set<string>();
+  // Containers of primitives: shared only when something changes them or they leave the module (S4b review).
+  const containers = new Set<string>();
+  const consts = new Map<string, ts.Expression>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+    for (const d of statement.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer && ts.isArrayLiteralExpression(unwrap(d.initializer))) consts.set(d.name.text, d.initializer);
+  }
   for (const statement of source.statements) {
     // A class with a static field holding something changeable: the class is shared state.
     if (ts.isClassDeclaration(statement) && statement.name) {
@@ -136,7 +209,8 @@ export function sharedBindings(source: ts.SourceFile, registrySlots: string | nu
         // Readonly by type, and holding only primitives: writing it, or anything in it, is a type error.
         const type = declaration.type;
         const readonly = type && ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && READONLY.test(type.typeName.text) && (type.typeArguments ?? []).every(primitiveType);
-        if (!IMMUTABLE.has(made) && !readonly) shared.add(name);
+        if (CONTAINERS.has(made) && !readonly && primitiveContents(init, consts)) containers.add(name);
+        else if (!IMMUTABLE.has(made) && !readonly) shared.add(name);
       } else if (ts.isCallExpression(init) && (ts.isArrowFunction(unwrap(init.expression)) || ts.isFunctionExpression(unwrap(init.expression)))) {
         // An IIFE: whatever it closes over lives as long as the module.
         shared.add(name);
@@ -144,6 +218,13 @@ export function sharedBindings(source: ts.SourceFile, registrySlots: string | nu
       else if (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init)) literals.add(name);
     }
   }
-  if (literals.size > 0) for (const name of mutatedRoots(source)) if (literals.has(name)) shared.add(name);
+  if (literals.size > 0 || containers.size > 0) {
+    const mutated = mutatedRoots(source);
+    for (const name of mutated) if (literals.has(name) || containers.has(name)) shared.add(name);
+  }
+  if (containers.size > 0) {
+    for (const name of escapedRoots(source, containers)) shared.add(name);
+    // A constant array a container is built from, changed later, changes nothing in the container: it copied it.
+  }
   return shared;
 }
