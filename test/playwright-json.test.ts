@@ -87,8 +87,10 @@ export default defineConfig({ testDir: "./specs", workers: process.env.CI ? 1 : 
   assert.equal(list.config.workers, 1);
   const projects = Object.fromEntries((list.config.projects ?? []).map((p) => [p.name, p]));
   assert.deepEqual([projects.chromium?.retries, projects.api?.retries], [2, 0]);
-  assert.deepEqual(projects.chromium?.use, { baseURL: "http://localhost:3000", extraHTTPHeaders: { "x-bench": "1" } });
-  assert.deepEqual(projects.api?.use, { baseURL: "http://localhost:4000", extraHTTPHeaders: { "x-bench": "1" } });
+  // Header values as their sha256, never the value (review Fable A2 #8).
+  const headers = { "x-bench": `sha256:${require("node:crypto").createHash("sha256").update("1").digest("hex")}` };
+  assert.deepEqual(projects.chromium?.use, { baseURL: "http://localhost:3000", extraHTTPHeaders: headers });
+  assert.deepEqual(projects.api?.use, { baseURL: "http://localhost:4000", extraHTTPHeaders: headers });
   assert.equal(list.config.configFile, path.join(root, "playwright.config.ts"));
 });
 
@@ -106,4 +108,24 @@ export default defineConfig({ testDir: "./specs", globalSetup: ["./setup-a.ts", 
   const list = await listTests(readRunnerEnv({ GITHUB_WORKSPACE: root }));
   assert.deepEqual(list.config.globalSetups, [path.join(root, "setup-a.ts"), path.join(root, "setup-b.ts")]);
   assert.deepEqual(list.config.globalTeardowns, [path.join(root, "teardown.ts")]);
+});
+
+test("the inventory upload is today's bytes: the harness fields A2 reads from the --list (projects' use, every global setup and teardown) never reach it (review sol 17 on A7)", async () => {
+  const { buildInventoryRequest } = await import("../src/inventory");
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-inv-")));
+  await mkdir(path.join(root, "specs"), { recursive: true });
+  await writeFile(path.join(root, "specs", "a.spec.ts"), "test('a', () => {});\n");
+  const today = {
+    config: { rootDir: path.join(root, "specs"), projects: [{ name: "chromium", dependencies: ["setup"], teardown: "cleanup" }] },
+    suites: [{ title: "a.spec.ts", file: "a.spec.ts", specs: [{ title: "a", file: "a.spec.ts", tests: [] }] }],
+  };
+  const withHarness = {
+    ...today,
+    config: { ...today.config, projects: [{ ...today.config.projects[0]!, use: { baseURL: "http://localhost:3000", extraHTTPHeaders: { authorization: "sha256:x" } } }], globalSetups: ["/r/setup.ts"], globalTeardowns: ["/r/teardown.ts"] },
+  };
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, GITHUB_SHA: "a".repeat(40) });
+  const sent = await buildInventoryRequest(env, withHarness as never);
+  const expected = await buildInventoryRequest(env, today as never);
+  assert.equal(JSON.stringify(sent), JSON.stringify(expected));
 });
