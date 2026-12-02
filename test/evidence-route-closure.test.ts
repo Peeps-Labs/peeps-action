@@ -484,7 +484,9 @@ test("the committed dist/reach.js answers kind enrich as the job drives it: fing
   const answer = await runBundled<import("../src/evidence/enrich-wire").Enrichment>(scanner, { kind: "enrich", root: next, nextDir: next, sourcePrefix: "", fingerprintFile, repoRoot: repo }, 60_000);
   assert.ok(answer && answer !== "timeout");
   const inProcess = enrichNextDir(next, "", fromWire(JSON.parse(JSON.stringify(toWire(fromWire(wire))))), repo);
-  assert.deepEqual({ ...answer, ms: 0 }, JSON.parse(JSON.stringify({ ...inProcess, ms: 0 })));
+  // Timings differ run to run, whatever parts the enrichment carries (A11 adds route states and their `statesMs`).
+  const untimed = (e: object) => ({ ...e, ms: 0, ...("statesMs" in e ? { statesMs: 0 } : {}) });
+  assert.deepEqual(untimed(answer), JSON.parse(JSON.stringify(untimed(inProcess))));
   assert.ok(answer.closures.routes.length >= 3);
 });
 
