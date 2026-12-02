@@ -3147,12 +3147,12 @@ async function runReport(env, peeps) {
       if (sources.reasons.length > 0) console.log("[peeps] so every test here reads unknown, and always runs");
       footprints = { origins: response.batches.flatMap((b) => b.footprintOrigins ?? []), hiddenRequests: sources.hiddenRequests, record: sources.reasons.length === 0 };
     }
-    if (!answeredNarrowed(response)) {
-      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
-      return;
-    }
     const listed = listedTestsOf(list, rootDir);
     const reporterRuns = withReporterTitles(runs, listed);
+    if (!answeredNarrowed(response)) {
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
+      return;
+    }
     if (!isNarrowed(response)) {
       console.log("[peeps] not narrowing, running the full suite: Peeps did not narrow every project's batch");
       await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
