@@ -1354,6 +1354,20 @@ export function testEffects(routes: readonly RouteStores[], reached: readonly st
 
 /** The app's own code a route runs: any file under `app/` or `pages/`, whatever its name (`robots.ts`, `pages/api/x.ts`). */
 const ENTRY_DIR = /(?:^|\/)(?:app|pages)\//;
+/**
+ * The real source a Turbopack module stands for: a route's generated entry
+ * (`app/favicon.ico--route-entry.js`), a client component's server proxy
+ * (`editor.tsx/__nextjs-internal-proxy.mjs`), an image's metadata object
+ * (`app/favicon.ico.mjs (structured image object)`). `[turbopack]/…` is its runtime.
+ */
+function realSource(file: string): string {
+  return file
+    .replace(/ \([^)]*\)$/, "")
+    .replace(/--route-entry\.[cm]?js$/, "")
+    .replace(/\/__nextjs-internal-proxy\.[cm]?js$/, "")
+    .replace(/(\.(?:ico|png|jpe?g|gif|svg|webp|avif|txt|xml))\.[cm]?js$/, "$1");
+}
+
 /** A page Peeps can't parse (`@next/mdx`). */
 const UNREAD_PAGE = /\.mdx?$/;
 
@@ -1367,8 +1381,8 @@ const UNREAD_PAGE = /\.mdx?$/;
 export function routeEntries(build: Pick<RouteBuild, "id" | "closure" | "flags">): StoreReachRoute {
   const own = build.closure
     .filter((id) => id.startsWith("file:") && !id.includes("#"))
-    .map((id) => id.slice("file:".length))
-    .filter((file) => !/(?:^|\/)node_modules\//.test(file));
+    .map((id) => realSource(id.slice("file:".length)))
+    .filter((file) => !/(?:^|\/)node_modules\//.test(file) && !file.startsWith("["));
   const entries = [...new Set(own.filter((file) => ENTRY_DIR.test(file) && CODE_FILE.test(file)))].sort();
   const unbounded = own.length === 0 || own.some((file) => ENTRY_DIR.test(file) && UNREAD_PAGE.test(file));
   return { route: build.id, entries, prerendered: build.flags.includes("prerendered"), ...(unbounded ? { unbounded: true } : {}) };
