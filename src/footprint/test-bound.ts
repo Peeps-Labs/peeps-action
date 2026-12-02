@@ -131,10 +131,24 @@ export interface AppEdges {
   links: string[];
   requests: string[];
   redirects: string[];
+  /** `NextResponse.rewrite(url)`: the target's handler answers this request. */
+  rewrites: string[];
+  /** `revalidatePath(path)`: the target renders again (route closure only; a test follows none). */
+  revalidates: string[];
+  /** Literal targets relative to the page (`../y`, `y`): only a route knows what they resolve to. */
+  relative: string[];
+  /** A form whose action is a function (a server action): tied by Next's action manifest, not a URL. */
+  serverActions: boolean;
   unresolvedLinks: boolean;
   unresolvedRequests: boolean;
   unresolvedRedirects: boolean;
 }
+
+/** Nothing could be read: every kind unresolved. */
+const UNREAD_EDGES = (): AppEdges => ({ links: [], requests: [], redirects: [], rewrites: [], revalidates: [], relative: [], serverActions: false, unresolvedLinks: true, unresolvedRequests: true, unresolvedRedirects: true });
+
+/** A literal address on a scheme no request to this app has (`mailto:`, `tel:`, `javascript:`…). */
+const OTHER_SCHEME = /^(?!https?:)[a-z][a-z0-9+.-]*:/i;
 
 function parse(file: string, text: string): ts.SourceFile | null {
   try {
@@ -231,8 +245,7 @@ function isHeadersObject(o: ts.ObjectLiteralExpression): boolean {
 
 export function appEdges(file: string, text: string): AppEdges {
   const source = parse(file, text);
-  const none: AppEdges = { links: [], requests: [], redirects: [], unresolvedLinks: true, unresolvedRequests: true, unresolvedRedirects: true };
-  if (!source) return none;
+  if (!source) return UNREAD_EDGES();
   const imports = importsOf(source);
   const named = (local: string, from: RegExp, exported: string) => {
     const i = imports.get(local);
@@ -241,11 +254,13 @@ export function appEdges(file: string, text: string): AppEdges {
   const linkTags = new Set(["Link", "a"]);
   const formTags = new Set(["form", "Form"]);
   const redirectNames = new Set(["redirect", "permanentRedirect"]);
+  const revalidateNames = new Set(["revalidatePath"]);
   const routers = new Set<string>();
   for (const [local, [from, exported]] of imports) {
     if (/^next\/link$/.test(from) && exported === "default") linkTags.add(local);
     if (/^next\/form$/.test(from) && exported === "default") formTags.add(local);
     if (/^next\/navigation$/.test(from) && (exported === "redirect" || exported === "permanentRedirect")) redirectNames.add(local);
+    if (/^next\/cache$/.test(from) && exported === "revalidatePath") revalidateNames.add(local);
     if (/^next\/router$/.test(from) && exported === "default") routers.add(local);
   }
   // A router under any name: `const nav = useRouter()`.
@@ -282,11 +297,18 @@ export function appEdges(file: string, text: string): AppEdges {
     ts.forEachChild(node, fromRouters);
   };
   fromRouters(source);
-  const out: AppEdges = { links: [], requests: [], redirects: [], unresolvedLinks: false, unresolvedRequests: false, unresolvedRedirects: false };
-  const add = (kind: "links" | "requests" | "redirects", node: ts.Expression | undefined) => {
+  const out: AppEdges = { links: [], requests: [], redirects: [], rewrites: [], revalidates: [], relative: [], serverActions: false, unresolvedLinks: false, unresolvedRequests: false, unresolvedRedirects: false };
+  const add = (kind: "links" | "requests" | "redirects" | "rewrites" | "revalidates", node: ts.Expression | undefined) => {
     // `?step=2` or `#top`: the same page, whatever follows.
     const raw = appAddress(node);
     if (raw !== null && /^[?#]/.test(raw)) return;
+    // `mailto:`, `tel:`: not this app's.
+    if (raw !== null && OTHER_SCHEME.test(raw)) return;
+    // A literal relative target (`../y`, `y`): the route resolves it against its own path.
+    if (kind !== "requests" && raw !== null && raw !== "" && !raw.includes("${") && !raw.startsWith("/") && !/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
+      out.relative.push(raw);
+      return;
+    }
     const paths = appPaths(node);
     if (paths === null) out[kind === "links" ? "unresolvedLinks" : kind === "requests" ? "unresolvedRequests" : "unresolvedRedirects"] = true;
     else out[kind].push(...paths);
@@ -294,6 +316,22 @@ export function appEdges(file: string, text: string): AppEdges {
   const tagOf = (element: ts.Node) => (ts.isJsxOpeningElement(element) || ts.isJsxSelfClosingElement(element) ? element.tagName.getText(source) : "");
   const attributeValue = (value: ts.JsxAttributeValue | undefined): ts.Expression | undefined | null =>
     value === undefined ? null : ts.isStringLiteral(value) ? value : ts.isJsxExpression(value) ? value.expression : undefined;
+  // A function (local, declared, or imported: an import in an action prop is a server action module's) or a member of one.
+  const functionNames = new Set<string>();
+  const findFunctions = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name) functionNames.add(node.name.text);
+    ts.forEachChild(node, findFunctions);
+  };
+  findFunctions(source);
+  const isServerAction = (value: ts.Expression): boolean => {
+    const v = unwrap(value);
+    if (ts.isArrowFunction(v) || ts.isFunctionExpression(v)) return true;
+    if (ts.isPropertyAccessExpression(v) && ts.isIdentifier(v.expression) && imports.has(v.expression.text)) return true;
+    if (!ts.isIdentifier(v)) return false;
+    if (functionNames.has(v.text) || imports.has(v.text)) return true;
+    const init = enclosingConst(v, v.text);
+    return !!init && (ts.isArrowFunction(unwrap(init)) || ts.isFunctionExpression(unwrap(init)));
+  };
   const isLocation = (node: ts.Expression): boolean => {
     const t = node.getText(source).replace(/\s+/g, "");
     return /^(?:window\.|document\.|globalThis\.|self\.)?location(?:\.href)?$/.test(t);
@@ -310,6 +348,9 @@ export function appEdges(file: string, text: string): AppEdges {
       const value = attributeValue(node.initializer);
       if (LINK_ATTRS.has(attr) || (attr === "action" && formTags.has(tag))) {
         if (value === null) out.unresolvedLinks = true;
+        else if ((attr === "action" || attr === "formAction") && value && isServerAction(value)) out.serverActions = true;
+        // A Link's href object: its pathname (none: unread).
+        else if (value && ts.isObjectLiteralExpression(value)) add("links", (value.properties.find((p) => ts.isPropertyAssignment(p) && p.name.getText(source) === "pathname") as ts.PropertyAssignment | undefined)?.initializer);
         else add("links", value);
       } else if (attr === "src" && SRC_TAGS.has(tag)) {
         if (value === null) out.unresolvedRequests = true;
@@ -334,7 +375,9 @@ export function appEdges(file: string, text: string): AppEdges {
       const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
       const object = ts.isPropertyAccessExpression(callee) ? callee.expression.getText(source) : "";
       if (ts.isIdentifier(callee) && redirectNames.has(name)) add("redirects", node.arguments[0]);
-      else if (ts.isPropertyAccessExpression(callee) && (name === "redirect" || name === "rewrite") && (object === "NextResponse" || object === "Response")) add("redirects", node.arguments[0]);
+      else if (ts.isIdentifier(callee) && revalidateNames.has(name)) add("revalidates", node.arguments[0]);
+      else if (ts.isPropertyAccessExpression(callee) && name === "redirect" && (object === "NextResponse" || object === "Response")) add("redirects", node.arguments[0]);
+      else if (ts.isPropertyAccessExpression(callee) && name === "rewrite" && object === "NextResponse") add("rewrites", node.arguments[0]);
       // The Pages Router API's `res.redirect(url)` or `res.redirect(status, url)`.
       else if (ts.isPropertyAccessExpression(callee) && name === "redirect" && ts.isIdentifier(callee.expression)) add("redirects", node.arguments[node.arguments.length - 1]);
       else if (ts.isPropertyAccessExpression(callee) && (routers.has(object) || /router$/i.test(object)) && (name === "push" || name === "replace" || name === "prefetch")) add("links", node.arguments[0]);
@@ -351,14 +394,26 @@ export function appEdges(file: string, text: string): AppEdges {
   visit(source);
   // Clients made by a factory or imported (`api.get`): the reach's own reading of requests.
   try {
-    // Its own requests only: links and redirects are read above, each by the rule a test follows it with (A2 records navigation edges as navigates).
-    const more = requestsIn(file, text, new Set(), { navigation: false });
+    // Its own requests: links and redirects are read above.
+    const more = requestsIn(file, text);
     out.requests.push(...more.paths);
     if (more.opaque) out.unresolvedRequests = true;
   } catch {
     out.unresolvedRequests = true;
   }
   return out;
+}
+
+/**
+ * A source's navigations, as a route closure records them (review sol P1, Opus B2): the test
+ * bound's own reader, so there is one. Links, redirects and revalidations go to `navigations`; a
+ * rewrite runs its target's handler for this request, so it is a request; a relative target is
+ * resolved by each route that holds the source. A navigation whose target isn't read is opaque.
+ */
+export function navigationsIn(file: string, text: string): { navigations: string[]; rewrites: string[]; relative: string[]; opaque: boolean } {
+  const e = appEdges(file, text);
+  const sorted = (xs: string[]) => [...new Set(xs)].sort();
+  return { navigations: sorted([...e.links, ...e.redirects, ...e.revalidates]), rewrites: sorted(e.rewrites), relative: sorted(e.relative), opaque: e.unresolvedLinks || e.unresolvedRedirects };
 }
 
 export function appGraph(input: TestBoundInput): RouteEdges[] {
@@ -376,7 +431,7 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
     let edges = edgesOf.get(file);
     if (!edges) {
       const t = text(file);
-      edges = t === null ? { links: [], requests: [], redirects: [], unresolvedLinks: true, unresolvedRequests: true, unresolvedRedirects: true } : appEdges(file, t);
+      edges = t === null ? UNREAD_EDGES() : appEdges(file, t);
       edgesOf.set(file, edges);
     }
     return edges;
@@ -434,6 +489,9 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
       for (const n of e.requests) requests.add(n);
       // A redirect anywhere in the closure is where a request to this route can be sent.
       for (const r of e.redirects) redirects.add(r);
+      // A rewrite sends the request on, as a redirect does; a relative target or a server action is read only per route.
+      for (const r of e.rewrites) redirects.add(r);
+      if (e.relative.length > 0 || e.serverActions) route.unresolvedLinks = true;
       route.unresolvedLinks ||= e.unresolvedLinks;
       route.unresolvedRequests ||= e.unresolvedRequests;
       route.unresolvedRedirects ||= e.unresolvedRedirects;
