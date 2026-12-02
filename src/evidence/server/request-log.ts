@@ -38,6 +38,8 @@ export interface RequestLine {
   startMs: number;
   /** Epoch ms when its response finished or its connection closed; null while in flight. */
   endMs: number | null;
+  /** Epoch ms when the app's handler ended its response (`res.end`), even after the connection closed; absent when it never did. */
+  handlerEndMs?: number;
 }
 
 export type RequestLogState = "ok" | "request_log_lost" | "transport_uncounted";
@@ -63,6 +65,7 @@ interface RawLine {
   startMs: number;
   status: number | null;
   endMs: number | null;
+  handlerEndMs?: number;
 }
 
 interface RawLog {
@@ -87,7 +90,8 @@ function rawLine(v: unknown): v is RawLine {
     typeof l.probe === "boolean" &&
     isNum(l.startMs) &&
     isNumOrNull(l.status) &&
-    isNumOrNull(l.endMs)
+    isNumOrNull(l.endMs) &&
+    (l.handlerEndMs === undefined || isNum(l.handlerEndMs))
   );
 }
 
