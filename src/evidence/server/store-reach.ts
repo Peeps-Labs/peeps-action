@@ -1148,25 +1148,31 @@ class FunctionWalk {
       const literal = arg && ts.isStringLiteralLike(arg) ? arg.text : arg && ts.isIdentifier(arg) ? this.module.strings.get(arg.text) : undefined;
       return literal === undefined ? ALL_PROCESS : `store:process:${literal}`;
     };
+    // Every registry shortcut carries what its function's body does beside its slot access (an audit write, a call): S4b review, Fable B4.
+    const bodyEffects = () => {
+      for (const [other, access] of this.program.summary(module, name).effects) add(this.effects, other, access);
+    };
     if (registry?.acquire.has(name)) {
       const store = named(registry.acquire.get(name)!);
       add(this.effects, store, ACCESS.registers);
+      bodyEffects();
       const create = nodes.find((n) => ts.isArrowFunction(unwrap(n)) || ts.isFunctionExpression(unwrap(n)));
       return [{ kind: "store", store, seed: seedOf(create, this.module), path: [] }];
     }
     if (registry?.read.has(name)) {
       const store = named(registry.read.get(name)!);
       add(this.effects, store, ACCESS.reader);
-      // And whatever else its body does (an audit write, a call): a read only of its slot, never of the whole body (S4b review).
-      for (const [other, access] of this.program.summary(module, name).effects) add(this.effects, other, access);
+      bodyEffects();
       return [{ kind: "store", store, seed: null, path: [] }];
     }
     if (registry?.partial.has(name)) {
       add(this.effects, named(registry.partial.get(name)!), ACCESS.writer);
+      bodyEffects();
       return [];
     }
     if (registry?.reset.has(name) || registry?.unknown.has(name)) {
       add(this.effects, ALL_PROCESS, ACCESS.writer);
+      bodyEffects();
       return [];
     }
     const summary = this.program.summary(module, name);
