@@ -323,9 +323,10 @@ export function legOf(input: LegInput): string | null {
  *
  * Ambiguous, so version 3 is refused for the job (`capForLeg`), never a leg the server would guess:
  * - a matrix job (`job-total` above 1) whose matrix didn't arrive;
- * - a job in a called workflow (`job.workflow_ref` isn't the run's `GITHUB_WORKFLOW_REF`): the
- *   caller's matrix is out of its sight. GitHub Enterprise Server gives no `job.workflow_ref`,
- *   so there only the first test applies.
+ * - a job in a called workflow (`job.workflow_ref`'s owner/repo/path isn't the run's
+ *   `GITHUB_WORKFLOW_REF`'s): the caller's matrix is out of its sight;
+ * - a GitHub job whose `job.workflow_ref` is empty (GitHub Enterprise Server, an older runner):
+ *   it can't be told from a called workflow.
  */
 export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): { parts: { matrix?: string; key?: string }; ambiguous: string | null } {
   const read = (name: string) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
@@ -345,9 +346,13 @@ export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): 
   if (key) return { parts, ambiguous: null };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
+  // Only the workflow file names the workflow: the @ref part differs by event (a pull request's merge ref, a merge queue's), and GitHub folds case.
+  const fileOf = (ref: string) => ref.replace(/@.*$/, "").toLowerCase();
   const ref = read("leg-workflow-ref");
   const runRef = (env.GITHUB_WORKFLOW_REF ?? "").trim();
-  if (ref && runRef && ref !== runRef) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
+  if (!runRef) return { parts, ambiguous: null };
+  if (!ref) return { parts, ambiguous: "a job whose workflow file the runner didn't name (GitHub Enterprise Server, or an older runner), so a called workflow can't be told apart; give it a leg-key" };
+  if (fileOf(ref) !== fileOf(runRef)) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
   return { parts, ambiguous: null };
 }
 

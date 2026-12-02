@@ -1377,9 +1377,12 @@ function matrixLegOf(env) {
   if (key) return { parts, ambiguous: null };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
+  const fileOf = (ref2) => ref2.replace(/@.*$/, "").toLowerCase();
   const ref = read("leg-workflow-ref");
   const runRef = (env.GITHUB_WORKFLOW_REF ?? "").trim();
-  if (ref && runRef && ref !== runRef) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
+  if (!runRef) return { parts, ambiguous: null };
+  if (!ref) return { parts, ambiguous: "a job whose workflow file the runner didn't name (GitHub Enterprise Server, or an older runner), so a called workflow can't be told apart; give it a leg-key" };
+  if (fileOf(ref) !== fileOf(runRef)) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
   return { parts, ambiguous: null };
 }
 function capForLeg(negotiated, ambiguous) {

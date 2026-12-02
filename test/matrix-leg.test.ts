@@ -13,7 +13,8 @@ import path from "node:path";
 import { legOf, matrixLegOf, capForLeg } from "../src/three-sets";
 
 const base = { job: "e2e", platform: "linux", arch: "x64", node: "24.1.0", shard: null, harness: [{ projectId: "p1", digests: [{ component: "config", digest: "abc" }] }] } as unknown as Parameters<typeof legOf>[0];
-const env = (over: Record<string, string | undefined>) => ({ GITHUB_WORKFLOW_REF: "o/r/.github/workflows/ci.yml@refs/heads/main", ...over });
+const RUN_REF = "o/r/.github/workflows/ci.yml@refs/heads/main";
+const env = (over: Record<string, string | undefined>) => ({ GITHUB_WORKFLOW_REF: RUN_REF, "INPUT_LEG-WORKFLOW-REF": RUN_REF, ...over });
 
 test("a job without a matrix keeps its leg byte for byte", () => {
   assert.equal(legOf(base), "7dbbb3cd921561942bb6aef140c116d0433d1e519a00728b6cc485d17e3f31f5");
@@ -49,8 +50,11 @@ test("a leg the action can't tell apart is refused: a matrix job whose matrix di
     assert.notEqual(legOf({ ...base, ...keyed.parts }), legOf(base));
     assert.ok(!JSON.stringify(keyed.parts).includes("webkit"));
   }
-  // No workflow ref to compare (GitHub Enterprise Server has no job.workflow_ref): not a called workflow by that test.
-  assert.equal(matrixLegOf(env({ "INPUT_LEG-WORKFLOW-REF": "" })).ambiguous, null);
+  // No workflow ref to compare (GitHub Enterprise Server has no job.workflow_ref, or a runner that doesn't fill it):
+  // the action can't tell a called workflow apart, so it is ambiguous unless a leg-key names it (A13 review).
+  assert.match(matrixLegOf(env({ "INPUT_LEG-WORKFLOW-REF": "" })).ambiguous ?? "", /workflow/);
+  assert.match(matrixLegOf({ GITHUB_WORKFLOW_REF: RUN_REF }).ambiguous ?? "", /workflow/);
+  assert.equal(matrixLegOf(env({ "INPUT_LEG-WORKFLOW-REF": "", "INPUT_LEG-KEY": "e2e" })).ambiguous, null);
 });
 
 test("an ambiguous leg refuses version 3 for the whole job: every project's codec capped at 2, so no leg, no sets and no v3 recording are sent", () => {
@@ -90,4 +94,15 @@ test("leg-key adds to the matrix part: a key plus two matrix entries is two legs
   assert.notEqual(leg('{"env":"staging"}', '{"browser":"chromium"}'), leg('{"env":"prod"}', '{"browser":"chromium"}'));
   // A matrix the action can't read stays ambiguous, key or not: the key can't tell its entries apart.
   assert.match(matrixLegOf(env({ "INPUT_LEG-KEY": "e2e", "INPUT_LEG-MATRIX": "{oops" })).ambiguous ?? "", /matrix/);
+});
+
+// Review round 1 (Opus B2): the ref part differs between job.workflow_ref and GITHUB_WORKFLOW_REF on some events; only the file names the workflow.
+test("the called-workflow check compares owner/repo/path, case-folded, ignoring the @ref: a pull request's refs/pull/N/merge, a merge queue's ref, or letter case flag nothing", () => {
+  const run = "Peeps-Labs/peeps-bench/.github/workflows/ci.yml@refs/pull/12/merge";
+  for (const ref of ["Peeps-Labs/peeps-bench/.github/workflows/ci.yml@refs/heads/main", "peeps-labs/Peeps-Bench/.github/workflows/ci.yml@refs/pull/12/merge", "Peeps-Labs/peeps-bench/.github/workflows/ci.yml@refs/heads/gh-readonly-queue/main/pr-12-abc", "Peeps-Labs/peeps-bench/.github/workflows/ci.yml"]) {
+    assert.equal(matrixLegOf({ GITHUB_WORKFLOW_REF: run, "INPUT_LEG-WORKFLOW-REF": ref }).ambiguous, null, ref);
+  }
+  for (const ref of ["Peeps-Labs/peeps-bench/.github/workflows/e2e.yml@refs/pull/12/merge", "Peeps-Labs/shared/.github/workflows/ci.yml@refs/heads/main"]) {
+    assert.match(matrixLegOf({ GITHUB_WORKFLOW_REF: run, "INPUT_LEG-WORKFLOW-REF": ref }).ambiguous ?? "", /called workflow/, ref);
+  }
 });
