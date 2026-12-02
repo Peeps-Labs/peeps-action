@@ -264,6 +264,8 @@ test("the job sends each route's state by its id; a refused build's none", async
   const states = [{ route: "route:/a", stores: [{ id: "store:db", access: "reader" as const }], guards: ["shared_state" as const] }];
   assert.deepEqual([...statesOf({ states })], [["route:/a", { stores: [{ id: "store:db", access: "reader" }], guards: ["shared_state"] }]]);
   assert.equal(statesOf({ states: null }).size, 0);
+});
+
 // ---- Review round 2 (review-code-1-fable.md): each probe as a test. ----
 
 test("fable B3: an async IIFE left running, an async callback to forEach, an async map kept and never awaited are background work", () => {
