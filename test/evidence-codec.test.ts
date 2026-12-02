@@ -83,7 +83,7 @@ const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "..
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const PINNED = {
-  "recording-codec.golden.json": "281b4f1d6769bac08869479a58e9709bd9ebee7c4ed12935121e8dabbc2165e2",
+  "recording-codec.golden.json": "1468b5be9c97a387fb4b3294f2460a380f726293d03c51808f221b8e3c5b31a0",
   "impact-ids.vectors.json": "69fe402d5f2b8e77ccc5fb79d02c98891c2730bd03ed58ae6aecaf455fb5ed15",
 };
 
@@ -145,4 +145,17 @@ test("a version 3 value is never written while the writer is 2, whatever Peeps r
 test("the fixed store ids are Peeps' list (BUILD-PLAN §10)", () => {
   const { FIXED_STORE_IDS } = require("../src/evidence/server/bound-types") as typeof import("../src/evidence/server/bound-types");
   assert.deepEqual([...FIXED_STORE_IDS], (golden as unknown as { fixedStoreIds: string[] }).fixedStoreIds);
+});
+
+// Orchestrator ruling 1 (navigation direction): a route record's navigations, apart from its consumers.
+test("a v3 route record carries its navigations after its consumers, route records only, and decodes them back", () => {
+  const golden0 = golden.cases.find((row) => row.name === "v3: a fingerprint with routes, admission, budget and harness (hand-assembled)")!;
+  const value = JSON.parse(JSON.stringify(golden0.value));
+  const routes = value.routes as Array<{ id: string; navigates: string[] }>;
+  assert.ok(routes.length >= 2);
+  routes[0]!.navigates = [routes[1]!.id];
+  const bytes = Buffer.from(encodePayload(value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION));
+  assert.deepEqual((decodePayload(bytes) as typeof value).routes[0].navigates, [routes[1]!.id]);
+  routes[0]!.navigates = ["route:/not-a-record"];
+  assert.throws(() => encodePayload(value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION), /navigation not a route record|recording codec/);
 });
