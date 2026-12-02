@@ -161,3 +161,13 @@ test("leg and filter go only with the inventory: not below version 3, nor when t
   const huge: PlaywrightList = { config: {}, suites: [{ title: "x", file: "x", specs: [{ title: "t".repeat(THREE_SETS_LIMITS.titlePath + 1), file: "x", line: 1, tests: [{}] } as never] }] };
   assert.deepEqual(announceSetsOf({ codecVersion: 3, list: huge, whole: huge, rootDir: ".", leg: "0123456789abcdef0123" }), {});
 });
+
+test("a project Peeps asked to record whose upload got no receipt reads as unread: no leg, never a leg over fewer projects (PQA-3201 A7)", async () => {
+  const { legOf, legHarnessOf } = await import("../src/three-sets");
+  const asked = [{ projectId: "p1" }, { projectId: "p2" }];
+  const harness = legHarnessOf(asked, [{ projectId: "p1", harness: digests("a") }]);
+  assert.deepEqual(harness, [{ projectId: "p1", digests: digests("a") }, { projectId: "p2", digests: null }]);
+  assert.equal(legOf({ ...legInput, harness }), null);
+  assert.equal(legHarnessOf(asked, null), null);
+  assert.equal(legOf({ ...legInput, harness: legHarnessOf(asked, [{ projectId: "p1", harness: digests("a") }, { projectId: "p2", harness: digests("b") }]) }), legOf(legInput));
+});

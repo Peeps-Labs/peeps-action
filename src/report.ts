@@ -39,7 +39,7 @@ import { runInvocation } from "./evidence/server/lifecycle";
 import { attemptIsolation, confinedBy, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
 import type { RouteState } from "./evidence/server/bound-types";
 import { workspaceResetPath } from "./evidence/server/reset-route";
-import { announceSetsOf, completionFields, filterOf, legOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
+import { announceSetsOf, completionFields, filterOf, legHarnessOf, legOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
 import { peepsTransport, uploadEvidence } from "./evidence/upload";
 import { computeReach } from "./reach";
 import { localRepository } from "./reach/git";
@@ -190,7 +190,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       : null;
     fingerprinted();
     // The leg Peeps groups this job's attempts by: from every recorded project's harness digests, or none.
-    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, harness: impact ? impact.projects.map((p) => ({ projectId: p.projectId, digests: p.harness })) : null });
+    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, harness: legHarnessOf(negotiated.collect ?? [], impact?.projects ?? null) });
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
