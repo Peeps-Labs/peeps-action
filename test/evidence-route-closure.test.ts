@@ -82,12 +82,12 @@ test("a route owns its built html, rsc and meta outputs; a prerendered dynamic p
 });
 
 test("a literal own-host request in a route's closure makes it a consumer of the route it meets; a computed one sets opaque", () => {
-  const requests = new Map<string, RouteRequests>([["src/app/api/items/route.ts", { paths: ["/sso"], navigations: [], opaque: false }]]);
+  const requests = new Map<string, RouteRequests>([["src/app/api/items/route.ts", { paths: ["/sso"], opaque: false }]]);
   const all = closures(build(), requests);
   assert.deepEqual(route(all, "route:/sso").consumers, ["route:/api/items"]);
   assert.deepEqual(route(all, "route:/api/items").consumers, []);
   assert.deepEqual(route(all, "route:/api/items").flags, []);
-  const opaque = closures(build(), new Map([["src/app/api/items/route.ts", { paths: [], navigations: [], opaque: true }]]));
+  const opaque = closures(build(), new Map([["src/app/api/items/route.ts", { paths: [], opaque: true }]]));
   assert.deepEqual(route(opaque, "route:/api/items").flags, ["opaque_dispatch"]);
   assert.ok(!route(opaque, "route:/sso").flags.includes("opaque_dispatch"));
 });
@@ -182,12 +182,12 @@ test("the client chunks and stylesheets a client reference manifest names are in
 
 test("requestsIn: a source's literal requests are paths, from the server or a client; one it can't read is opaque", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
-  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/*+/edit"], navigations: [], opaque: false });
-  assert.deepEqual(requestsIn("b.tsx", `"use client";\nexport function B() { axios.post("/api/save"); }`), { paths: ["/api/save"], navigations: [], opaque: false });
-  assert.deepEqual(requestsIn("c.ts", `export function C(url: string) { return fetch(url); }`), { paths: [], navigations: [], opaque: true });
+  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/*+/edit"], opaque: false });
+  assert.deepEqual(requestsIn("b.tsx", `"use client";\nexport function B() { axios.post("/api/save"); }`), { paths: ["/api/save"], opaque: false });
+  assert.deepEqual(requestsIn("c.ts", `export function C(url: string) { return fetch(url); }`), { paths: [], opaque: true });
   // A `.get` on something not proven a client is no request, as the reach reads it.
-  assert.deepEqual(requestsIn("d.ts", `const m = new Map(); m.get(key);`), { paths: [], navigations: [], opaque: false });
-  assert.deepEqual(requestsIn("e.ts", `export const x = 1;`), { paths: [], navigations: [], opaque: false });
+  assert.deepEqual(requestsIn("d.ts", `const m = new Map(); m.get(key);`), { paths: [], opaque: false });
+  assert.deepEqual(requestsIn("e.ts", `export const x = 1;`), { paths: [], opaque: false });
 });
 
 test("a build whose middleware or proxy refuses route mode writes no closures, only its admission", () => {
@@ -363,12 +363,12 @@ test("the closure budget counts a heavily shared closure factored, far below its
 
 test("requestsIn: a client a factory makes (axios.create), here or imported from another module, requests like the factory's own (sol P1-1)", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
-  assert.deepEqual(requestsIn("a.ts", `const api = axios.create({ baseURL: "/" });\nexport const load = () => api.get("/api/items");`), { paths: ["/api/items"], navigations: [], opaque: false });
-  assert.deepEqual(requestsIn("b.ts", `const api = axios.create();\nexport const load = (u) => api.post(u);`), { paths: [], navigations: [], opaque: true });
-  assert.deepEqual(requestsIn("c.ts", `import { api } from "./client";\nexport const load = (u) => api.get(u);`, new Set(["api"])), { paths: [], navigations: [], opaque: true });
-  assert.deepEqual(requestsIn("d.ts", `import { api } from "./client";\nexport const load = () => api.get("/c/x");`, new Set(["api"])), { paths: ["/c/x"], navigations: [], opaque: false });
+  assert.deepEqual(requestsIn("a.ts", `const api = axios.create({ baseURL: "/" });\nexport const load = () => api.get("/api/items");`), { paths: ["/api/items"], opaque: false });
+  assert.deepEqual(requestsIn("b.ts", `const api = axios.create();\nexport const load = (u) => api.post(u);`), { paths: [], opaque: true });
+  assert.deepEqual(requestsIn("c.ts", `import { api } from "./client";\nexport const load = (u) => api.get(u);`, new Set(["api"])), { paths: [], opaque: true });
+  assert.deepEqual(requestsIn("d.ts", `import { api } from "./client";\nexport const load = () => api.get("/c/x");`, new Set(["api"])), { paths: ["/c/x"], opaque: false });
   // Not a client: a Map's get stays no request.
-  assert.deepEqual(requestsIn("e.ts", `const m = new Map();\nexport const f = (k) => m.get(k);`), { paths: [], navigations: [], opaque: false });
+  assert.deepEqual(requestsIn("e.ts", `const m = new Map();\nexport const f = (k) => m.get(k);`), { paths: [], opaque: false });
 });
 
 test("Peeps' own Next 16.4.3 build (src/proxy.ts): its real server/middleware.js and empty middleware manifest read as a proxy (review opus #5)", () => {
@@ -539,26 +539,26 @@ test("a request through a one-argument passthrough (fetch(ownHost(\"/sso\"))) is
 
 // S4b review (Fable B1): navigation sends the browser to a route as surely as a fetch does. Each
 // primitive is an own-host request edge when its target is readable, and opaque when it isn't.
-test("requestsIn: a Link, an anchor, a form action, router.push/replace/prefetch, redirect, permanentRedirect, NextResponse.redirect and revalidatePath are navigations, apart from requests; an unreadable target is opaque", () => {
-  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
-  const one = (file: string, text: string) => requestsIn(file, text);
-  assert.deepEqual(one("a.tsx", `import Link from "next/link";\nexport default function P() { return <Link href="/c/timing/dispatch-board">go</Link>; }`), { paths: [], navigations: ["/c/timing/dispatch-board"], opaque: false });
-  assert.deepEqual(one("b.tsx", `export default function P() { return <a href="/y?x=1">y</a>; }`), { paths: [], navigations: ["/y"], opaque: false });
-  assert.deepEqual(one("c.tsx", `export default function P() { return <form action="/api/save" method="post"><button /></form>; }`), { paths: [], navigations: ["/api/save"], opaque: false });
-  assert.deepEqual(one("d.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P() { const router = useRouter(); return <button onClick={() => { router.push("/y"); router.replace(\`/z/\${id}\`); router.prefetch("/w"); }} />; }`), { paths: [], navigations: ["/w", "/y", "/z/*+"], opaque: false });
-  assert.deepEqual(one("e.ts", `import { redirect, permanentRedirect } from "next/navigation";\nexport function GET() { if (x) permanentRedirect("/old"); redirect("/y"); }`), { paths: [], navigations: ["/old", "/y"], opaque: false });
-  assert.deepEqual(one("f.ts", `import { NextResponse } from "next/server";\nexport function GET(req: Request) { return NextResponse.redirect(new URL("/c/timing/dispatch-board", req.url), 303); }`), { paths: [], navigations: ["/c/timing/dispatch-board"], opaque: false });
-  assert.deepEqual(one("g.ts", `import { revalidatePath } from "next/cache";\nexport async function save() { "use server"; revalidatePath("/list"); }`), { paths: [], navigations: ["/list"], opaque: false });
+test("navigationsIn: a Link, an anchor, a form action, router.push/replace/prefetch, redirect, permanentRedirect, NextResponse.redirect and revalidatePath are navigations, apart from requests; an unreadable target is opaque", () => {
+  const { navigationsIn } = require("../src/footprint/test-bound") as typeof import("../src/footprint/test-bound");
+  const one = (file: string, text: string) => navigationsIn(file, text);
+  assert.deepEqual(one("a.tsx", `import Link from "next/link";\nexport default function P() { return <Link href="/c/timing/dispatch-board">go</Link>; }`), { navigations: ["/c/timing/dispatch-board"], rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(one("b.tsx", `export default function P() { return <a href="/y?x=1">y</a>; }`), { navigations: ["/y"], rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(one("c.tsx", `export default function P() { return <form action="/api/save" method="post"><button /></form>; }`), { navigations: ["/api/save"], rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(one("d.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P() { const router = useRouter(); return <button onClick={() => { router.push("/y"); router.replace(\`/z/\${id}\`); router.prefetch("/w"); }} />; }`), { navigations: ["/w", "/y", "/z/*+"], rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(one("e.ts", `import { redirect, permanentRedirect } from "next/navigation";\nexport function GET() { if (x) permanentRedirect("/old"); redirect("/y"); }`), { navigations: ["/old", "/y"], rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(one("f.ts", `import { NextResponse } from "next/server";\nexport function GET(req: Request) { return NextResponse.redirect(new URL("/c/timing/dispatch-board", req.url), 303); }`), { navigations: ["/c/timing/dispatch-board"], rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(one("g.ts", `import { revalidatePath } from "next/cache";\nexport async function save() { "use server"; revalidatePath("/list"); }`), { navigations: ["/list"], rewrites: [], relative: [], opaque: false });
   // Unreadable targets: opaque.
   assert.equal(one("h.tsx", `export default function P({ to }: { to: string }) { return <Link href={to}>go</Link>; }`).opaque, true);
   assert.equal(one("i.ts", `import { redirect } from "next/navigation";\nexport function GET() { redirect(pick()); }`).opaque, true);
   assert.equal(one("j.ts", `import { NextResponse } from "next/server";\nexport function GET(req: Request) { return NextResponse.redirect(target(req)); }`).opaque, true);
   assert.equal(one("k.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P({ to }: { to: string }) { const router = useRouter(); router.push(to); return null; }`).opaque, true);
   // A Link's href object with a literal pathname is that path; another host's link or a fragment isn't this app's route.
-  assert.deepEqual(one("l.tsx", `export default function P() { return <Link href={{ pathname: "/y", query: { a: 1 } }}>y</Link>; }`), { paths: [], navigations: ["/y"], opaque: false });
-  assert.deepEqual(one("m.tsx", `export default function P() { return <><a href="#top">top</a><a href="mailto:x@y.z">mail</a></>; }`), { paths: [], navigations: [], opaque: false });
+  assert.deepEqual(one("l.tsx", `export default function P() { return <Link href={{ pathname: "/y", query: { a: 1 } }}>y</Link>; }`), { navigations: ["/y"], rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(one("m.tsx", `export default function P() { return <><a href="#top">top</a><a href="mailto:x@y.z">mail</a></>; }`), { navigations: [], rewrites: [], relative: [], opaque: false });
   // A form whose action is a server action (a function) is that action's, not a URL: route-closure ties server actions apart.
-  assert.deepEqual(one("n.tsx", `import { save } from "./actions";\nexport default function P() { return <form action={save}><button /></form>; }`), { paths: [], navigations: [], opaque: false });
+  assert.deepEqual(one("n.tsx", `import { save } from "./actions";\nexport default function P() { return <form action={save}><button /></form>; }`), { navigations: [], rewrites: [], relative: [], opaque: false });
 });
 
 test("a store-free route that redirects to Y navigates to Y; Y's consumers stay code requests only (Fable nav-probe shape, orchestrator ruling 1)", () => {
@@ -567,34 +567,43 @@ test("a store-free route that redirects to Y navigates to Y; Y's consumers stay 
   const files = build();
   const read = (file: string) => files.get(file) ?? null;
   const fingerprint = fingerprintBuild({ files: [...files.keys()], read, sourcePrefix: "" });
-  const all = routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint, requestsFor: (source) => (sources[source] === undefined ? undefined : requestsIn(source, sources[source]!)) });
+  const { navigationsIn } = require("../src/footprint/test-bound") as typeof import("../src/footprint/test-bound");
+  const requestsFor = (source: string) => (sources[source] === undefined ? undefined : { ...requestsIn(source, sources[source]!), navigations: navigationsIn(source, sources[source]!).navigations });
+  const all = routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint, requestsFor });
   assert.deepEqual(route(all, "route:/sso").consumers, []);
   assert.deepEqual(route(all, "route:/api/items").navigates, ["route:/sso"]);
   assert.deepEqual(route(all, "route:/sso").navigates, []);
 });
 
-test("requestsIn with navigation off reads the code's own requests only, as a test's bound wants them", () => {
+test("requestsIn reads the code's own requests only: links and redirects are navigationsIn's (review Opus B2: one reader)", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
   const text = `import { redirect } from "next/navigation";\nexport default function P() { fetch("/api/a"); redirect(pick()); return <Link href="/y">y</Link>; }`;
-  assert.deepEqual(requestsIn("p.tsx", text, new Set(), undefined, { navigation: false }), { paths: ["/api/a"], navigations: [], opaque: false });
-  assert.deepEqual(requestsIn("p.tsx", text), { paths: ["/api/a"], navigations: ["/y"], opaque: true });
+  assert.deepEqual(requestsIn("p.tsx", text), { paths: ["/api/a"], opaque: false });
 });
 
-test("a navigation target the producer trace reads is a navigation, not a request (ruling 1 on A6's trace)", () => {
+test("a navigation target built from an imported value is the producer trace's, before any syntax-only stripping (sol P1b)", () => {
+  const { navigationsIn } = require("../src/footprint/test-bound") as typeof import("../src/footprint/test-bound");
+  const { Producers } = require("../src/footprint/producer-trace") as typeof import("../src/footprint/producer-trace");
+  const files: Record<string, string> = {
+    "lib/p.ts": 'export const prefix = "/scope";\n',
+    "app/x/page.tsx": 'import { prefix } from "../../lib/p";\nexport default function P() { return <a href={prefix + "/y"}>y</a>; }\n',
+  };
+  const producers = new Producers({ files: Object.keys(files), read: (f: string) => { const t = files[f]; if (t === undefined) throw new Error(`ENOENT ${f}`); return t; } });
+  assert.deepEqual(navigationsIn("app/x/page.tsx", files["app/x/page.tsx"]!, producers), { navigations: ["/scope/y"], rewrites: [], relative: [], opaque: false });
+  // A requested address the trace reads stays a request.
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
-  const text = `import { redirect } from "next/navigation";\nexport function GET() { fetch(ownHost("/api/a")); redirect(ownHost("/y")); }`;
-  const resolve = (address: import("typescript").Expression) => (address.getText().includes("/api/a") ? ["/api/a"] : ["/y"]);
-  assert.deepEqual(requestsIn("r.ts", text, new Set(), resolve), { paths: ["/api/a"], navigations: ["/y"], opaque: false });
-  assert.deepEqual(requestsIn("r.ts", text, new Set(), resolve, { navigation: false }), { paths: ["/api/a"], navigations: [], opaque: false });
+  const resolve = () => ["/api/a"];
+  assert.deepEqual(requestsIn("r.ts", `export function GET() { return fetch(ownHost("/api/a")); }`, new Set(), resolve), { paths: ["/api/a"], opaque: false });
 });
+
 
 // I6 (bench /email): a request to another host by a literal URL is never this app's route.
 test("requestsIn: a literal URL on another host is no request or navigation; a loopback host or a computed base still is", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
-  const foreign = `export async function send() { await fetch("https://api.postmarkapp.com/email", { method: "POST" }); await axios.post("//hooks.example.com/notify"); redirect("https://github.com/login"); }`;
-  assert.deepEqual(requestsIn("m.ts", foreign), { paths: [], navigations: [], opaque: false });
+  const foreign = `export async function send() { await fetch("https://api.postmarkapp.com/email", { method: "POST" }); await axios.post("//hooks.example.com/notify"); }`;
+  assert.deepEqual(requestsIn("m.ts", foreign), { paths: [], opaque: false });
   const own = `export async function GET() { await fetch("http://127.0.0.1:3000/api/a"); await fetch("http://localhost/api/b"); await fetch(\`\${process.env.BASE}/api/c\`); }`;
-  assert.deepEqual(requestsIn("o.ts", own), { paths: ["/api/a", "/api/b", "/api/c"], navigations: [], opaque: false });
+  assert.deepEqual(requestsIn("o.ts", own), { paths: ["/api/a", "/api/b", "/api/c"], opaque: false });
 });
 
 // I6 (bench /robots.txt): a public file no route claims is a static route, its closure the file, no code run.
@@ -618,4 +627,57 @@ test("a public file no route claims is a static route record: its closure is the
   assert.ok(!routes.find((r) => r.id === "route:/api/items")!.closure.includes("file:public/api/items"));
   // No listing of the repository: no public files are known, and none are placed (as today).
   assert.equal(unfactor(enrichNextDir(next, "", fingerprintNextDir(next, ""), repo).closures).routes.some((r) => r.id === "route:/robots.txt"), false);
+});
+
+// Review (sol P1, Opus B2): one reader of navigation, the test bound's own, positively recognised;
+// anything that looks like navigation with a target it can't read is opaque, never dropped.
+test("navigationsIn reads every navigation shape the test bound follows; an unread target is opaque", () => {
+  const { navigationsIn } = require("../src/footprint/test-bound") as typeof import("../src/footprint/test-bound");
+  const nav = (file: string, text: string) => navigationsIn(file, text);
+  const to = (navigations: string[]) => ({ navigations, rewrites: [], relative: [], opaque: false });
+  assert.deepEqual(nav("a.tsx", `import NextLink from "next/link";\nexport default function P() { return <NextLink href="/y">y</NextLink>; }`), to(["/y"]));
+  assert.equal(nav("b.tsx", `import Link from "next/link";\nexport default function P(p) { return <Link {...p}>y</Link>; }`).opaque, true, "a spread link");
+  assert.deepEqual(nav("c.tsx", `export default function P() { return <form><button formAction="/y">go</button></form>; }`), to(["/y"]));
+  assert.deepEqual(nav("d.tsx", `export default function P() { const target = "/y"; return <form action={target}><button /></form>; }`), to(["/y"]));
+  assert.deepEqual(nav("e.ts", `import { redirect as go } from "next/navigation";\nexport function GET() { go("/y"); }`), to(["/y"]));
+  assert.deepEqual(nav("f.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P() { const { push, replace: swap } = useRouter(); return <button onClick={() => { push("/y"); swap("/z"); }} />; }`), to(["/y", "/z"]));
+  assert.deepEqual(nav("g.ts", `export default function handler(req, res) { res.redirect(307, "/y"); }`), to(["/y"]));
+  assert.deepEqual(nav("h.ts", `export function GET() { return new Response(null, { status: 302, headers: { Location: "/y" } }); }`), to(["/y"]));
+  assert.deepEqual(nav("i.ts", `export default function handler(req, res) { res.setHeader("Location", "/y"); res.statusCode = 302; res.end(); }`), to(["/y"]));
+  assert.deepEqual(nav("j.tsx", `"use client";\nexport function P() { return <button onClick={() => { location.href = "/y"; location.assign("/z"); window.location = "/w"; }} />; }`), to(["/w", "/y", "/z"]));
+  assert.deepEqual(nav("k.tsx", `export async function getServerSideProps() { return { redirect: { destination: "/y", permanent: false } }; }\nexport default function P() { return null; }`), to(["/y"]));
+  // A rewrite runs the target's handler for this request: a request, not a navigation.
+  assert.deepEqual(nav("l.ts", `import { NextResponse } from "next/server";\nexport function GET(req) { return NextResponse.rewrite(new URL("/y", req.url)); }`), { navigations: [], rewrites: ["/y"], relative: [], opaque: false });
+  // Relative targets go to the route, which resolves them against its own path.
+  assert.deepEqual(nav("m.tsx", `import Link from "next/link";\nexport default function P() { return <><a href="../y">y</a><Link href="z?x=1">z</Link></>; }`), { navigations: [], rewrites: [], relative: ["../y", "z?x=1"], opaque: false });
+  // Not this app's: another scheme, a fragment, another host.
+  assert.deepEqual(nav("n.tsx", `export default function P() { return <><a href="mailto:a@b.c">m</a><a href="#top">t</a><a href="https://github.com/x">g</a></>; }`), to([]));
+  // A server action given as a function is tied by the action manifest, not read as a URL.
+  assert.deepEqual(nav("o.tsx", `import { save } from "./actions";\nexport default function P() { async function local() { "use server"; } return <><form action={save}><button /></form><form action={local}><button /></form></>; }`), to([]));
+  // Unreadable targets: opaque.
+  for (const text of [
+    `import Link from "next/link";\nexport default function P({ to }) { return <Link href={to}>go</Link>; }`,
+    `import { redirect } from "next/navigation";\nexport function GET() { redirect(pick()); }`,
+    `export default function P({ to }) { return <form action={to.url}><button /></form>; }`,
+    `export function GET(req) { return new Response(null, { headers: { Location: req.headers.get("x") } }); }`,
+  ]) assert.equal(nav("u.tsx", text).opaque, true, text);
+});
+
+test("a route resolves its relative links against its own path, and a rewrite makes it a consumer of its target", () => {
+  const { writeFileSync, mkdirSync } = require("node:fs") as typeof import("node:fs");
+  const nodePath = require("node:path") as typeof import("node:path");
+  const { enrichNextDir } = require("../src/evidence/enrich") as typeof import("../src/evidence/enrich");
+  const { fingerprintNextDir } = require("../src/evidence/fingerprint/read-build") as typeof import("../src/evidence/fingerprint/read-build");
+  const { unfactor } = require("../src/evidence/enrich-wire") as typeof import("../src/evidence/enrich-wire");
+  const { repo, next } = onDisk(build(), (source) => /node_modules\//.test(source));
+  mkdirSync(nodePath.join(repo, "src/app/sso"), { recursive: true });
+  writeFileSync(nodePath.join(repo, "src/app/sso/page.tsx"), 'export default function P() { return <><a href="./w">w</a><a href="../api/../w?x=1">w</a></>; }\n');
+  writeFileSync(nodePath.join(repo, "src/app/api/items/route.ts"), 'import { NextResponse } from "next/server";\nexport function GET(req) { return NextResponse.rewrite(new URL("/sso", req.url)); }\n');
+  const listing = () => require("node:child_process").execSync("find . -type f -not -path './.next/*'", { cwd: repo }).toString().trim().split("\n").map((f: string) => f.slice(2));
+  const routes = unfactor(enrichNextDir(next, "", fingerprintNextDir(next, ""), repo, undefined, listing).closures).routes;
+  const at = (id: string) => routes.find((r) => r.id === id)!;
+  assert.deepEqual(at("route:/sso").navigates, ["route:/w"]);
+  assert.deepEqual(at("route:/sso").flags.includes("opaque_dispatch"), false);
+  assert.ok(at("route:/sso").consumers.includes("route:/api/items"), "the rewrite runs /sso's handler for /api/items' request");
+  assert.deepEqual(at("route:/api/items").navigates, []);
 });
