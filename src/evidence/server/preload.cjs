@@ -113,6 +113,15 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
     };
     if (!upgrade) res.once("finish", () => end(true));
     res.once("close", () => end(false));
+    // When the app's handler ended its response, even after the client gave up (A12 replay):
+    // one wrapper per response, on the response alone. A handler that never ends it leaves none.
+    if (!upgrade && typeof res.end === "function") {
+      const realEnd = res.end;
+      res.end = function (...args) {
+        if (line.handlerEndMs === undefined) line.handlerEndMs = Date.now();
+        return realEnd.apply(this, args);
+      };
+    }
   };
   const net = require("node:net");
   const emit = net.Server.prototype.emit;
