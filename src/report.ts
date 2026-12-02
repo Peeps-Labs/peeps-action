@@ -118,12 +118,20 @@ export interface Executed {
  * app start, the environment the tests see, the suite's config, fixtures and setup, and what
  * the `--list` resolved. A job can't see its matrix values, only its leg (`GITHUB_JOB`).
  */
+/** Playwright's webServer command when there is exactly one, run in the config's own directory: else null. */
+function singleWebServer(webServer: unknown): string | null {
+  if (typeof webServer !== "object" || webServer === null || Array.isArray(webServer)) return null;
+  const { command, cwd } = webServer as { command?: unknown; cwd?: unknown };
+  return typeof command === "string" && cwd === undefined ? command : null;
+}
+
 export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: string, specFiles: string[]): HarnessJob {
   const abs = (file: string) => path.resolve(rootDirAbs, file);
   const projects = list.config.projects ?? [];
   const hooks = list.config.globalSetups && list.config.globalTeardowns ? [...list.config.globalSetups, ...list.config.globalTeardowns] : null;
   return {
     appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
+    webServer: singleWebServer(list.config.webServer),
     extraEnv: [],
     env: { ...process.env, CI: "1" },
     // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).

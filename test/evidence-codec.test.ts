@@ -83,7 +83,7 @@ const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "..
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const PINNED = {
-  "recording-codec.golden.json": "e4eba19816586fa200d1d4dfae4d5f5bfd7e13d35b90b84edbb7382eb8d18310",
+  "recording-codec.golden.json": "31f723314f06e479f19aa7332f6c3e7a631640754a8adabf2263dbef3020519d",
   "impact-ids.vectors.json": "69fe402d5f2b8e77ccc5fb79d02c98891c2730bd03ed58ae6aecaf455fb5ed15",
 };
 
@@ -126,11 +126,11 @@ const REFUSALS: Record<string, string> = {
   "an index past the dictionary": "index past the dictionary",
   "a browser byte of 2": "bad browser byte",
   "a global id past the dictionary": "index past the dictionary",
-  "footprints v2: a partial member with no partial layers": "empty string",
-  "footprints v2: an unknown partial layer bit": "non-canonical integer",
+  "footprints v2: a partial member with no partial layers": "partial layers without partial kinds, or the reverse",
+  "footprints v2: an unknown partial layer bit": "partialLayers: unknown bit",
   "footprints v2: no members": "version 2 footprints with no members",
   "v3: a version 3 fingerprint header on version 1 bytes": "truncated",
-  "v3: footprints sections under a version 2 header": "members out of order",
+  "v3: footprints sections under a version 2 header": "trailing bytes",
   "v3: an unknown route flag": "flags: unknown bit",
   "v3: an unknown store access": "store access: unknown 4",
   "v3: an unknown guard bit": "guards: unknown bit",
@@ -150,6 +150,8 @@ const REFUSALS: Record<string, string> = {
   "v3: an output that isn't an out: entity": "output not an out: entity: file:a",
   "v3: a consumer that isn't a route record": "consumer not a route record: out:o",
   "v3: a navigation target that isn't a route record": "navigate target not a route record: out:o",
+  "v3: a closed world byte of 2": "bad closed world byte",
+  "v3: a landed byte of 2": "bad landed byte",
   "v3: an unkeyed store": "store not a keyed store: id: store:1111111111111111111111111111111g",
   "v3: an unknown bound state": "bound: unknown state 3",
   "v3: an all_routes bound carrying routes": "bound: routes on a bound that isn't verified",
@@ -225,4 +227,21 @@ test("a v3 route record carries its navigations after its consumers, route recor
   assert.deepEqual((decodePayload(bytes) as typeof value).routes[0].navigates, [routes[1]!.id]);
   routes[0]!.navigates = ["route:/not-a-record"];
   assert.throws(() => encodePayload(value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION), /navigate target not a route record/);
+});
+
+// BUILD-PLAN §10 (2026-12-02 12:25, all_routes precision): a closed-world flag per tree, after the
+// harness; and per member whether every own-host request landed on a recorded route, after its effects.
+test("a v3 fingerprint carries closedWorld and a v3 member landedOnRecorded, both ways; neither without the other v3 parts", () => {
+  const fingerprint = golden.cases.find((row) => row.value.kind === "fingerprint" && "routes" in row.value)!.value as Extract<RecordingBlob, { kind: "fingerprint" }>;
+  for (const closedWorld of [true, false]) {
+    const value = { ...fingerprint, closedWorld };
+    assert.deepEqual(decodePayload(encodePayload(value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION)), value);
+  }
+  const { closedWorld: _, ...without } = { ...fingerprint, closedWorld: true };
+  assert.throws(() => encodePayload(without, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION), /recording codec/, "a v3 fingerprint without closedWorld");
+  const footprints = golden.cases.find((row) => row.value.kind === "footprints" && "inventory" in row.value)!.value as Extract<RecordingBlob, { kind: "footprints" }>;
+  const landed = { ...footprints, members: footprints.members.map((m, i) => ({ ...m, landedOnRecorded: i === 0 })) };
+  assert.deepEqual(decodePayload(encodePayload(landed, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION)), landed);
+  const some = { ...landed, members: landed.members.map((m, i) => (i === 0 ? (({ landedOnRecorded: _l, ...rest }) => rest)(m) : m)) };
+  if (landed.members.length > 1) assert.throws(() => encodePayload(some, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION), /recording codec/, "on some members only");
 });

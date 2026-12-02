@@ -14,6 +14,7 @@ import type { Collect } from "../reach/preflight";
 import { ACTION_VERSION } from "../version";
 import { encodePayload, RECORDING_CODEC_VERSION } from "./codec";
 import { referencesOf, unfactor, type Enrichment } from "./enrich-wire";
+import { closedWorld } from "./closed-world";
 import { harnessDigests, harnessEnvNames, type HarnessInput, type HarnessProject } from "./harness";
 import { runBundled } from "../reach/process";
 import type { Fingerprint } from "./fingerprint/rules";
@@ -70,6 +71,8 @@ export interface ScanExtras {
 /** What the job knows of its harness before the scanner reads the suite. Paths are absolute. */
 export interface HarnessJob {
   appStart: { start: string; readyUrl: string } | null;
+  /** Playwright's one webServer command, when its config has exactly one run in its own directory; null otherwise. */
+  webServer?: string | null;
   /** The names the action adds to the Playwright run's environment. */
   extraEnv: string[];
   /** The environment the tests run in, to read the bound names' values from. */
@@ -139,6 +142,18 @@ const say = (line: string) => console.log(`[peeps] ${line}`);
 /** Each route's state by its id, for the v3 fingerprint: none read is none sent, and the recording refuses v3 without them. */
 export function statesOf(routes: { states?: Array<{ route: string } & RouteState> | null }): Map<string, RouteState> {
   return new Map((routes.states ?? []).map(({ route, stores, guards }) => [route, { stores, guards }]));
+}
+
+/** The app's package.json scripts, or null when they can't be read. */
+function packageScripts(appDir: string): Record<string, string> | null {
+  try {
+    const scripts = (JSON.parse(readFileSync(path.join(appDir, "package.json"), "utf8")) as { scripts?: unknown }).scripts;
+    if (scripts === undefined) return {};
+    if (typeof scripts !== "object" || scripts === null) return null;
+    return Object.fromEntries(Object.entries(scripts).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  } catch {
+    return null;
+  }
 }
 
 /** One fingerprint of the build, hashed and uploaded once per project under that project's key. */
@@ -216,6 +231,9 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
     if (omitted.length > 0) log(`the harness leaves out what the --list didn't say: ${omitted.join(", ")}`);
   }
   const closures = enriched ? unfactor(enriched.closures) : null;
+  // Whether Next itself serves the app: the action's app-start, else Playwright's webServer command, through the app's package scripts (all_routes precision, v).
+  const world = closures !== null && closedWorld({ start: input.harness ? (input.harness.appStart?.start ?? input.harness.webServer ?? null) : null, scripts: packageScripts(input.appDir), admission: closures.admission });
+  if (closures) log(`route evidence: ${world ? "Next itself serves the app (a closed world)" : "not proven that Next itself serves the app, so no closed world"}`);
   const projects: PreparedProject[] = [];
   for (const collect of asked) {
     // Version 3 needs Peeps to read it and this action to write it, and every route's state (A9, A10).
@@ -224,7 +242,7 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
     // Each route's state: the caller's, or the scanner's from the same enrichment (A9, A10).
     const states = input.states ?? (enriched?.states ? () => statesOf(enriched!) : undefined);
     if (closures && enriched && harnessInput && states && codecVersion >= 3) {
-      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly, closedWorld: world });
       // Version 3 never costs the upload: one it can't encode, or past the size cap, goes up as version 1 (review opus #7).
       try {
         if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
