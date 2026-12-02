@@ -94,6 +94,10 @@ the test in, or runs everything.
   - An app address after a value that isn't a proven origin (`${base}/settings`) may carry a
     path prefix, so it reaches the bare path and any route ending in it.
   - A linked page counts with everything it links to and loads, not only what a prefetch runs.
+  - A request to another host whose address is built (`https://slack.com/api/${method}`) can
+    read as a request to one of the app's own routes (`/api/*`), so changes there narrow
+    less. Only a destination established as external (a configured app origin or alias, or
+    an explicit declaration) would be dropped, never one that merely isn't localhost.
 
 
 
