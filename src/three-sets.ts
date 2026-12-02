@@ -325,3 +325,20 @@ export function announceSetsOf(input: {
   if (!inventory) return {};
   return { inventory, filter: filterOf(input.list.config), ...(input.leg ? { leg: input.leg } : {}) };
 }
+
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * The tested merge commit's tree SHA, for the announce's `treeSha` at codec 3 (BUILD-PLAN §4
+ * A7, S3b): what git names `<sha>^{tree}`. Only a commit SHA is asked about, and only a SHA
+ * comes back; a git that fails, or answers anything else, gives none.
+ */
+export async function testedTreeSha(git: (...args: string[]) => Promise<string>, sha: string): Promise<string | null> {
+  if (!SHA.test(sha)) return null;
+  try {
+    const tree = (await git("rev-parse", "--verify", "--quiet", `${sha}^{tree}`)).trim();
+    return SHA.test(tree) ? tree : null;
+  } catch {
+    return null;
+  }
+}

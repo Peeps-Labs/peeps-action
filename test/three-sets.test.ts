@@ -304,3 +304,16 @@ test("readSets: invocation files in the order they were written, not by pid; one
   assert.deepEqual(await readSets(dir, 3), { effective: [a], terminals: null });
   assert.deepEqual(await readSets(path.join(dir, "missing"), 1), { effective: null, terminals: null });
 });
+
+// Review (sol 15): the announce names the tested merge commit's tree at codec 3, for S3b.
+test("the tested tree: the merge commit's tree SHA as git gives it; anything else, or a failing git, is none", async () => {
+  const { testedTreeSha } = await import("../src/three-sets");
+  const tree = "a".repeat(40);
+  const asked: string[][] = [];
+  assert.equal(await testedTreeSha(async (...args) => (asked.push(args), `${tree}\n`), "c".repeat(40)), tree);
+  assert.deepEqual(asked, [["rev-parse", "--verify", "--quiet", `${"c".repeat(40)}^{tree}`]]);
+  assert.equal(await testedTreeSha(async () => "b".repeat(64), "c".repeat(40)), "b".repeat(64), "a SHA-256 repository");
+  for (const answer of ["", "not-a-sha", "A".repeat(40), `${tree} extra`]) assert.equal(await testedTreeSha(async () => answer, "c".repeat(40)), null, answer);
+  assert.equal(await testedTreeSha(async () => { throw new Error("no such commit"); }, "c".repeat(40)), null);
+  assert.equal(await testedTreeSha(async () => tree, "--upload-pack=evil"), null, "only a commit SHA is asked about");
+});

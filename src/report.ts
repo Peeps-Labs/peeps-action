@@ -50,6 +50,7 @@ import { composeV3Parts } from "./evidence/compose-v3";
 import {
   announceSetsOf,
   bounded,
+  testedTreeSha,
   boundedIsolation,
   completionFields,
   filterOf,
@@ -213,6 +214,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // The leg Peeps groups this job's attempts by, and the recording's upload label at version 3:
     // from every project's harness digests, taken before any upload, or none (review sol 12).
     const leg = impact?.leg ?? null;
+    const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
@@ -224,6 +226,8 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       ...setsFields,
       // The leg goes only with the inventory, as `announceSetsOf` says.
       ...(setsFields.inventory && leg ? { leg } : {}),
+      // The tested tree, for S3b (review sol 15).
+      ...(treeSha ? { treeSha } : {}),
     };
     let reach = computed;
     // Past Peeps' wire cap, the three sets' fields go, never the announce: they go together, as `announceSetsOf` says.
@@ -285,12 +289,13 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       if (sources.reasons.length > 0) console.log("[peeps] so every test here reads unknown, and always runs");
       footprints = { origins: response.batches.flatMap((b) => b.footprintOrigins ?? []), hiddenRequests: sources.hiddenRequests, record: sources.reasons.length === 0 };
     }
-    if (!answeredNarrowed(response)) {
-      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
-      return;
-    }
+    // The reporter's own titles for each run: an anonymous describe's empty title is dropped there.
     const listed = listedTestsOf(list, rootDir);
     const reporterRuns = withReporterTitles(runs, listed);
+    if (!answeredNarrowed(response)) {
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
+      return;
+    }
     if (!isNarrowed(response)) {
       console.log("[peeps] not narrowing, running the full suite: Peeps did not narrow every project's batch");
       await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
