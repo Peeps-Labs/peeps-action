@@ -297,6 +297,16 @@ export default class PeepsCiReporter implements Reporter {
         )
       : undefined;
     const entry = this.entryFor(test);
+    if (!entry && this.plan.evidence?.physical) {
+      // An attempt Peeps never planned still ran against the app: attribution must see its requests (review sol 11).
+      const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : undefined;
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: sentUnplanned ? { paths: sentUnplanned.paths, complete: sentUnplanned.complete, ...(footprint?.requests ? { requests: footprint.requests } : {}) } : null, file: testFileOf(test), line: test.location?.line };
+      try {
+        writeFileSync(path.join(this.plan.evidence.dir, `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 0o600, flag: "wx" });
+      } catch (error) {
+        console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
+      }
+    }
     if (!entry) {
       // An attached run Peeps never planned has said so once already; it reports nothing.
       if (this.attachDir && this.batches.length === 0) return;

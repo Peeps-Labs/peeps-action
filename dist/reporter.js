@@ -813,6 +813,15 @@ var PeepsCiReporter = class {
       this.plan.footprints.origins
     ) : void 0;
     const entry = this.entryFor(test);
+    if (!entry && this.plan.evidence?.physical) {
+      const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : void 0;
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: sentUnplanned ? { paths: sentUnplanned.paths, complete: sentUnplanned.complete, ...footprint?.requests ? { requests: footprint.requests } : {} } : null, file: testFileOf(test), line: test.location?.line };
+      try {
+        (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 384, flag: "wx" });
+      } catch (error2) {
+        console.log(`[peeps] could not record what this attempt ran: ${String(error2)}`);
+      }
+    }
     if (!entry) {
       if (this.attachDir && this.batches.length === 0) return;
       console.log(`[peeps] not planned, not reported: ${test.titlePath().join(" \u203A ")} (${result.status})`);

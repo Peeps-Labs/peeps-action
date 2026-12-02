@@ -89,7 +89,7 @@ export function attribute(input: AttributionInput): AttributionResult {
   };
   let qualification: AttributionResult["qualification"] = { cause: null, run: null, route: null };
   const refuse = (cause: QualificationCause, run: string | null = null, route: string | null = null) => {
-    if (qualification.cause === null) qualification = { cause, run, route };
+    if (qualification.cause === null) qualification = { cause, run: run === "" ? null : run, route };
   };
   const base = input.basePath && input.basePath !== "/" ? input.basePath.replace(/\/+$/, "") : "";
   const knownRoute = (page: string) => input.routes.find((r) => surfaceMeetsFetched(r, page));
@@ -111,7 +111,8 @@ export function attribute(input: AttributionInput): AttributionResult {
   const invocations: AttributionResult["invocations"] = [];
   for (const invocation of input.invocations) {
     if (stopped) break;
-    const runs = [...new Set(invocation.attempts.map((a) => a.run))].sort();
+    // An unplanned attempt (run "") is checked but names no run.
+    const runs = [...new Set(invocation.attempts.map((a) => a.run).filter((run) => run !== ""))].sort();
     if (invocation.buildChanged) refuse("build_changed");
     if (invocation.log.state === "request_log_lost") refuse("request_log_lost");
     if (invocation.log.state === "transport_uncounted") refuse("transport_uncounted");
@@ -168,7 +169,7 @@ export function attribute(input: AttributionInput): AttributionResult {
 export interface GatheredAttribution {
   invocations: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean }>;
   /** The reporter's attempt records: each with its run, retry and physical HAR requests. */
-  records: Array<{ testId: string; runId: string; retry: number; file?: string; line?: number; har: { complete?: boolean; requests?: Array<{ path: string; method?: string; cached?: boolean }> } | null }>;
+  records: Array<{ testId: string; runId: string; unplanned?: boolean; retry: number; file?: string; line?: number; har: { complete?: boolean; requests?: Array<{ path: string; method?: string; cached?: boolean }> } | null }>;
   /** Each attempt's test's bound (A5, A6), by where the test is written; a test with none is all-routes. */
   boundFor: (record: GatheredAttribution["records"][number]) => TestBound | undefined;
   routes: string[];
@@ -193,7 +194,8 @@ export function attributionInputOf(gathered: GatheredAttribution): AttributionIn
           .map((record) => ({
             run: record.runId,
             retry: record.retry,
-            bound: gathered.boundFor(record) ?? { state: "all_routes" as const, cause: "address" as const },
+            // An attempt Peeps never planned is bounded by nothing it selects: all routes, its HAR still checked.
+            bound: (record.unplanned ? undefined : gathered.boundFor(record)) ?? { state: "all_routes" as const, cause: "address" as const },
             requests: record.har?.requests ?? [],
             // No HAR, a partial one, or one with no physical requests read: the check can't pass on it.
             complete: record.har !== null && record.har.complete !== false && record.har.requests !== undefined,
