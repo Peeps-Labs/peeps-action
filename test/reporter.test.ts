@@ -240,3 +240,10 @@ test("the three sets (PQA-3201 A7): the effective plan Playwright will run, and 
     { path: "e2e/shop.spec.ts", titlePath: ["made at run time"], project: "chromium", repeat: 3, status: "passed", expectedStatus: "passed", retries: 0 },
   ]);
 });
+
+test("the plan key joins project, path and title path with NUL, and reporter.ts holds no literal NUL byte (git reads it as text)", async () => {
+  const { planKey } = await import("../src/reporter");
+  assert.equal(planKey({ pwProject: "chromium", path: "e2e/a.spec.ts", titlePath: "a › b" }), "chromium\u0000e2e/a.spec.ts\u0000a › b");
+  const { readFile } = await import("node:fs/promises");
+  assert.equal((await readFile(path.join(__dirname, "../src/reporter.ts"))).includes(0), false);
+});

@@ -226,3 +226,26 @@ test("each prepared project carries its harness digests, for the announce's leg;
   const unread = await prepare({ ...base, repository: await localRepository(app), enrich: async () => null }, () => {});
   assert.equal(unread?.projects[0]?.harness, null);
 });
+
+test("suite paths through a symlinked workspace are read repository-relative, as the realpath'd root is (Fable A2 #6)", async (t) => {
+  const { symlink, mkdtemp: mk } = await import("node:fs/promises");
+  const { realpathSync } = await import("node:fs");
+  const { app, sha } = await repository(t);
+  const link = path.join(await mk(path.join(tmpdir(), "peeps-link-")), "ws");
+  await symlink(app, link);
+  const root = realpathSync(app);
+  let suite: unknown;
+  await prepare(
+    {
+      appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: transport(),
+      fingerprint: async (d, p) => fingerprintNextDir(d, p),
+      enrich: async (_d, _p, _fp, extras) => ((suite = extras.suite), null),
+      harness: { ...HARNESS, suite: { config: path.join(link, "playwright.config.ts"), specs: [path.join(link, "e2e/a.spec.ts")], globalSetups: [path.join(link, "setup.ts")] } },
+      states: everyState, writer: 3,
+    },
+    () => {},
+  );
+  const rel = path.relative(await (await localRepository(app)).git("rev-parse", "--show-toplevel").then((s) => realpathSync(s.trim())), root).split(path.sep).join("/");
+  const under = (file: string) => (rel ? `${rel}/${file}` : file);
+  assert.deepEqual(suite, { config: under("playwright.config.ts"), specs: [under("e2e/a.spec.ts")], globalSetups: [under("setup.ts")] });
+});

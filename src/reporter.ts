@@ -114,7 +114,8 @@ export function identityOf(
   };
 }
 
-function key(id: { path: string; titlePath: string; pwProject: string }) {
+/** A plan entry's key: project, path and title path joined by NUL (written as an escape, so git reads this file as text). */
+export function planKey(id: { path: string; titlePath: string; pwProject: string }) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
 
@@ -174,7 +175,7 @@ export default class PeepsCiReporter implements Reporter {
     const planPath = process.env.PEEPS_PLAN_FILE;
     if (!planPath) throw new Error("PEEPS_PLAN_FILE is not set");
     this.plan = JSON.parse(readFileSync(planPath, "utf8")) as PlanFile;
-    for (const entry of this.plan.runs) this.entries.set(key(entry), entry);
+    for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
   }
 
   printsToStdio(): boolean {
@@ -250,7 +251,7 @@ export default class PeepsCiReporter implements Reporter {
     } catch {}
     const rootDir = path.relative(workspace, config.rootDir).split(path.sep).join("/") || ".";
     const tests = suite.allTests().map((t) => identityOf(t, config.rootDir, rootDir));
-    const unique = [...new Map(tests.map((t) => [key(t), t])).values()];
+    const unique = [...new Map(tests.map((t) => [planKey(t), t])).values()];
     const files = [];
     for (const file of new Set(suite.allTests().map((t) => t.location.file))) {
       const bytes = await readFile(file);
@@ -270,7 +271,7 @@ export default class PeepsCiReporter implements Reporter {
     });
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };
-    for (const entry of this.plan.runs) this.entries.set(key(entry), entry);
+    for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
     this.batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
     console.log(`[peeps] attach: reporting ${this.entries.size} run(s) to ${env.peepsUrl}`);
     await this.writeAttachState();
@@ -416,7 +417,7 @@ export default class PeepsCiReporter implements Reporter {
   }
 
   private entryFor(test: TestCase): PlanEntry | null {
-    return this.entries.get(key(identityOf(test, this.rootDirAbs, this.plan.rootDir))) ?? null;
+    return this.entries.get(planKey(identityOf(test, this.rootDirAbs, this.plan.rootDir))) ?? null;
   }
 
   private enqueue(entry: PlanEntry, event: PeepsEvent): void {

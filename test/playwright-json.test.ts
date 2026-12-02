@@ -87,8 +87,10 @@ export default defineConfig({ testDir: "./specs", workers: process.env.CI ? 1 : 
   assert.equal(list.config.workers, 1);
   const projects = Object.fromEntries((list.config.projects ?? []).map((p) => [p.name, p]));
   assert.deepEqual([projects.chromium?.retries, projects.api?.retries], [2, 0]);
-  assert.deepEqual(projects.chromium?.use, { baseURL: "http://localhost:3000", extraHTTPHeaders: { "x-bench": "1" } });
-  assert.deepEqual(projects.api?.use, { baseURL: "http://localhost:4000", extraHTTPHeaders: { "x-bench": "1" } });
+  // Header values as their sha256, never the value (review Fable A2 #8).
+  const headers = { "x-bench": `sha256:${require("node:crypto").createHash("sha256").update("1").digest("hex")}` };
+  assert.deepEqual(projects.chromium?.use, { baseURL: "http://localhost:3000", extraHTTPHeaders: headers });
+  assert.deepEqual(projects.api?.use, { baseURL: "http://localhost:4000", extraHTTPHeaders: headers });
   assert.equal(list.config.configFile, path.join(root, "playwright.config.ts"));
 });
 
