@@ -20,7 +20,7 @@ import type { Fingerprint } from "./fingerprint/rules";
 import { fromWire, toWire, type WireFingerprint } from "./fingerprint/wire";
 import { ROUTE_ENCODER_VERSION } from "./hash";
 import { fingerprintRecording } from "./recording";
-import type { RouteClosures, RouteState } from "./server/bound-types";
+import type { HarnessDigest, RouteClosures, RouteState } from "./server/bound-types";
 import { MAX_BLOB_BYTES, uploadFingerprint, type EvidenceTransport, type Receipt } from "./upload";
 
 /** What records a fingerprint: a change to any of it reads every recording unbound. The codec is the version written. */
@@ -30,6 +30,8 @@ export interface PreparedProject {
   projectId: string;
   collect: Collect;
   receipt: Receipt;
+  /** Its harness digests under its key, for the announce's leg (A7); null when the scan couldn't read the harness. */
+  harness: HarnessDigest[] | null;
 }
 
 export interface PreparedImpact {
@@ -212,11 +214,12 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
   for (const collect of asked) {
     // Version 3 needs Peeps to read it and this action to write it, and every route's state (A9, A10).
     let blob = fingerprintRecording(fingerprint, collect.key);
+    const harness = harnessInput ? harnessDigests(collect.key, harnessInput) : null;
     const codecVersion = Math.min(collect.codecVersion, writer);
     // Each route's state: the caller's, or the scanner's from the same enrichment (A9, A10).
     const states = input.states ?? (enriched?.states ? () => statesOf(enriched!) : undefined);
-    if (closures && enriched && harnessInput && states && codecVersion >= 3) {
-      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
+    if (closures && enriched && harness && states && codecVersion >= 3) {
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness, extraEntities: enriched.traceOnly });
       // Version 3 never costs the upload: one it can't encode, or past the size cap, goes up as version 1 (review opus #7).
       try {
         if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
@@ -227,7 +230,7 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       }
     }
     const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
-    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
+    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt, harness });
   }
   return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null } : null;
 }

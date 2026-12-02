@@ -13,7 +13,7 @@ const IMPURE = /from "(?:node:(?:fs|fs\/promises|child_process|net|http|https|os
 
 const adapters = readdirSync(path.join(root, "reach/adapters")).map((file) => `reach/adapters/${file}`);
 const EVIDENCE = ["evidence/port.ts", "evidence/hash.ts", "evidence/browser/rules.ts", "evidence/fingerprint/rules.ts", "evidence/fingerprint/source-map.ts", "evidence/fingerprint/wire.ts", "evidence/recording.ts", "evidence/codec.ts", "evidence/server/store-reach.ts", "evidence/server/state-guards.ts", "evidence/server/guard-rules.ts", "evidence/server/isolation.ts", "evidence/server/contract.ts"];
-const PURE = [...EVIDENCE, "footprint/rules.ts", "footprint/test-trace.ts", "reach/preflight.ts", "reach/limits.ts", "reach/checkout.ts", "reach/match.ts", "reach/scan.ts", "reach/graph.ts", "reach/walk.ts", "reach/text-graph.ts", "reach/parse.ts", "reach/syntax.ts", "reach/convention.ts", ...adapters];
+const PURE = [...EVIDENCE, "three-sets.ts", "footprint/rules.ts", "footprint/test-trace.ts", "reach/preflight.ts", "reach/limits.ts", "reach/checkout.ts", "reach/match.ts", "reach/scan.ts", "reach/graph.ts", "reach/walk.ts", "reach/text-graph.ts", "reach/parse.ts", "reach/syntax.ts", "reach/convention.ts", ...adapters];
 
 for (const file of PURE) {
   test(`${file} touches no file system, git, Playwright or network`, () => {

@@ -215,3 +215,14 @@ test("the build's route states come back with the prepared impact, for a targete
   );
   assert.deepEqual(impact?.states, states);
 });
+
+test("each prepared project carries its harness digests, for the announce's leg; none when the scan couldn't read the harness (PQA-3201 A7)", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const base = { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], transport: transport(), fingerprint: async (d: string, p: string) => fingerprintNextDir(d, p), harness: HARNESS, writer: 3 };
+  const read = await prepare({ ...base, repository: await localRepository(app), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite) }, () => {});
+  const digests = read?.projects[0]?.harness;
+  assert.ok(digests && digests.length > 0 && digests.some((d) => d.component === "matrix"), JSON.stringify(digests));
+  const unread = await prepare({ ...base, repository: await localRepository(app), enrich: async () => null }, () => {});
+  assert.equal(unread?.projects[0]?.harness, null);
+});

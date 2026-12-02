@@ -88,3 +88,76 @@ test("each batch's completion fields: its effective plan, its terminals and its 
   assert.deepEqual(fields.get("two"), { effective: [b], terminals: [], isolation: [{ ...b, retry: 1, flags: ["reset_first"] }] });
   assert.deepEqual(completionFields(batches, { effective: null, terminals: [terminal], isolation: null }).get("one"), { terminals: [terminal] });
 });
+
+const digests = (a: string) => [
+  { component: "app_start" as const, digest: `${a}000000000000000`.slice(0, 16) },
+  { component: "workers" as const, digest: "1111111111111111" },
+];
+const legInput = {
+  job: "e2e",
+  platform: "linux",
+  arch: "x64",
+  node: "22.11.0",
+  harness: [
+    { projectId: "p1", digests: digests("a") },
+    { projectId: "p2", digests: digests("b") },
+  ],
+};
+
+test("the announce's leg: an opaque hash Peeps reads (16–128 of [A-Za-z0-9_-]), the same whatever order the projects and digests came in (PQA-3201 A7)", async () => {
+  const { legOf } = await import("../src/three-sets");
+  const leg = legOf(legInput);
+  assert.ok(leg && /^[A-Za-z0-9_-]{16,128}$/.test(leg), String(leg));
+  const shuffled = { ...legInput, harness: [...legInput.harness].reverse().map((p) => ({ ...p, digests: [...p.digests].reverse() })) };
+  assert.equal(legOf(shuffled), leg);
+  // A Node patch release is the same leg; a major isn't.
+  assert.equal(legOf({ ...legInput, node: "22.12.1" }), leg);
+  for (const other of [{ job: "e2e-2" }, { platform: "darwin" }, { arch: "arm64" }, { node: "24.0.0" }, { harness: [legInput.harness[0]!, { projectId: "p2", digests: digests("c") }] }]) {
+    assert.notEqual(legOf({ ...legInput, ...other }), leg, JSON.stringify(other));
+  }
+});
+
+test("no leg without every project's harness digests: Peeps infers the leg then, rather than one attempt reading as another leg (PQA-3201 A7)", async () => {
+  const { legOf } = await import("../src/three-sets");
+  assert.equal(legOf({ ...legInput, harness: null }), null);
+  assert.equal(legOf({ ...legInput, harness: [legInput.harness[0]!, { projectId: "p2", digests: null }] }), null);
+  assert.equal(legOf({ ...legInput, harness: [] }), null);
+});
+
+test("the announce's filter: what can leave tests out of this job's full run; a config that shards is the only one this action's command carries (PQA-3201 A7)", async () => {
+  const { filterOf } = await import("../src/three-sets");
+  assert.deepEqual(filterOf({}), []);
+  assert.deepEqual(filterOf({ shard: null }), []);
+  assert.deepEqual(filterOf({ shard: { current: 1, total: 1 } }), []);
+  assert.deepEqual(filterOf({ shard: { current: 2, total: 3 } }), ["shard"]);
+});
+
+/** A two-file suite, as the --list of a config sharding 1/2 lists it, and as the same --list with --shard=1/1. */
+const spec = (file: string): PlaywrightList["suites"][number] => ({
+  title: file,
+  file,
+  specs: [{ title: "works", file, line: 1, tests: [{ projectName: "chromium" }] } as never],
+});
+const whole: PlaywrightList = { config: { projects: [{ name: "chromium" }], shard: { current: 1, total: 1 } }, suites: [spec("a.spec.ts"), spec("b.spec.ts")] };
+const shardOne: PlaywrightList = { config: { projects: [{ name: "chromium" }], shard: { current: 1, total: 2 } }, suites: [spec("a.spec.ts")] };
+
+test("a sharded job announces its own shard's tests, the whole inventory, filter shard and its leg (PQA-3201 A7)", async () => {
+  const { announceSetsOf } = await import("../src/three-sets");
+  const fields = announceSetsOf({ codecVersion: 3, list: shardOne, whole, rootDir: "e2e", leg: "0123456789abcdef0123" });
+  assert.deepEqual(fields.inventory?.map((i) => i.path), ["e2e/a.spec.ts", "e2e/b.spec.ts"]);
+  assert.deepEqual(fields.filter, ["shard"]);
+  assert.equal(fields.leg, "0123456789abcdef0123");
+  // An unsharded job: the inventory is its own list, and nothing filters it.
+  assert.deepEqual(announceSetsOf({ codecVersion: 3, list: whole, whole, rootDir: "e2e", leg: null }), {
+    inventory: inventoryOf(whole, "e2e"),
+    filter: [],
+  });
+});
+
+test("leg and filter go only with the inventory: not below version 3, nor when the whole list couldn't be read or is past Peeps' bounds (PQA-3201 A7)", async () => {
+  const { announceSetsOf } = await import("../src/three-sets");
+  assert.deepEqual(announceSetsOf({ codecVersion: 2, list: shardOne, whole, rootDir: ".", leg: "0123456789abcdef0123" }), {});
+  assert.deepEqual(announceSetsOf({ codecVersion: 3, list: shardOne, whole: null, rootDir: ".", leg: "0123456789abcdef0123" }), {});
+  const huge: PlaywrightList = { config: {}, suites: [{ title: "x", file: "x", specs: [{ title: "t".repeat(THREE_SETS_LIMITS.titlePath + 1), file: "x", line: 1, tests: [{}] } as never] }] };
+  assert.deepEqual(announceSetsOf({ codecVersion: 3, list: huge, whole: huge, rootDir: ".", leg: "0123456789abcdef0123" }), {});
+});

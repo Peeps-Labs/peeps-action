@@ -1517,10 +1517,11 @@ async function prepareImpact(input2, log = say2) {
   const projects = [];
   for (const collect of asked) {
     let blob = fingerprintRecording(fingerprint, collect.key);
+    const harness = harnessInput ? harnessDigests(collect.key, harnessInput) : null;
     const codecVersion = Math.min(collect.codecVersion, writer);
     const states = input2.states ?? (enriched?.states ? () => statesOf(enriched) : void 0);
-    if (closures && enriched && harnessInput && states && codecVersion >= 3) {
-      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
+    if (closures && enriched && harness && states && codecVersion >= 3) {
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness, extraEntities: enriched.traceOnly });
       try {
         if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
         else if ((0, import_node_zlib2.gzipSync)(encodePayload(v3, codecVersion, writer)).length <= MAX_BLOB_BYTES) blob = v3;
@@ -1530,7 +1531,7 @@ async function prepareImpact(input2, log = say2) {
       }
     }
     const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
-    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
+    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt, harness });
   }
   return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null } : null;
 }
@@ -2638,6 +2639,7 @@ async function workspaceResetPath(workspace, specs, options = {}) {
 }
 
 // src/three-sets.ts
+var import_node_crypto6 = require("node:crypto");
 var THREE_SETS_LIMITS = {
   identities: 2e4,
   path: 600,
@@ -2715,6 +2717,22 @@ function completionFields(batches, sets) {
       }
     ])
   );
+}
+function filterOf(config) {
+  return config.shard && config.shard.total > 1 ? ["shard"] : [];
+}
+function legOf(input2) {
+  const harness = input2.harness;
+  if (!harness || harness.length === 0 || harness.some((p) => p.digests === null)) return null;
+  const digests = [...harness].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0).map((p) => [p.projectId, [...p.digests].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
+  const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
+  return (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests])).digest("hex");
+}
+function announceSetsOf(input2) {
+  if (input2.codecVersion < 3 || !input2.whole) return {};
+  const inventory = bounded(inventoryOf(input2.whole, input2.rootDir));
+  if (!inventory) return {};
+  return { inventory, filter: filterOf(input2.list.config), ...input2.leg ? { leg: input2.leg } : {} };
 }
 
 // src/reach/index.ts
@@ -2984,17 +3002,10 @@ async function runReport(env, peeps) {
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
-  const inventory = codecVersion >= 3 ? bounded(inventoryOf(list, rootDir)) : null;
-  if (codecVersion >= 3 && !inventory) console.log("[peeps] not sending the test inventory: it is past what Peeps reads");
-  const announce = {
-    sha: env.sha,
-    jobUrl,
-    baseUrl: process.env.BASE_URL ?? null,
-    tests,
-    files,
-    ...announceFieldsOf(negotiated),
-    ...inventory ? { inventory } : {}
-  };
+  const sharded = filterOf(list.config).length > 0;
+  const whole = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
+  const setsFields = announceSetsOf({ codecVersion, list, whole, rootDir, leg: null });
+  if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
   let fingerprinted;
   const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
   const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list, fingerprintRead) : void 0;
@@ -3010,6 +3021,19 @@ async function runReport(env, peeps) {
       harness: harnessJobOf(env, list, rootDirAbs, specFiles)
     }) : null;
     fingerprinted();
+    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, harness: impact ? impact.projects.map((p) => ({ projectId: p.projectId, digests: p.harness })) : null });
+    if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
+    const announce = {
+      sha: env.sha,
+      jobUrl,
+      baseUrl: process.env.BASE_URL ?? null,
+      tests,
+      files,
+      ...announceFieldsOf(negotiated),
+      ...setsFields,
+      // The leg goes only with the inventory, as `announceSetsOf` says.
+      ...setsFields.inventory && leg ? { leg } : {}
+    };
     let reach = computed;
     let response;
     try {
@@ -3061,21 +3085,21 @@ async function runReport(env, peeps) {
       await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
       return;
     }
-    const grep = await verifiedGrep(env, selected, listed, rootDir);
+    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded);
     if (grep === null) {
       await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
     const workers = typeof list.config.workers === "number" ? list.config.workers : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
   } finally {
     fingerprinted();
     await earlyAmbient;
   }
 }
 var named = (tests) => tests.slice(0, 10).map((test) => `${test.path} \u203A ${test.titlePath}`).join("; ");
-async function verifiedGrep(env, selected, listed, rootDir) {
+async function verifiedGrep(env, selected, listed, rootDir, unshard = false) {
   const fallBack = (why) => {
     console.log(`[peeps] not narrowing, running the full suite: ${why}`);
     return null;
@@ -3089,7 +3113,7 @@ async function verifiedGrep(env, selected, listed, rootDir) {
   if (bytes > MAX_GREP_BYTES) return fallBack(`its grep is ${bytes} bytes, over the limit of ${MAX_GREP_BYTES}`);
   let found;
   try {
-    found = listedTestsOf(await listTests(env, ["--grep", grep, "--no-deps"]), rootDir);
+    found = listedTestsOf(await listTests(env, [...unshard ? [UNSHARD] : [], "--grep", grep, "--no-deps"]), rootDir);
   } catch (error) {
     const why = error.stderr || String(error);
     return fallBack(`Playwright could not list the grep's tests: ${why.slice(0, 500)}`);
@@ -3248,6 +3272,18 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
     if (ok) console.log(`[peeps] recorded what ${job.members.length} test(s) ran`);
   }
 }
+var UNSHARD = "--shard=1/1";
+function selectionArgs(selection) {
+  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, "--", ...selection.files];
+}
+async function wholeList(env) {
+  try {
+    return await listTests(env, [UNSHARD]);
+  } catch (error) {
+    console.log(`[peeps] could not list the whole suite past the config's shard: ${String(error.stderr || error).slice(0, 300)}`);
+    return null;
+  }
+}
 async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, ownsApp = false) {
   const reporterPath = import_node_path17.default.join(__dirname, "reporter.js");
   const reporters = invocation ? invocation.files === null ? "list" : `${reporterPath},list${invocation.blobFile ? ",blob" : ""}` : `${reporterPath},list,html`;
@@ -3265,9 +3301,7 @@ async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {},
   }
   const configPath = capture?.configPath ?? env.configPath;
   if (configPath) args.push("--config", configPath);
-  if (selection) {
-    args.push("--grep", selection.grep, "--", ...selection.files);
-  }
+  if (selection) args.push(...selectionArgs(selection));
   if (invocation) args.push(...invocation.files === null ? ["--grep", "(?!)", "--pass-with-no-tests"] : invocation.files.map(specFilter));
   try {
     return await new Promise((resolve) => {
@@ -3611,7 +3645,7 @@ var import_node_util4 = require("node:util");
 
 // src/appium.ts
 var import_node_child_process7 = require("node:child_process");
-var import_node_crypto7 = require("node:crypto");
+var import_node_crypto8 = require("node:crypto");
 var import_node_fs10 = require("node:fs");
 var import_promises12 = require("node:fs/promises");
 var import_node_os6 = require("node:os");
@@ -3654,7 +3688,7 @@ var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 
 // src/pytest.ts
 var import_node_child_process6 = require("node:child_process");
-var import_node_crypto6 = require("node:crypto");
+var import_node_crypto7 = require("node:crypto");
 var import_node_fs9 = require("node:fs");
 var import_promises11 = require("node:fs/promises");
 var import_node_os5 = require("node:os");
@@ -4019,7 +4053,7 @@ function artifactName(rel, runIdByOutputDir) {
   const flat = (runId ? [runId, ...rest] : [dir, ...rest]).join("-").replace(/[^A-Za-z0-9._-]/g, "_");
   if (flat.length <= 200) return `data/${flat}`;
   const ext = import_node_path20.default.extname(flat);
-  return `data/${(0, import_node_crypto6.createHash)("sha1").update(rel).digest("hex")}${ext}`;
+  return `data/${(0, import_node_crypto7.createHash)("sha1").update(rel).digest("hex")}${ext}`;
 }
 async function* walkOutput(dir, rel = "") {
   let entries;
@@ -4527,7 +4561,7 @@ function stopOnSignal() {
 }
 async function writeWrapperConfig(configPath, options) {
   const ts = /\.[cm]?ts$/.test(configPath);
-  const wrapper = import_node_path21.default.join(import_node_path21.default.dirname(configPath), `.peeps-${(0, import_node_crypto7.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
+  const wrapper = import_node_path21.default.join(import_node_path21.default.dirname(configPath), `.peeps-${(0, import_node_crypto8.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
   const source = [
     "// Written by peeps-action for this run and removed after it; never committed.",
     'import { createRequire } from "node:module";',
@@ -5461,7 +5495,7 @@ ${output.slice(-2e3)}`);
 
 // src/tools.ts
 var import_node_child_process9 = require("node:child_process");
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var import_node_fs12 = require("node:fs");
 var import_promises15 = require("node:fs/promises");
 var import_node_os9 = require("node:os");
@@ -5869,7 +5903,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   }
   if (hashing.outOfTime()) return { kind: "file", sha256: null, reason: "time budget for digests spent" };
   try {
-    const hash = (0, import_node_crypto8.createHash)("sha256");
+    const hash = (0, import_node_crypto9.createHash)("sha256");
     for await (const chunk of (0, import_node_fs12.createReadStream)(abs)) hash.update(chunk);
     return { kind: "file", sha256: hash.digest("hex") };
   } catch (error) {
@@ -6718,7 +6752,7 @@ function playwrightJob(env) {
 }
 
 // src/attach.ts
-var import_node_crypto9 = require("node:crypto");
+var import_node_crypto10 = require("node:crypto");
 var import_promises17 = require("node:fs/promises");
 var import_node_os10 = require("node:os");
 var import_node_path25 = __toESM(require("node:path"));
@@ -6763,11 +6797,11 @@ return { default: withPeeps };
 `;
 }
 async function runAttachStart(env) {
-  const stateDir = import_node_path25.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), `peeps-attach-${(0, import_node_crypto9.randomUUID)()}`);
+  const stateDir = import_node_path25.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), `peeps-attach-${(0, import_node_crypto10.randomUUID)()}`);
   await (0, import_promises17.mkdir)(stateDir, { recursive: true, mode: 448 });
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
-  const configPath = import_node_path25.default.join(dir, `.peeps-attach-${(0, import_node_crypto9.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
+  const configPath = import_node_path25.default.join(dir, `.peeps-attach-${(0, import_node_crypto10.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
   const reporterPath = import_node_path25.default.join(__dirname, "reporter.js");
   try {
     await (0, import_promises17.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {

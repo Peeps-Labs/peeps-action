@@ -39,7 +39,7 @@ import { runInvocation } from "./evidence/server/lifecycle";
 import { attemptIsolation, confinedBy, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
 import type { RouteState } from "./evidence/server/bound-types";
 import { workspaceResetPath } from "./evidence/server/reset-route";
-import { bounded, completionFields, inventoryOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
+import { announceSetsOf, completionFields, filterOf, legOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
 import { peepsTransport, uploadEvidence } from "./evidence/upload";
 import { computeReach } from "./reach";
 import { localRepository } from "./reach/git";
@@ -162,18 +162,13 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
   // The negotiated codec (the highest a project's Peeps reads and this action writes): version 3
   // sends the three sets (A7) and collects per-attempt isolation evidence (A11).
   const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
-  // Every test the repository's own config discovers, unfiltered; past Peeps' bounds, none.
-  const inventory = codecVersion >= 3 ? bounded(inventoryOf(list, rootDir)) : null;
-  if (codecVersion >= 3 && !inventory) console.log("[peeps] not sending the test inventory: it is past what Peeps reads");
-  const announce = {
-    sha: env.sha,
-    jobUrl,
-    baseUrl: process.env.BASE_URL ?? null,
-    tests,
-    files,
-    ...announceFieldsOf(negotiated),
-    ...(inventory ? { inventory } : {}),
-  };
+  // A config that shards lists its own shard: the announce's tests stay that shard's, Peeps
+  // plans from them, and a targeted run's selection isn't sharded again (`selectionArgs`).
+  const sharded = filterOf(list.config).length > 0;
+  // Every test the repository's own config discovers, unfiltered (its shard lifted); past Peeps' bounds, none.
+  const whole = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
+  const setsFields = announceSetsOf({ codecVersion, list, whole, rootDir, leg: null });
+  if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
   // Only when Peeps asked: the head build's fingerprint, whose receipt the announce cites.
   // The ambient run (its reset, start, global setup and stop) runs beside the fingerprint and the announce.
   // The fingerprint reads `.next`, so the early ambient app waits for it (its reset needn't).
@@ -194,6 +189,20 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
         })
       : null;
     fingerprinted();
+    // The leg Peeps groups this job's attempts by: from every recorded project's harness digests, or none.
+    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, harness: impact ? impact.projects.map((p) => ({ projectId: p.projectId, digests: p.harness })) : null });
+    if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
+    const announce = {
+      sha: env.sha,
+      jobUrl,
+      baseUrl: process.env.BASE_URL ?? null,
+      tests,
+      files,
+      ...announceFieldsOf(negotiated),
+      ...setsFields,
+      // The leg goes only with the inventory, as `announceSetsOf` says.
+      ...(setsFields.inventory && leg ? { leg } : {}),
+    };
     let reach = computed;
     let response: BatchResponse;
     try {
@@ -258,14 +267,14 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
       return;
     }
-    const grep = await verifiedGrep(env, selected, listed, rootDir);
+    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded);
     if (grep === null) {
       await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
     const workers = typeof (list.config as { workers?: unknown }).workers === "number" ? ((list.config as { workers: number }).workers) : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...(sharded ? { unshard: true } : {}) }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
   } finally {
     fingerprinted();
     // Whatever ended this, the early ambient run's app stops before the job goes on.
@@ -287,6 +296,8 @@ async function verifiedGrep(
   selected: PlannedTest[],
   listed: Array<PlannedTest & GrepTarget>,
   rootDir: string,
+  /** The config shards: the grep's list lifts it, as the run will (`selectionArgs`). */
+  unshard = false,
 ): Promise<string | null> {
   const fallBack = (why: string) => {
     console.log(`[peeps] not narrowing, running the full suite: ${why}`);
@@ -302,7 +313,7 @@ async function verifiedGrep(
   let found: Array<PlannedTest & GrepTarget>;
   try {
     // `--no-deps`: otherwise a dependency project is listed whole, whatever the grep says. The run keeps its dependencies.
-    found = listedTestsOf(await listTests(env, ["--grep", grep, "--no-deps"]), rootDir);
+    found = listedTestsOf(await listTests(env, [...(unshard ? [UNSHARD] : []), "--grep", grep, "--no-deps"]), rootDir);
   } catch (error) {
     // Its stderr, if it got that far: the error's own message repeats the whole command.
     const why = (error as { stderr?: string }).stderr || String(error);
@@ -337,7 +348,7 @@ export async function executeAndReport(
     rootDir: string;
     runs: PlanFile["runs"];
     batches: Array<{ batchId: string; batchNumber: number }>;
-    selection?: { files: string[]; grep: string };
+    selection?: Selection;
     /** Run mode: the Peeps environment's variables (`environment.ts`). */
     extraEnv?: Record<string, string>;
     /** Peeps narrowed this pull request run (`narrow.ts`). */
@@ -530,11 +541,42 @@ async function recordEvidence(
   }
 }
 
+/** The tests Playwright runs: Peeps' grep and files; `unshard` when the config shards and Peeps chose from this shard. */
+export interface Selection {
+  files: string[];
+  grep: string;
+  unshard?: boolean;
+}
+
+/** Lifts a config's shard: Playwright's CLI wins over its config. */
+const UNSHARD = "--shard=1/1";
+
+/**
+ * A selection's arguments. `--grep` before `--`, then the file list. The paths come from Peeps'
+ * plan, so without the separator an entry like `--config=whatever.ts` survives the path math
+ * unchanged and reaches Playwright as an OPTION rather than a file. Everything after `--` is a
+ * positional argument. A sharding config's selection runs whole: Peeps chose it from this
+ * shard's tests, and Playwright would shard it again, running some of them.
+ */
+export function selectionArgs(selection: Selection): string[] {
+  return [...(selection.unshard ? [UNSHARD] : []), "--grep", selection.grep, "--", ...selection.files];
+}
+
+/** The repository config's whole `--list`, its shard lifted; null when Playwright couldn't list it. */
+async function wholeList(env: RunnerEnv): Promise<PlaywrightList | null> {
+  try {
+    return await listTests(env, [UNSHARD]);
+  } catch (error) {
+    console.log(`[peeps] could not list the whole suite past the config's shard: ${String((error as { stderr?: string }).stderr || error).slice(0, 300)}`);
+    return null;
+  }
+}
+
 async function runPlaywright(
   env: RunnerEnv,
   planFile: string,
   reportDir: string,
-  selection?: { files: string[]; grep: string },
+  selection?: Selection,
   extraEnv: Record<string, string> = {},
   narrowed = false,
   collectFootprints = false,
@@ -561,13 +603,7 @@ async function runPlaywright(
   }
   const configPath = capture?.configPath ?? env.configPath;
   if (configPath) args.push("--config", configPath);
-  if (selection) {
-    // `--grep` before `--`, then the file list. The paths come from Peeps'
-    // plan, so without the separator an entry like `--config=whatever.ts`
-    // survives the path math unchanged and reaches Playwright as an OPTION
-    // rather than a file. Everything after `--` is a positional argument.
-    args.push("--grep", selection.grep, "--", ...selection.files);
-  }
+  if (selection) args.push(...selectionArgs(selection));
   // Ambient runs no test, though its global setup and teardown run; a run runs its test files.
   // No `--` before the filter: Playwright (1.63) ignores file filters after it. It starts with `^`, so it's never read as an option.
   if (invocation) args.push(...(invocation.files === null ? ["--grep", "(?!)", "--pass-with-no-tests"] : invocation.files.map(specFilter)));

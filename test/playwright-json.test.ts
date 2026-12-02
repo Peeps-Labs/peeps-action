@@ -107,3 +107,30 @@ export default defineConfig({ testDir: "./specs", globalSetup: ["./setup-a.ts", 
   assert.deepEqual(list.config.globalSetups, [path.join(root, "setup-a.ts"), path.join(root, "setup-b.ts")]);
   assert.deepEqual(list.config.globalTeardowns, [path.join(root, "teardown.ts")]);
 });
+
+test("a config that shards: its --list holds its own shard, a --shard=1/1 list the whole suite, and a targeted run's selection isn't sharded again (PQA-3201 A7)", async (t) => {
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-shard-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(modules, path.join(root, "node_modules"), "dir");
+  await mkdir(path.join(root, "specs"));
+  await writeFile(path.join(root, "playwright.config.ts"), `import { defineConfig } from "@playwright/test";\nexport default defineConfig({ testDir: "./specs", fullyParallel: true, shard: { current: 1, total: 2 } });\n`);
+  for (const name of ["a", "b", "c", "d"]) {
+    await writeFile(path.join(root, "specs", `${name}.spec.ts`), `import { test } from "@playwright/test";\ntest("${name} one", async () => {});\ntest("${name} two", async () => {});\n`);
+  }
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root });
+  const { announceSetsOf } = await import("../src/three-sets");
+  const { plannedTestsOf, selectionArgs } = await import("../src/report");
+  const list = await listTests(env);
+  const whole = await listTests(env, ["--shard=1/1"]);
+  const tests = plannedTestsOf(list, ".");
+  const fields = announceSetsOf({ codecVersion: 3, list, whole, rootDir: ".", leg: null });
+  assert.equal(tests.length, 4, "the announce: this shard's tests only");
+  assert.equal(fields.inventory?.length, 8, "the inventory: every test the config discovers");
+  assert.deepEqual(fields.filter, ["shard"]);
+  const inventory = new Set(fields.inventory!.map((i) => `${i.path} › ${i.titlePath.join(" › ")}`));
+  assert.ok(tests.every((t) => inventory.has(`${t.path} › ${t.titlePath}`)));
+  // The selection Peeps hands a sharded leg runs whole: Playwright would shard it again otherwise.
+  assert.deepEqual(selectionArgs({ files: ["a.spec.ts"], grep: "^x$", unshard: true }), ["--shard=1/1", "--grep", "^x$", "--", "a.spec.ts"]);
+  assert.deepEqual(selectionArgs({ files: ["a.spec.ts"], grep: "^x$" }), ["--grep", "^x$", "--", "a.spec.ts"]);
+});

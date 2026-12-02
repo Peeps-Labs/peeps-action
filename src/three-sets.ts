@@ -5,6 +5,9 @@
  * negotiated codec is 3 or more. A list past Peeps' bounds is not sent, since Peeps would read
  * it as none. Pure; the reporter and `report.ts` build and send them.
  */
+import { createHash } from "node:crypto";
+
+import type { HarnessDigest } from "./evidence/server/bound-types";
 import type { PlaywrightList, PlaywrightSuite } from "./inventory";
 
 /** One test execution's identity, as Peeps' `hashIdentityToken` keys it. */
@@ -165,4 +168,70 @@ export function completionFields(
       },
     ]),
   );
+}
+
+/**
+ * What can leave tests out of a job's full run (Peeps' `PLAYWRIGHT_FILTERS`, BUILD-PLAN §10).
+ * Peeps then reads a full run's required coverage as unchecked, never a failure.
+ */
+export type PlaywrightFilter = "grep" | "grep_invert" | "shard" | "last_failed" | "only_changed" | "project";
+
+/**
+ * The announce's `filter`: what this job's command leaves out. The action writes that command
+ * itself and adds no filter of the repository's, so only a config that shards leaves tests out
+ * (its `--list` and its run hold its own shard). A targeted run's `--grep` is Peeps' own list.
+ */
+export function filterOf(config: { shard?: { current: number; total: number } | null }): PlaywrightFilter[] {
+  return config.shard && config.shard.total > 1 ? ["shard"] : [];
+}
+
+/** What makes a job one leg of its workflow, as `legOf` hashes it. */
+export interface LegInput {
+  /** `GITHUB_JOB`. */
+  job: string;
+  /** `process.platform` and `process.arch`: the runner's OS and architecture. */
+  platform: string;
+  arch: string;
+  /** `process.versions.node`: its major counts. */
+  node: string;
+  /** Each recorded project's harness digests; null (or a project's null) when the scan couldn't read them. */
+  harness: ReadonlyArray<{ projectId: string; digests: readonly HarnessDigest[] | null }> | null;
+}
+
+/**
+ * The announce's `leg` (BUILD-PLAN §10): a hash of the job name, the runner's OS and
+ * architecture, Node's major and the harness digest set, in an order that doesn't depend on
+ * how they came. Peeps groups a run's attempts by it. Without every project's digests there is
+ * none: an attempt whose scan failed would read as another leg, and Peeps infers the leg then.
+ * The digests are HMACs under each project's key, so the hash shows nothing of the harness.
+ */
+export function legOf(input: LegInput): string | null {
+  const harness = input.harness;
+  if (!harness || harness.length === 0 || harness.some((p) => p.digests === null)) return null;
+  const digests = [...harness]
+    .sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0))
+    .map((p) => [p.projectId, [...p.digests!].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
+  const major = input.node.replace(/^v/, "").split(".")[0] ?? "";
+  return createHash("sha256").update(JSON.stringify(["leg", 1, input.job, input.platform, input.arch, major, digests])).digest("hex");
+}
+
+/**
+ * The announce's three-sets fields (A7): the inventory from the whole list (the repository
+ * config's discovery, with a sharding config's shard lifted), what filters this job's own
+ * list, and its leg. Leg and filter go only with the inventory, and none goes below version 3
+ * or when the whole list couldn't be read or is past Peeps' bounds.
+ */
+export function announceSetsOf(input: {
+  codecVersion: number;
+  /** The job's own `--list`: a sharding config's holds its own shard. */
+  list: PlaywrightList;
+  /** The same `--list` with `--shard=1/1`, or `list` itself when nothing shards it; null when it couldn't be read. */
+  whole: PlaywrightList | null;
+  rootDir: string;
+  leg: string | null;
+}): { inventory?: TestIdentity[]; filter?: PlaywrightFilter[]; leg?: string } {
+  if (input.codecVersion < 3 || !input.whole) return {};
+  const inventory = bounded(inventoryOf(input.whole, input.rootDir));
+  if (!inventory) return {};
+  return { inventory, filter: filterOf(input.list.config), ...(input.leg ? { leg: input.leg } : {}) };
 }
