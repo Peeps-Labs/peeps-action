@@ -40,6 +40,7 @@ interface Ctx {
 }
 
 const MAX = 64;
+const HOST_HEADERS = /^(?:x-forwarded-host|x-forwarded-proto|forwarded|host)$/i;
 const MAX_DEPTH = 8;
 const UNKNOWN: PValue = { kind: "unknown" };
 /** A field read from something the trace can't read: unprovable, never a computed leaf. */
@@ -56,6 +57,8 @@ export class Producers {
   private files: Set<string>;
   /** Every module a trace went through: a producer of what the test follows. */
   touched = new Set<string>();
+  /** A trace read a forwarded or host header: its origin is the producing request's, not proven own. */
+  hostRead = false;
 
   constructor(private input: ProducerInput) {
     this.files = new Set(input.files);
@@ -329,6 +332,11 @@ export class Producers {
       const object = callee.expression;
       // A JSON response's body.
       if (method === "json" && ts.isIdentifier(object) && (object.text === "NextResponse" || object.text === "Response")) return node.arguments[0] ? this.evaluate(node.arguments[0], ctx) : [UNKNOWN];
+      // `req.headers.get("x-forwarded-host")`: the origin is whatever the producing request said.
+      if (method === "get" && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) && HOST_HEADERS.test(node.arguments[0].text)) {
+        this.hostRead = true;
+        return [UNKNOWN];
+      }
       if (method === "toLowerCase" || method === "toUpperCase" || method === "trim" || method === "toString") return this.evaluate(object, ctx).map((v) => (v.kind === "str" ? v : UNKNOWN));
       // An element of an array: find, filter, at, sort, slice keep elements; filter and friends keep the array.
       if (["find", "findLast", "at", "pop", "shift"].includes(method)) return this.elements(this.evaluate(object, ctx));

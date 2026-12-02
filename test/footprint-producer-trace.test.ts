@@ -181,3 +181,34 @@ test("maybe", async ({ request }) => {
   });
   assert.ok(verified(got.get("maybe")).includes("/c/auth/single-use-link/verify"));
 });
+
+test("a followed address whose producer reads the forwarded host is all-routes (response) when the test sends one; inspecting it stays bounded", () => {
+  const forwardedApp = {
+    "lib/public-origin.ts": 'export function publicOrigin(req) { const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host"); return host ? `https://${host}` : new URL(req.url).origin; }\n',
+  };
+  const tree = { ...APP, ...forwardedApp };
+  const read = (file: string) => {
+    const all: Record<string, string> = { ...tree, "bench-tests/fixtures.ts": FIXTURES, ...specs };
+    const text = all[file];
+    if (text === undefined) throw new Error(`ENOENT ${file}`);
+    return text;
+  };
+  const specs: Record<string, string> = {
+    "bench-tests/fwd2.spec.ts": spec(`test("follows a forwarded link", async ({ page, request }) => {
+  const held = await (await request.post("/api/lab/reserve", { headers: { "x-forwarded-host": "evil.example.com" } })).json();
+  await page.goto(held.deviceUrl);
+});
+test("inspects a forwarded link", async ({ request }) => {
+  const held = await (await request.post("/api/lab/reserve", { headers: { "x-forwarded-host": "evil.example.com" } })).json();
+  expect(held.deviceUrl).toContain("evil.example.com");
+});
+test("follows an own-host link", async ({ page, request }) => {
+  const held = await (await request.post("/api/lab/reserve")).json();
+  await page.goto(held.deviceUrl);
+});`),
+  };
+  const got = new Map(testBounds({ files: [...Object.keys(tree), "bench-tests/fixtures.ts", ...Object.keys(specs)], read, specs: Object.keys(specs), appRoots: [""] }).map((r) => [r.title, r]));
+  assert.deepEqual(got.get("follows a forwarded link")?.bound, { state: "all_routes", cause: "response" });
+  assert.deepEqual(verified(got.get("inspects a forwarded link")), ["/api/lab/reserve"]);
+  assert.ok(verified(got.get("follows an own-host link")).includes("/lab/device/:id"));
+});

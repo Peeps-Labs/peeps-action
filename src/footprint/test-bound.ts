@@ -299,10 +299,13 @@ type Value =
 
 /** The producer side of a trace: a response's field as the strings the app can put there, or null. */
 export interface Tracer {
-  resolve(path: string, verb: string, fields: string[]): string[] | null;
+  resolve(path: string, verb: string, fields: string[]): { texts: string[]; readsHost: boolean } | null;
 }
 
 let tracer: Tracer | null = null;
+/** The test being read sends a forwarded or host header: a host-reading producer's origin isn't proven own. */
+let sendsForwarded = false;
+const FORWARDING = /["'`]?(?:x-forwarded-host|x-forwarded-proto|forwarded|host)["'`]?\s*:/i;
 
 const REQUESTER = /(?:^|\.)request$|Request$|^api|Context$/i;
 
@@ -312,9 +315,12 @@ function textsOf(values: Value[]): Array<{ text: string; proven: boolean }> | nu
   for (const v of values) {
     if (v.kind === "string") out.push({ text: v.text, proven: v.proven === true });
     else if (v.kind === "response") {
-      const texts = tracer?.resolve(v.path, v.verb, v.fields) ?? null;
-      if (texts === null) return null;
-      out.push(...texts.map((text) => ({ text, proven: true })));
+      const resolved = tracer?.resolve(v.path, v.verb, v.fields) ?? null;
+      if (resolved === null) return null;
+      // FINAL §3.2: the origin is proved from the producing request's headers. A test that sends a
+      // forwarded host can make a host-reading producer point anywhere, so following it isn't bounded.
+      if (resolved.readsHost && sendsForwarded) return null;
+      out.push(...resolved.texts.map((text) => ({ text, proven: true })));
     } else return null;
   }
   return out;
@@ -682,6 +688,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
   const routes = appGraph(input, producers);
   tracer = {
     resolve(p, verb, fields) {
+      producers.hostRead = false;
       const handlers = routes.filter((r) => /(?:^|\/)route\.[cm]?[jt]sx?$/.test(r.file) && surfaceMeetsFetched(r.pattern, p));
       if (handlers.length === 0) return null;
       let values = handlers.flatMap((r) => producers.handlerBodies(r.file, verb));
@@ -698,7 +705,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
         else if (v.kind === "unknown" && !v.parent) texts.push("${x}");
         else return null;
       }
-      return [...new Set(texts)];
+      return { texts: [...new Set(texts)], readsHost: producers.hostRead };
     },
   };
   const files = new Set(input.files);
@@ -754,6 +761,17 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
     const source = parse(spec, text);
     if (!source) continue;
     const fixtures = fixtureSeeds(spec, source, resolver, input.read);
+    const fixtureText = source.statements
+      .filter(ts.isImportDeclaration)
+      .map((st) => (ts.isStringLiteral(st.moduleSpecifier) ? resolver.resolve(spec, st.moduleSpecifier.text) : null))
+      .map((file) => {
+        try {
+          return file ? input.read(file) : "";
+        } catch {
+          return "";
+        }
+      })
+      .join("\n");
     // `test` is whatever the spec imports under that name.
     const testNames = new Set(["test"]);
     for (const statement of source.statements) {
@@ -828,6 +846,10 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
           merge(collected, fixtures);
           merge(collected, hooksOf(scope));
           producers.touched.clear();
+          // The headers this test can send: its body, the spec's helpers it names, and its fixtures.
+          const bodyText = call.fn.body.getText(source);
+          const helpers = source.statements.filter((st) => ts.isFunctionDeclaration(st) && st.name && bodyText.includes(st.name.text)).map((st) => st.getText(source));
+          sendsForwarded = [bodyText, ...helpers, fixtureText].some((t) => FORWARDING.test(t));
           collect(call.fn.body, scope.env, collected);
           const title = ts.isStringLiteralLike(call.title) ? call.title.text : call.title.getText(source).slice(1, -1);
           const bound = boundOf(collected);
