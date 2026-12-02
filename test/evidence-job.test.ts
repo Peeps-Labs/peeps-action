@@ -196,7 +196,7 @@ test("the v3 fingerprint says whether Next itself serves the app: the app-start,
   const world = async (harness: import("../src/evidence/job").HarnessJob) => {
     const sink = transport();
     const lines: string[] = [];
-    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness, states: everyState, writer: 3 }, (line) => lines.push(line));
+    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness, states: everyState, writer: 3, legParts: { job: "e2e", platform: "linux", arch: "x64", node: "22.1.0" } }, (line) => lines.push(line));
     const blob = decodePayload(gunzipSync(sink.sent[0]!.bytes));
     assert.ok(blob.kind === "fingerprint" && "routes" in blob, lines.join("\n"));
     return blob.kind === "fingerprint" ? blob.closedWorld : undefined;
