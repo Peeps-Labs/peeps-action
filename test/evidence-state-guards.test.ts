@@ -433,3 +433,53 @@ test("membership: a namespace re-export of the registry makes every key unprovab
   };
   assert.equal(lateOf(files), true);
 });
+
+// S4b review (sol blocker 5): a reset is total only when every path that answers success clears
+// every registry prefix the program knows; otherwise it isn't, and the state says why.
+const resetState = (files: Record<string, string>) =>
+  routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...files }))[0]!;
+const resetRoute = (body: string) => ({ "app/api/bench/test-reset/route.ts": `import { resetProcessState } from "@/lib/process-state";\n${body}` });
+
+test("a reset that answers 200 whether or not it reset isn't total; a guard that answers an error first is", () => {
+  const conditional = resetState(resetRoute(`export async function POST(req: Request) {\n  if (req.headers.get("x-really")) resetProcessState();\n  return Response.json({ ok: true });\n}\n`));
+  assert.equal(conditional.totalReset, undefined);
+  assert.match(conditional.notTotal ?? "", /condition/);
+  const shortCircuit = resetState(resetRoute(`export async function POST(req: Request) {\n  req.headers.get("x-really") && resetProcessState();\n  return Response.json({ ok: true });\n}\n`));
+  assert.equal(shortCircuit.totalReset, undefined);
+  const earlyOk = resetState(resetRoute(`export async function POST(req: Request) {\n  if (req.headers.get("x-skip")) return Response.json({ ok: true });\n  resetProcessState();\n  return Response.json({ ok: true });\n}\n`));
+  assert.equal(earlyOk.totalReset, undefined, "an earlier success answer skips the reset");
+  const helper = resetState(resetRoute(`function maybe(req: Request) { if (req.headers.get("x")) resetProcessState(); }\nexport async function POST(req: Request) {\n  maybe(req);\n  return Response.json({ ok: true });\n}\n`));
+  assert.equal(helper.totalReset, undefined, "a helper that resets on a condition");
+  // The bench's own: an error answer first, then the reset on the only success path.
+  const guarded = resetState(resetRoute(`export async function POST(req: Request) {\n  if (!req.headers.get("x-token")) return Response.json({ error: "no" }, { status: 404 });\n  return Response.json({ cleared: resetProcessState() });\n}\n`));
+  assert.equal(guarded.totalReset, true);
+  assert.equal(resetState({}).totalReset, true, "the bench's reset route");
+});
+
+test("a reset that drops only some of the slots it iterates, on a condition other than the registry's own prefix, isn't total", () => {
+  const registry = (loop: string) => ({
+    "lib/process-state.ts": `const PREFIX = "peeps-bench.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function processState<T>(name: string, create: () => T): T { return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\nexport function resetProcessState(): string[] {\n  for (const key of Object.getOwnPropertySymbols(slots)) {\n${loop}\n  }\n  return [];\n}\n`,
+  });
+  assert.equal(resetState(registry(`    if (Math.random() > 0.5) delete slots[key];`)).totalReset, undefined);
+  assert.equal(resetState(registry(`    if (String(key).includes("keep")) continue;\n    delete slots[key];`)).totalReset, undefined);
+  assert.equal(resetState(registry(`    const name = Symbol.keyFor(key);\n    if (!name?.startsWith(PREFIX)) continue;\n    delete slots[key];`)).totalReset, true, "the registry's own prefix filter");
+  assert.equal(resetState(registry(`    delete slots[key];`)).totalReset, true, "every slot");
+});
+
+test("a reset that clears one registry prefix while a second prefix's store survives isn't total, and says which prefix survives", () => {
+  const other = {
+    "lib/other-state.ts": `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function otherState<T>(name: string, create: () => T): T { return (slots[Symbol.for("other." + name)] ??= create()) as T; }\n`,
+    "app/api/other/route.ts": `import { otherState } from "@/lib/other-state";\nexport function POST() { otherState("tally", () => ({ n: 0 })).n++; return new Response(""); }\n`,
+  };
+  const state = resetState(other);
+  assert.equal(state.totalReset, undefined);
+  assert.match(state.notTotal ?? "", /other\./);
+});
+
+// S4b review (sol blocker 4), the guard side: a registry peek() whose body bumps a module counter trips shared state.
+test("a registry peek() that bumps a module-level audit counter trips shared_state; the plain read doesn't", () => {
+  const registry = `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nconst audit = { reads: 0 };\nexport function get<T>(name: string, create: () => T): T { return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\nexport function peek<T>(name: string): T | undefined { audit.reads++; return slots[Symbol.for(PREFIX + name)] as T | undefined; }\nexport function quiet<T>(name: string): T | undefined { return slots[Symbol.for(PREFIX + name)] as T | undefined; }\n`;
+  const flags = (fn: string) => one({ "lib/reg.ts": registry, "app/api/x/route.ts": `import { ${fn} } from "@/lib/reg";\nexport function GET() { return Response.json({ d: ${fn}<{ t: string }>("draft")?.t }); }\n` }, "app/api/x/route.ts");
+  assert.ok(flags("peek")!.includes("shared_state"), JSON.stringify(flags("peek")));
+  assert.ok(!flags("quiet")!.includes("shared_state"), JSON.stringify(flags("quiet")));
+});
