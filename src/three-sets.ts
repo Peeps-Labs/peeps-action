@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 
 import { ISOLATION_FLAGS, type HarnessDigest } from "./evidence/server/bound-types";
+import { canonical } from "./evidence/harness";
 import type { PlaywrightList, PlaywrightSuite } from "./inventory";
 
 /** One test execution's identity, as Peeps' `hashIdentityToken` keys it. */
@@ -330,8 +331,16 @@ export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): 
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
   const key = read("leg-key");
   if (key) return { parts: { key: hash(key) }, ambiguous: null };
-  const matrix = read("leg-matrix");
-  const parts = matrix && matrix !== "null" ? { matrix: hash(matrix) } : {};
+  // The entry's values, canonical (keys sorted): the runner's text of them, its key order or spacing, moves no leg.
+  const matrixText = read("leg-matrix");
+  let matrixValue: unknown = null;
+  try {
+    matrixValue = matrixText ? JSON.parse(matrixText) : null;
+  } catch {
+    return { parts: {}, ambiguous: "a matrix the action couldn't read; give it a leg-key" };
+  }
+  const isEmpty = matrixValue === null || (typeof matrixValue === "object" && !Array.isArray(matrixValue) && Object.keys(matrixValue).length === 0);
+  const parts = isEmpty ? {} : { matrix: hash(canonical(matrixValue)) };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
   const ref = read("leg-workflow-ref");

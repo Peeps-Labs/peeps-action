@@ -67,3 +67,15 @@ test("action.yml declares the hidden inputs with the runner-evaluated defaults, 
   assert.match(yml, /leg-workflow-ref:[\s\S]*?default: "\$\{\{ job\.workflow_ref \}\}"/);
   assert.match(yml, /leg-key:/);
 });
+
+// Review round 1 (sol B2, Opus N1, N6): the leg is the entry's values, not the runner's text of them.
+test("the matrix is hashed in canonical form: reordered keys, nested or not, and other whitespace are the same leg; {} is no matrix; JSON the action can't parse is ambiguous", () => {
+  const leg = (matrix: string) => matrixLegOf(env({ "INPUT_LEG-MATRIX": matrix, "INPUT_LEG-JOB-TOTAL": "2" }));
+  const a = leg('{\n  "browser": "chromium",\n  "os": { "name": "linux", "arch": "x64" }\n}');
+  const b = leg('{"os":{"arch":"x64","name":"linux"},"browser":"chromium"}');
+  assert.equal(a.ambiguous, null);
+  assert.deepEqual(a.parts, b.parts);
+  assert.notDeepEqual(a.parts, leg('{"os":{"arch":"arm64","name":"linux"},"browser":"chromium"}').parts);
+  for (const none of ["{}", " { } ", "  null  ", "null\n", ""]) assert.deepEqual(matrixLegOf(env({ "INPUT_LEG-MATRIX": none, "INPUT_LEG-JOB-TOTAL": "1" })), { parts: {}, ambiguous: null }, JSON.stringify(none));
+  assert.match(leg("{not json").ambiguous ?? "", /matrix/);
+});

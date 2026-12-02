@@ -1129,7 +1129,112 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
 }
 
 // src/three-sets.ts
+var import_node_crypto4 = require("node:crypto");
+
+// src/evidence/hash.ts
 var import_node_crypto3 = require("node:crypto");
+var ROUTE_ENCODER_VERSION = 1;
+var KEY_BYTES = 32;
+var ID_HEX = 32;
+var SEGMENT_HEX = 16;
+var KINDS = /* @__PURE__ */ new Set(["fn", "file", "css", "out", "store"]);
+function parseProjectKey(text2) {
+  if (typeof text2 !== "string") return null;
+  if (/^[0-9a-f]{64}$/.test(text2)) return Buffer.from(text2, "hex");
+  if (!/^[A-Za-z0-9_-]+$/.test(text2)) return null;
+  const key = Buffer.from(text2, "base64url");
+  return key.length === KEY_BYTES && key.toString("base64url") === text2 ? key : null;
+}
+function keyedId(key, kind, value) {
+  return (0, import_node_crypto3.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
+}
+function segmentId(key, segment) {
+  return (0, import_node_crypto3.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
+}
+function tokenOf(key, plain) {
+  const table = /^(table:[rw]):(.+)$/s.exec(plain);
+  if (table) return `${table[1]}:${keyedId(key, "table", table[2])}`;
+  const colon = plain.indexOf(":");
+  const kind = plain.slice(0, colon);
+  const rest = plain.slice(colon + 1);
+  if (kind === "route") return `route:${encodeMatcher(key, rest)}`;
+  if (colon < 1 || !KINDS.has(kind)) throw new Error(`No token kind for ${kind || "an unnamed key"}`);
+  return `${kind}:${keyedId(key, kind, rest)}`;
+}
+function identityToken(key, identity2) {
+  return `test:${keyedId(key, "test", JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]))}`;
+}
+function pathToken(key, path26) {
+  return `route:${encodePath(key, path26)}`;
+}
+function segmentsOf(route) {
+  return route.split("/").map((raw) => raw.split(";", 1)[0]).filter((segment) => segment !== "").map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return ":id";
+    }
+  });
+}
+function encodeMatcher(key, route) {
+  const out = segmentsOf(route).map((segment) => {
+    if (segment === "*" || segment === "**" || segment === "*+") return segment;
+    if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
+    if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
+    if (segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment)) return ":id";
+    return segmentId(key, segment.toLowerCase());
+  });
+  return `/${out.join("/")}`;
+}
+function encodePath(key, path26) {
+  const out = segmentsOf(path26).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
+  return `/${out.join("/")}`;
+}
+function evidenceTokens(key, evidence) {
+  return [.../* @__PURE__ */ new Set([...evidence.keys.map((k) => tokenOf(key, k)), ...evidence.paths.map((p) => pathToken(key, p))])].sort();
+}
+
+// src/evidence/harness.ts
+var NOT_HARNESS = /^(?:GITHUB_|RUNNER_|ACTIONS_|PEEPS_)|^CI$/;
+function harnessEnvNames(extraEnv, referenced) {
+  return [.../* @__PURE__ */ new Set([...extraEnv, ...referenced])].filter((name) => !NOT_HARNESS.test(name)).sort();
+}
+var byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value).filter(([, v]) => v !== void 0);
+    return `{${entries.sort(([a], [b]) => byText(a, b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+function harnessDigests(key, input2) {
+  const of = (component, value) => ({ component, digest: keyedId(key, "harness", `${component}\0${canonical(value)}`).slice(0, 16) });
+  const out = /* @__PURE__ */ new Map();
+  out.set("app_start", of("app_start", input2.appStart));
+  out.set(
+    "environment",
+    input2.env === "unreadable" ? { component: "environment", digest: null } : of("environment", [...new Set(input2.env.names)].sort(byText).map((name) => [name, input2.env === "unreadable" ? null : input2.env.values[name] ?? null]))
+  );
+  out.set(
+    "fixtures",
+    input2.fixtures === "unreadable" ? { component: "fixtures", digest: null } : of("fixtures", [...input2.fixtures].sort((a, b) => byText(a.file, b.file)).map((f) => [f.file, f.bytes]))
+  );
+  if (input2.projects)
+    out.set(
+      "project",
+      of(
+        "project",
+        [...input2.projects].sort((a, b) => byText(a.name, b.name)).map((p) => ({ name: p.name, dependencies: [...p.dependencies ?? []].sort(byText), baseURL: p.use?.baseURL ?? null, extraHTTPHeaders: p.use?.extraHTTPHeaders ?? null }))
+      )
+    );
+  out.set("matrix", of("matrix", input2.matrix));
+  if (input2.workers !== void 0) out.set("workers", of("workers", input2.workers));
+  if (input2.retries) out.set("retries", of("retries", [...input2.retries].sort((a, b) => byText(a.project, b.project)).map((r) => [r.project, r.retries])));
+  return HARNESS_COMPONENTS.filter((c) => out.has(c)).map((c) => out.get(c));
+}
+
+// src/three-sets.ts
 var THREE_SETS_LIMITS = {
   identities: 2e4,
   path: 600,
@@ -1254,15 +1359,22 @@ function legOf(input2) {
   const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
   const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
   const entry = [...input2.matrix ? [["matrix", input2.matrix]] : [], ...input2.key ? [["key", input2.key]] : []];
-  return (0, import_node_crypto3.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard, ...entry])).digest("hex");
+  return (0, import_node_crypto4.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard, ...entry])).digest("hex");
 }
 function matrixLegOf(env) {
   const read = (name) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
-  const hash = (value) => (0, import_node_crypto3.createHash)("sha256").update(value).digest("hex");
+  const hash = (value) => (0, import_node_crypto4.createHash)("sha256").update(value).digest("hex");
   const key = read("leg-key");
   if (key) return { parts: { key: hash(key) }, ambiguous: null };
-  const matrix = read("leg-matrix");
-  const parts = matrix && matrix !== "null" ? { matrix: hash(matrix) } : {};
+  const matrixText = read("leg-matrix");
+  let matrixValue = null;
+  try {
+    matrixValue = matrixText ? JSON.parse(matrixText) : null;
+  } catch {
+    return { parts: {}, ambiguous: "a matrix the action couldn't read; give it a leg-key" };
+  }
+  const isEmpty = matrixValue === null || typeof matrixValue === "object" && !Array.isArray(matrixValue) && Object.keys(matrixValue).length === 0;
+  const parts = isEmpty ? {} : { matrix: hash(canonical(matrixValue)) };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
   const ref = read("leg-workflow-ref");
@@ -1339,109 +1451,6 @@ function unfactor(factored) {
   return { ...rest, routes: routes.map((r) => ({ ...r, closure: r.closure.flatMap((at) => sets[at] ?? []) })) };
 }
 var referencesOf = (factored) => factored.routes.reduce((n, r) => n + r.closure.length, 0);
-
-// src/evidence/hash.ts
-var import_node_crypto4 = require("node:crypto");
-var ROUTE_ENCODER_VERSION = 1;
-var KEY_BYTES = 32;
-var ID_HEX = 32;
-var SEGMENT_HEX = 16;
-var KINDS = /* @__PURE__ */ new Set(["fn", "file", "css", "out", "store"]);
-function parseProjectKey(text2) {
-  if (typeof text2 !== "string") return null;
-  if (/^[0-9a-f]{64}$/.test(text2)) return Buffer.from(text2, "hex");
-  if (!/^[A-Za-z0-9_-]+$/.test(text2)) return null;
-  const key = Buffer.from(text2, "base64url");
-  return key.length === KEY_BYTES && key.toString("base64url") === text2 ? key : null;
-}
-function keyedId(key, kind, value) {
-  return (0, import_node_crypto4.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
-}
-function segmentId(key, segment) {
-  return (0, import_node_crypto4.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
-}
-function tokenOf(key, plain) {
-  const table = /^(table:[rw]):(.+)$/s.exec(plain);
-  if (table) return `${table[1]}:${keyedId(key, "table", table[2])}`;
-  const colon = plain.indexOf(":");
-  const kind = plain.slice(0, colon);
-  const rest = plain.slice(colon + 1);
-  if (kind === "route") return `route:${encodeMatcher(key, rest)}`;
-  if (colon < 1 || !KINDS.has(kind)) throw new Error(`No token kind for ${kind || "an unnamed key"}`);
-  return `${kind}:${keyedId(key, kind, rest)}`;
-}
-function identityToken(key, identity2) {
-  return `test:${keyedId(key, "test", JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]))}`;
-}
-function pathToken(key, path26) {
-  return `route:${encodePath(key, path26)}`;
-}
-function segmentsOf(route) {
-  return route.split("/").map((raw) => raw.split(";", 1)[0]).filter((segment) => segment !== "").map((segment) => {
-    try {
-      return decodeURIComponent(segment);
-    } catch {
-      return ":id";
-    }
-  });
-}
-function encodeMatcher(key, route) {
-  const out = segmentsOf(route).map((segment) => {
-    if (segment === "*" || segment === "**" || segment === "*+") return segment;
-    if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
-    if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
-    if (segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment)) return ":id";
-    return segmentId(key, segment.toLowerCase());
-  });
-  return `/${out.join("/")}`;
-}
-function encodePath(key, path26) {
-  const out = segmentsOf(path26).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
-  return `/${out.join("/")}`;
-}
-function evidenceTokens(key, evidence) {
-  return [.../* @__PURE__ */ new Set([...evidence.keys.map((k) => tokenOf(key, k)), ...evidence.paths.map((p) => pathToken(key, p))])].sort();
-}
-
-// src/evidence/harness.ts
-var NOT_HARNESS = /^(?:GITHUB_|RUNNER_|ACTIONS_|PEEPS_)|^CI$/;
-function harnessEnvNames(extraEnv, referenced) {
-  return [.../* @__PURE__ */ new Set([...extraEnv, ...referenced])].filter((name) => !NOT_HARNESS.test(name)).sort();
-}
-var byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-function canonical(value) {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value).filter(([, v]) => v !== void 0);
-    return `{${entries.sort(([a], [b]) => byText(a, b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value ?? null);
-}
-function harnessDigests(key, input2) {
-  const of = (component, value) => ({ component, digest: keyedId(key, "harness", `${component}\0${canonical(value)}`).slice(0, 16) });
-  const out = /* @__PURE__ */ new Map();
-  out.set("app_start", of("app_start", input2.appStart));
-  out.set(
-    "environment",
-    input2.env === "unreadable" ? { component: "environment", digest: null } : of("environment", [...new Set(input2.env.names)].sort(byText).map((name) => [name, input2.env === "unreadable" ? null : input2.env.values[name] ?? null]))
-  );
-  out.set(
-    "fixtures",
-    input2.fixtures === "unreadable" ? { component: "fixtures", digest: null } : of("fixtures", [...input2.fixtures].sort((a, b) => byText(a.file, b.file)).map((f) => [f.file, f.bytes]))
-  );
-  if (input2.projects)
-    out.set(
-      "project",
-      of(
-        "project",
-        [...input2.projects].sort((a, b) => byText(a.name, b.name)).map((p) => ({ name: p.name, dependencies: [...p.dependencies ?? []].sort(byText), baseURL: p.use?.baseURL ?? null, extraHTTPHeaders: p.use?.extraHTTPHeaders ?? null }))
-      )
-    );
-  out.set("matrix", of("matrix", input2.matrix));
-  if (input2.workers !== void 0) out.set("workers", of("workers", input2.workers));
-  if (input2.retries) out.set("retries", of("retries", [...input2.retries].sort((a, b) => byText(a.project, b.project)).map((r) => [r.project, r.retries])));
-  return HARNESS_COMPONENTS.filter((c) => out.has(c)).map((c) => out.get(c));
-}
 
 // src/evidence/fingerprint/wire.ts
 function toWire(fingerprint) {
