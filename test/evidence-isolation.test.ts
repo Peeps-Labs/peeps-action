@@ -341,3 +341,23 @@ test("B4: resetIsTotal needs the route's totalReset fact, and confinedBy accepts
   // Hand-built: a wildcard writer without the fact.
   assert.equal(resetIsTotal([{ route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" }], guards: [] }], RESET), false);
 });
+
+// Group B (A12 replay #6, challenges.spec.ts:16): the browser's late chunk loads run no app code.
+test("a build static asset (/_next/static) loaded after the attempt ended doesn't cost teardown; anything else after the end still does, `/_next/image` included", () => {
+  const { attempts, lines } = clean();
+  const chunks = [line("/_next/static/chunks/a.js", 250, 252), line("/_next/static/css/b.css", 251, 253)];
+  assert.deepEqual(flags(attemptIsolation(attempts, log([...lines, ...chunks]), OPTS))["a#0"], ALL);
+  for (const p of ["/_next/image", "/_next/data/x/a.json", "/favicon.ico", "/c/x"]) {
+    assert.equal(flags(attemptIsolation(attempts, log([...lines, line(p, 250, 252)]), OPTS))["a#0"]!.includes("teardown_verified"), false, p);
+  }
+  // Under a basePath, the same asset is `/base/_next/static/…`.
+  assert.deepEqual(flags(attemptIsolation(attempts, log([...lines, line("/base/_next/static/chunks/a.js", 250, 252)]), { ...OPTS, basePath: "/base" }))["a#0"], ALL);
+  assert.equal(flags(attemptIsolation(attempts, log([...lines, line("/base/_next/static/chunks/a.js", 250, 252)]), OPTS))["a#0"]!.includes("teardown_verified"), false, "no basePath given: not the build's");
+});
+
+test("attribution and isolation read one static predicate: what attribution calls the build's static is exactly what the teardown check leaves out", async () => {
+  const { isBuildStatic } = await import("../src/evidence/server/static-path");
+  assert.equal(isBuildStatic("/_next/static/chunks/a.js"), true);
+  assert.equal(isBuildStatic("/base/_next/static/chunks/a.js", "/base"), true);
+  for (const p of ["/_next/image", "/_next/static", "/_next/staticx/a.js", "/public/a.js", "/base/_next/static/a.js"]) assert.equal(isBuildStatic(p), false, p);
+});

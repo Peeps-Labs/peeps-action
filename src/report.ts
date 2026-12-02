@@ -680,7 +680,7 @@ export async function recordEvidence(
   const taints = scratch.read("taint-") as Array<{ testId: string; retry: number }>;
   // PQA-3201 A4: the HAR as a check of each test's bound, against what the app served, when a
   // project reads version 3 and this action writes it. Its result goes to the v3 footprints.
-  let attributed: { result: ReturnType<typeof attribute>; bounds: TestBounds; locate: (record: { file?: string; line?: number }) => { bound: TestBound; producers: string[] } | undefined } | null = null;
+  let attributed: { result: ReturnType<typeof attribute>; bounds: TestBounds; basePath: string | null | undefined; locate: (record: { file?: string; line?: number }) => { bound: TestBound; producers: string[] } | undefined } | null = null;
   if (server?.invocations && impact.bounds) {
     const started = Date.now();
     const got = await impact.bounds;
@@ -693,16 +693,17 @@ export async function recordEvidence(
       } catch {
         buildId = "";
       }
+      const basePath = await basePathOf(path.join(env.workingDirectory, ".next"));
       const locate = (record: { file?: string; line?: number }) => (record.file && record.line ? got.byLocation.get(`${path.relative(env.workspace, record.file).split(path.sep).join("/")}:${record.line}`) : undefined);
       // The 5 s clock stops the work itself (review sol 16).
       const deadline = Date.now() + 5_000;
       const result = attribute({
-        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(path.join(env.workingDirectory, ".next")) }),
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath }),
         shouldStop: () => Date.now() > deadline,
       });
       for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
       console.log(`[peeps] attribution took ${Date.now() - started} ms`);
-      attributed = { result, bounds: got, locate };
+      attributed = { result, bounds: got, locate, basePath };
     }
   }
   // A12: the contract runs' files, the reset route and the specs' direct effects, read before the tests ran.
@@ -759,7 +760,7 @@ export async function recordEvidence(
               inventory: impact.v3?.inventory ?? null,
               contractFiles: contracts?.contracts ?? null,
               invocations: server?.invocations ?? [],
-              isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null } : null,
+              isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
               states: impact.v3?.states ?? null,
               routes: attributed.bounds.routes,
               direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null,

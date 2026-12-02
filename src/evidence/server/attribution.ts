@@ -19,6 +19,7 @@
  * `/x`: Next runs that route internally (BUILD-PLAN §10). `/_next/data` is its page; any other
  * `/_next/` path refuses. The work stops at its budget (`closure_over_budget`).
  */
+import { isBuildStatic } from "./static-path";
 import { surfaceMeetsFetched } from "../../reach/match";
 import type { QualificationCause, TestBound } from "./bound-types";
 import type { RequestLine, RequestLog } from "./request-log";
@@ -103,7 +104,7 @@ export function attribute(input: AttributionInput): AttributionResult {
       const inner = normalisePath(path.slice("/_next/image?url=".length));
       return inner.startsWith("/_next/image") ? null : pageOf(inner);
     }
-    if (path === "/_next/image" || path.startsWith("/_next/static/") || input.staticAssets.has(path) || input.publicFiles?.has(path)) return "static";
+    if (path === "/_next/image" || isBuildStatic(path) || input.staticAssets.has(path) || input.publicFiles?.has(path)) return "static";
     if (METADATA.test(path) && !knownRoute(path)) return "static";
     const data = NEXT_DATA.exec(path);
     if (data) return data[1] === input.buildId ? (data[2] === "index" ? "/" : `/${data[2]}`) : null;

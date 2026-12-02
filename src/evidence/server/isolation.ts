@@ -16,6 +16,7 @@
 import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag, type RouteState } from "./bound-types";
 import type { RequestLine, RequestLog } from "./request-log";
 import { surfaceMeetsPath } from "../../reach/match";
+import { isBuildStatic } from "./static-path";
 
 /** One attempt as its worker saw it. */
 export interface AttemptWindow {
@@ -41,6 +42,8 @@ export interface IsolationOptions {
   resetIsTotal?: boolean;
   /** The auto fixture's teardown provably closes the contexts and request contexts a test left open (`contract.ts`). */
   teardownProven?: boolean;
+  /** The app's basePath, for its build's static assets (`isBuildStatic`). */
+  basePath?: string | null;
   /** Late work Peeps proved confined to the store the reset dropped (A10's guards on its route). */
   confined?: (line: RequestLine) => boolean;
 }
@@ -98,7 +101,8 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
     const flags = new Set<IsolationFlag>(["non_overlapping"]);
     if (openingReset(own)) flags.add("reset_first");
     // The fixture closes what the test left open, and nothing started after the attempt ended and before the next reset.
-    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
+    // A build static asset the browser loaded late runs no app code (A12 replay #6): left out, by attribution's own predicate.
+    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
     // Everything the attempt started had answered by the next reset, or wrote only into the store that reset dropped, in its process.
     const finished = (l: RequestLine) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
     const confined = (l: RequestLine) => nextReset !== undefined && l.pid === nextReset.pid && options.confined?.(l) === true;

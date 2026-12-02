@@ -35,7 +35,7 @@ export interface ComposeInput {
   /** Each invocation of the recording: its request log, the tests it ran and its app's lifecycle problems. */
   invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean; problems?: readonly string[] }>;
   /** A11: the project's total-reset route, whether its fixture's teardown is proven, and the resolved workers; null when unknown. */
-  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean } | null;
+  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean; basePath?: string | null } | null;
   /** A9/A10: each route's stores and guards, as the build's enrichment read them; null when none. */
   states: Array<{ route: string } & RouteState & { lateRegistration?: boolean; totalReset?: boolean }> | null;
   /** A5: the app's routes as the test bounds name them (patterns); null when unknown. */

@@ -1750,6 +1750,13 @@ async function prepareImpact(input2, log = say2) {
   return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null, leg } : null;
 }
 
+// src/evidence/server/static-path.ts
+function isBuildStatic(path26, basePath) {
+  const base = basePath && basePath !== "/" ? basePath.replace(/\/+$/, "") : "";
+  const bare = base && path26.startsWith(`${base}/`) ? path26.slice(base.length) : base ? null : path26;
+  return bare !== null && bare.startsWith("/_next/static/") && bare.length > "/_next/static/".length;
+}
+
 // src/reach/match.ts
 function surfaceMeetsPath(surface, path26) {
   const want = segments(surface);
@@ -1884,7 +1891,7 @@ function attribute(input2) {
       const inner = normalisePath(path26.slice("/_next/image?url=".length));
       return inner.startsWith("/_next/image") ? null : pageOf(inner);
     }
-    if (path26 === "/_next/image" || path26.startsWith("/_next/static/") || input2.staticAssets.has(path26) || input2.publicFiles?.has(path26)) return "static";
+    if (path26 === "/_next/image" || isBuildStatic(path26) || input2.staticAssets.has(path26) || input2.publicFiles?.has(path26)) return "static";
     if (METADATA.test(path26) && !knownRoute(path26)) return "static";
     const data = NEXT_DATA.exec(path26);
     if (data) return data[1] === input2.buildId ? data[2] === "index" ? "/" : `/${data[2]}` : null;
@@ -3034,7 +3041,7 @@ function attemptIsolation(attempts, log, options) {
     const boundary = next ? nextReset ? nextReset.startMs : next.beginMs : Number.POSITIVE_INFINITY;
     const flags = /* @__PURE__ */ new Set(["non_overlapping"]);
     if (openingReset(own)) flags.add("reset_first");
-    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
+    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
     const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
     const confined = (l) => nextReset !== void 0 && l.pid === nextReset.pid && options.confined?.(l) === true;
     if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
@@ -3833,15 +3840,16 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
       } catch {
         buildId = "";
       }
+      const basePath = await basePathOf(import_node_path17.default.join(env.workingDirectory, ".next"));
       const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path17.default.relative(env.workspace, record.file).split(import_node_path17.default.sep).join("/")}:${record.line}`) : void 0;
       const deadline = Date.now() + 5e3;
       const result = attribute({
-        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(import_node_path17.default.join(env.workingDirectory, ".next")) }),
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath }),
         shouldStop: () => Date.now() > deadline
       });
       for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
       console.log(`[peeps] attribution took ${Date.now() - started} ms`);
-      attributed = { result, bounds: got, locate };
+      attributed = { result, bounds: got, locate, basePath };
     }
   }
   const contracts = attributed && impact.v3 ? impact.v3.contracts : null;
@@ -3894,7 +3902,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
           inventory: impact.v3?.inventory ?? null,
           contractFiles: contracts?.contracts ?? null,
           invocations: server?.invocations ?? [],
-          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null } : null,
+          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
           states: impact.v3?.states ?? null,
           routes: attributed.bounds.routes,
           direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null
