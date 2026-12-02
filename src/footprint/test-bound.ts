@@ -29,6 +29,7 @@ import { nextEntry } from "../reach/adapters/next";
 import { surfaceMeetsFetched } from "../reach/match";
 import { Resolver } from "../reach/text-graph";
 import type { AllRoutesCause, TestBound } from "../evidence/server/bound-types";
+import { Producers } from "./producer-trace";
 
 export interface TestBoundInput {
   /** Tracked files, repo-relative. */
@@ -47,6 +48,8 @@ export interface TestBoundResult {
   /** As written: a template title keeps its `${…}`. */
   title: string;
   bound: TestBound;
+  /** The `file:` sources of the producers whose output the test follows (A6). */
+  producers: string[];
 }
 
 const ENTRY = /^(?:page|route)\.[cm]?[jt]sx?$/;
@@ -58,6 +61,11 @@ const EVALUATES = new Set(["evaluate", "evaluateHandle", "evaluateAll", "$eval",
 const VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "fetch"]);
 const HOOKS = new Set(["beforeEach", "afterEach", "beforeAll", "afterAll"]);
 const MAX_VALUES = 64;
+/**
+ * An origin before the path, however it was built: `${origin}`, `${proto}://${host}`,
+ * `https://h`. The request's own host, once proved from the producing request's headers.
+ */
+const ORIGIN = /^(?:\$\{x\})?(?:[a-zA-Z][\w+.-]*)?:?(?:\/\/[^/]*)?(?=\/)/;
 
 // ---------------------------------------------------------------------------
 // The app: routes, each with its edges
@@ -65,6 +73,8 @@ const MAX_VALUES = 64;
 
 interface RouteEdges {
   pattern: string;
+  /** Its page or route file. */
+  file: string;
   /** Where a document on this page can go: links, forms, router calls, requests. */
   nav: string[];
   /** Where answering a request to it sends the client. */
@@ -108,10 +118,10 @@ function appPath(node: ts.Expression | undefined, consts: Map<string, ts.Express
   const address = appAddress(node, consts);
   if (address === null) return null;
   // An origin before the path, however many values make it up (`${origin}${BASE}/x` with BASE inlined).
-  return fetchedPath(address.replace(/^(?:\$\{x\})+(?=\/)/, ""))?.path ?? null;
+  return fetchedPath(address.replace(ORIGIN, ""))?.path ?? null;
 }
 
-export function appEdges(file: string, text: string): { nav: string[]; redirects: string[]; unresolved: boolean } {
+export function appEdges(file: string, text: string, producers?: Producers): { nav: string[]; redirects: string[]; unresolved: boolean } {
   const source = parse(file, text);
   if (!source) return { nav: [], redirects: [], unresolved: true };
   const consts = moduleConsts(source);
@@ -123,6 +133,19 @@ export function appEdges(file: string, text: string): { nav: string[]; redirects
     const raw = appAddress(node, consts);
     if (raw !== null && /^[?#]/.test(raw)) return;
     const p = appPath(node, consts);
+    if (p !== null && !/\$\{x\}/.test(raw ?? "")) return void into.push(p);
+    // Built by a function or from a list (A6): every value the producer trace can prove.
+    const traced = node && producers ? producers.evaluate(node, producers.contextIn(file, node)) : null;
+    if (traced && traced.length > 0 && traced.every((v) => v.kind === "str")) {
+      for (const v of traced) {
+        const text = (v as { text: string }).text;
+        if (/^[?#]/.test(text)) continue;
+        const fetched = fetchedPath(text.replace(ORIGIN, "").split(/[?#]/)[0]!);
+        if (fetched) into.push(fetched.path);
+        else unresolved = true;
+      }
+      return;
+    }
     if (p === null) unresolved = true;
     else into.push(p);
   };
@@ -143,7 +166,7 @@ export function appEdges(file: string, text: string): { nav: string[]; redirects
       const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
       const object = ts.isPropertyAccessExpression(callee) ? callee.expression.getText(source) : "";
       if (ts.isIdentifier(callee) && (name === "redirect" || name === "permanentRedirect")) add(redirects, node.arguments[0]);
-      else if (ts.isPropertyAccessExpression(callee) && (name === "redirect" || name === "rewrite") && object === "NextResponse") add(redirects, node.arguments[0]);
+      else if (ts.isPropertyAccessExpression(callee) && (name === "redirect" || name === "rewrite") && (object === "NextResponse" || object === "Response")) add(redirects, node.arguments[0]);
       else if (ts.isPropertyAccessExpression(callee) && /router$/i.test(object) && (name === "push" || name === "replace" || name === "prefetch")) add(nav, node.arguments[0]);
       else if ((ts.isIdentifier(callee) && name === "fetch") || (ts.isPropertyAccessExpression(callee) && ["globalThis", "window", "axios"].includes(object) && (name === "fetch" || VERBS.has(name)))) {
         // A request this page's code makes: from the server, or once mounted.
@@ -158,7 +181,7 @@ export function appEdges(file: string, text: string): { nav: string[]; redirects
   return { nav, redirects, unresolved };
 }
 
-export function appGraph(input: TestBoundInput): RouteEdges[] {
+export function appGraph(input: TestBoundInput, producers?: Producers): RouteEdges[] {
   const files = new Set(input.files);
   const resolver = new Resolver(files, input.read);
   const text = (file: string): string | null => {
@@ -173,7 +196,7 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
     let edges = edgesOf.get(file);
     if (!edges) {
       const t = text(file);
-      edges = t === null ? { nav: [], redirects: [], unresolved: true } : appEdges(file, t);
+      edges = t === null ? { nav: [], redirects: [], unresolved: true } : appEdges(file, t, producers);
       edgesOf.set(file, edges);
     }
     return edges;
@@ -220,7 +243,7 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
       for (const r of e.redirects) redirects.add(r);
       unresolved ||= e.unresolved;
     }
-    routes.push({ pattern, nav: [...nav], redirects: [...redirects], unresolved });
+    routes.push({ pattern, file, nav: [...nav], redirects: [...redirects], unresolved });
   }
   return routes;
 }
@@ -229,7 +252,15 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
 // The tests: seeds per test call
 // ---------------------------------------------------------------------------
 
-type Binding = { kind: "expr"; expr: ts.Expression; env: Env } | { kind: "each"; exprs: ts.Expression[]; env: Env } | { kind: "response" } | { kind: "fn"; fn: ts.FunctionLikeDeclaration; env: Env };
+type Binding =
+  | { kind: "expr"; expr: ts.Expression; env: Env }
+  | { kind: "each"; exprs: ts.Expression[]; env: Env }
+  /** One element of whatever `expr` holds: a loop over a response's array field. */
+  | { kind: "elementOf"; expr: ts.Expression; env: Env }
+  /** A destructured field of `expr`: `const { link } = await res.json()`. */
+  | { kind: "field"; expr: ts.Expression; env: Env; name: string }
+  | { kind: "response" }
+  | { kind: "fn"; fn: ts.FunctionLikeDeclaration; env: Env };
 
 interface Env {
   names: Map<string, Binding>;
@@ -255,26 +286,113 @@ interface Collected {
   causes: Set<AllRoutesCause>;
 }
 
-/** The values an expression can take: strings, or object literals for `c.id`; null when unknown. */
-type Value = { kind: "string"; text: string } | { kind: "object"; expr: ts.ObjectLiteralExpression; env: Env };
+/**
+ * The values an expression can take: strings (`proven` when a producer trace made their
+ * computed parts, which may then fold to `*+`), object literals for `c.id`, a request the test
+ * sent, and a field of its JSON answer; null when unknown.
+ */
+type Value =
+  | { kind: "string"; text: string; proven?: boolean }
+  | { kind: "object"; expr: ts.ObjectLiteralExpression; env: Env }
+  | { kind: "request"; path: string; verb: string }
+  | { kind: "response"; path: string; verb: string; fields: string[] };
+
+/** The producer side of a trace: a response's field as the strings the app can put there, or null. */
+export interface Tracer {
+  resolve(path: string, verb: string, fields: string[]): string[] | null;
+}
+
+let tracer: Tracer | null = null;
+
+const REQUESTER = /(?:^|\.)request$|Request$|^api|Context$/i;
+
+/** Strings for each value; a response's field through the producer trace. Null when one can't be read. */
+function textsOf(values: Value[]): Array<{ text: string; proven: boolean }> | null {
+  const out: Array<{ text: string; proven: boolean }> = [];
+  for (const v of values) {
+    if (v.kind === "string") out.push({ text: v.text, proven: v.proven === true });
+    else if (v.kind === "response") {
+      const texts = tracer?.resolve(v.path, v.verb, v.fields) ?? null;
+      if (texts === null) return null;
+      out.push(...texts.map((text) => ({ text, proven: true })));
+    } else return null;
+  }
+  return out;
+}
+
+/** What a local helper returns, its parameters bound to the arguments. */
+function returnsOf(fn: ts.FunctionLikeDeclaration, args: readonly ts.Expression[], caller: Env, fnEnv: Env, depth: number): { values: Value[] | null; response: boolean } {
+  const env: Env = { names: new Map(), parent: fnEnv };
+  fn.parameters.forEach((p, i) => {
+    const arg = args[i];
+    if (ts.isIdentifier(p.name)) {
+      if (arg) env.names.set(p.name.text, { kind: "expr", expr: arg, env: caller });
+      else if (p.initializer) env.names.set(p.name.text, { kind: "expr", expr: p.initializer, env });
+    }
+  });
+  if (!fn.body) return { values: null, response: false };
+  if (!ts.isBlock(fn.body)) return valuesOf(fn.body, env, depth + 1);
+  const returns: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isVariableDeclaration(node) && node.initializer) bindName(node.name, node.initializer, env);
+    if (ts.isReturnStatement(node) && node.expression) returns.push(node.expression);
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(fn.body, visit);
+  const all: Value[] = [];
+  let response = false;
+  for (const r of returns) {
+    const v = valuesOf(r, env, depth + 1);
+    response ||= v.response;
+    if (!v.values) return { values: null, response };
+    all.push(...v.values);
+  }
+  return { values: all, response };
+}
+
+/** A declaration's names: one binding, or each destructured field. */
+function bindName(name: ts.BindingName, init: ts.Expression, env: Env): void {
+  if (ts.isIdentifier(name)) env.names.set(name.text, { kind: "expr", expr: init, env });
+  else if (ts.isObjectBindingPattern(name)) {
+    for (const el of name.elements) {
+      if (!ts.isIdentifier(el.name)) continue;
+      const field = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+      env.names.set(el.name.text, { kind: "field", expr: init, env, name: field });
+    }
+  }
+}
 
 function valuesOf(node: ts.Expression, env: Env, depth = 0): { values: Value[] | null; response: boolean } {
   const none = { values: null, response: false };
-  if (depth > 8) return none;
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return valuesOf(node.expression, env, depth + 1);
+  if (depth > 32) return none;
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node)) return valuesOf(node.expression, env, depth + 1);
   if (ts.isStringLiteralLike(node)) return { values: [{ kind: "string", text: node.text }], response: false };
   if (ts.isNumericLiteral(node)) return { values: [{ kind: "string", text: node.text }], response: false };
   if (ts.isObjectLiteralExpression(node)) return { values: [{ kind: "object", expr: node, env }], response: false };
+  // No value: nothing to follow (`cond ? link : undefined`).
+  if (node.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(node) && node.text === "undefined")) return { values: [], response: false };
+  const union = (a: ts.Expression, b: ts.Expression) => {
+    const l = valuesOf(a, env, depth + 1);
+    const r = valuesOf(b, env, depth + 1);
+    return { values: l.values && r.values ? [...l.values, ...r.values].slice(0, MAX_VALUES) : null, response: l.response || r.response };
+  };
+  if (ts.isConditionalExpression(node)) return union(node.whenTrue, node.whenFalse);
+  if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return union(node.left, node.right);
   if (ts.isTemplateExpression(node)) {
     let acc = [node.head.text];
     let response = false;
+    let proven = false;
     for (const span of node.templateSpans) {
       const v = valuesOf(span.expression, env, depth + 1);
       response ||= v.response;
-      const texts = v.values?.filter((x) => x.kind === "string").map((x) => (x as { text: string }).text) ?? ["${x}"];
-      acc = acc.flatMap((a) => texts.map((t) => a + t + span.literal.text)).slice(0, MAX_VALUES);
+      const read = v.values ? textsOf(v.values) : null;
+      if (v.values && read === null && v.values.some((x) => x.kind === "response")) response = true;
+      if (read?.some((t) => t.proven)) proven = true;
+      const texts = read?.map((t) => t.text) ?? ["${x}"];
+      acc = acc.flatMap((a) => [...new Set(texts)].map((t) => a + t + span.literal.text)).slice(0, MAX_VALUES);
     }
-    return { values: acc.map((text) => ({ kind: "string", text })), response };
+    return { values: acc.map((text) => ({ kind: "string", text, proven })), response };
   }
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
     const l = valuesOf(node.left, env, depth + 1);
@@ -288,6 +406,13 @@ function valuesOf(node: ts.Expression, env: Env, depth = 0): { values: Value[] |
     const b = lookup(env, node.text);
     if (!b) return none;
     if (b.kind === "response") return { values: null, response: true };
+    if (b.kind === "field") return fieldOf(valuesOf(b.expr, b.env, depth + 1), b.name, depth);
+    if (b.kind === "elementOf") {
+      const of = valuesOf(b.expr, b.env, depth + 1);
+      if (!of.values) return of;
+      if (!of.values.every((v) => v.kind === "response")) return { values: null, response: of.response };
+      return { values: of.values.map((v) => ({ ...(v as Extract<Value, { kind: "response" }>), fields: [...(v as Extract<Value, { kind: "response" }>).fields, "[]"] })), response: of.response };
+    }
     if (b.kind === "expr") return valuesOf(b.expr, b.env, depth + 1);
     if (b.kind === "each") {
       const all: Value[] = [];
@@ -302,33 +427,63 @@ function valuesOf(node: ts.Expression, env: Env, depth = 0): { values: Value[] |
     }
     return none;
   }
-  if (ts.isPropertyAccessExpression(node)) {
-    const of = valuesOf(node.expression, env, depth + 1);
-    if (of.response) return { values: null, response: true };
-    if (!of.values) return none;
-    const out: Value[] = [];
-    for (const v of of.values) {
-      if (v.kind !== "object") return none;
-      const prop = v.expr.properties.find((p) => ts.isPropertyAssignment(p) && p.name.getText() === node.name.text) as ts.PropertyAssignment | undefined;
-      if (!prop) return none;
-      const inner = valuesOf(prop.initializer, v.env, depth + 1);
-      if (!inner.values) return inner;
-      out.push(...inner.values);
+  if (ts.isPropertyAccessExpression(node)) return fieldOf(valuesOf(node.expression, env, depth + 1), node.name.text, depth);
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression;
+    if (ts.isPropertyAccessExpression(callee)) {
+      const name = callee.name.text;
+      // A request the test sends, and its JSON answer.
+      if (VERBS.has(name) && REQUESTER.test(callee.expression.getText())) {
+        const target = valuesOf(node.arguments[0] ?? callee, env, depth + 1);
+        const read = target.values ? textsOf(target.values) : null;
+        const paths = read?.map((t) => seedPath(t.text, t.proven));
+        if (!paths || paths.some((p) => p === null)) return { values: null, response: target.response };
+        return { values: (paths as string[]).map((p) => ({ kind: "request" as const, path: p, verb: name === "fetch" ? "get" : name })), response: false };
+      }
+      if (name === "json") {
+        const of = valuesOf(callee.expression, env, depth + 1);
+        if (!of.values || !of.values.every((v) => v.kind === "request")) return { values: null, response: true };
+        return { values: of.values.map((v) => ({ kind: "response" as const, path: (v as { path: string }).path, verb: (v as { verb: string }).verb, fields: [] })), response: false };
+      }
     }
-    return { values: out, response: false };
+    if (ts.isIdentifier(callee) && depth < 24) {
+      const helper = lookup(env, callee.text);
+      if (helper?.kind === "fn") return returnsOf(helper.fn, node.arguments, env, helper.env, depth);
+      if (helper?.kind === "expr" && (ts.isArrowFunction(helper.expr) || ts.isFunctionExpression(helper.expr))) return returnsOf(helper.expr, node.arguments, env, helper.env, depth);
+    }
+    // An address read from a response by a call the trace can't follow.
+    if (node.getText().includes(".json()")) return { values: null, response: true };
   }
-  // An address read from a response: `(await res.json()).link`.
-  if (node.getText().includes(".json()")) return { values: null, response: true };
   return none;
 }
 
-/** The path an address names, or why it can't be read. */
-function seedPath(text: string): string | null {
-  const noQuery = text.split(/[?#]/)[0]!;
+/** A field of each value: an object literal's property, or a deeper field of a response. */
+function fieldOf(of: { values: Value[] | null; response: boolean }, name: string, depth: number): { values: Value[] | null; response: boolean } {
+  if (!of.values) return of;
+  const out: Value[] = [];
+  for (const v of of.values) {
+    if (v.kind === "response") out.push({ ...v, fields: [...v.fields, name] });
+    else if (v.kind === "object") {
+      const prop = v.expr.properties.find((p) => ts.isPropertyAssignment(p) && p.name.getText() === name) as ts.PropertyAssignment | undefined;
+      if (!prop) return { values: null, response: of.response };
+      const inner = valuesOf(prop.initializer, v.env, depth + 1);
+      if (!inner.values) return inner;
+      out.push(...inner.values);
+    } else return { values: null, response: of.response };
+  }
+  return { values: out, response: of.response };
+}
+
+/**
+ * The path an address names, or null when it can't be read. A computed part a producer trace
+ * proved (`proven`) folds to `*+` within its path family, and an origin before the path is the
+ * request's own host; a computed part the test alone can't read is an unknown dependency.
+ */
+function seedPath(text: string, proven = false): string | null {
+  const noQuery = (proven ? text.replace(ORIGIN, "") : text).split(/[?#]/)[0]!;
   const fetched = fetchedPath(noQuery);
   if (!fetched) return null;
-  // A value the test can't read, past a base: an unknown dependency on the v3 route path.
-  if (fetched.path.includes("*+")) return null;
+  if (fetched.path.includes("*+") && !proven) return null;
   return fetched.path;
 }
 
@@ -391,21 +546,20 @@ function isNameOnly(node: ts.Identifier): boolean {
 function collect(body: ts.Node, env: Env, into: Collected, depth = 0): void {
   const local: Env = { names: new Map(), parent: env };
   const bindDeclaration = (d: ts.VariableDeclaration) => {
-    if (!d.initializer) return;
-    const fromResponse = d.initializer.getText().includes(".json()");
-    if (ts.isIdentifier(d.name)) local.names.set(d.name.text, fromResponse ? { kind: "response" } : { kind: "expr", expr: d.initializer, env: local });
-    else if (fromResponse) for (const e of d.name.elements) if (!ts.isOmittedExpression(e) && ts.isIdentifier(e.name)) local.names.set(e.name.text, { kind: "response" });
+    if (d.initializer) bindName(d.name, d.initializer, local);
   };
   const address = (node: ts.Expression | undefined): string[] | AllRoutesCause => {
     if (!node) return "address";
     const v = valuesOf(node, local);
     if (v.response) return "response";
     if (!v.values) return "address";
+    const traced = v.values.some((x) => x.kind === "response");
+    const texts = textsOf(v.values);
+    if (texts === null) return traced ? "response" : "address";
     const paths: string[] = [];
-    for (const value of v.values) {
-      if (value.kind !== "string") return "address";
-      const p = seedPath(value.text);
-      if (p === null) return "address";
+    for (const t of texts) {
+      const p = seedPath(t.text, t.proven);
+      if (p === null) return t.proven ? "response" : "address";
       paths.push(p);
     }
     return paths;
@@ -416,7 +570,15 @@ function collect(body: ts.Node, env: Env, into: Collected, depth = 0): void {
     else for (const p of got) into.seeds.push({ path: p, browser, follow });
   };
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node)) bindDeclaration(node);
+    if (ts.isVariableDeclaration(node) && !(ts.isVariableDeclarationList(node.parent) && ts.isForOfStatement(node.parent.parent))) bindDeclaration(node);
+    // A loop inside the test: each element of a const list, or of a response's array field.
+    if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer)) {
+      const d = node.initializer.declarations[0];
+      if (d && ts.isIdentifier(d.name)) {
+        const list = valuesListOf(node.expression, local);
+        local.names.set(d.name.text, list ? { kind: "each", exprs: list.exprs, env: list.env } : { kind: "elementOf", expr: node.expression, env: local });
+      }
+    }
     if (ts.isFunctionDeclaration(node) && node.name) local.names.set(node.name.text, { kind: "fn", fn: node, env: local });
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
@@ -516,7 +678,29 @@ function fixtureSeeds(spec: string, source: ts.SourceFile, resolver: Resolver, r
 }
 
 export function testBounds(input: TestBoundInput): TestBoundResult[] {
-  const routes = appGraph(input);
+  const producers = new Producers({ files: input.files, read: input.read });
+  const routes = appGraph(input, producers);
+  tracer = {
+    resolve(p, verb, fields) {
+      const handlers = routes.filter((r) => /(?:^|\/)route\.[cm]?[jt]sx?$/.test(r.file) && surfaceMeetsFetched(r.pattern, p));
+      if (handlers.length === 0) return null;
+      let values = handlers.flatMap((r) => producers.handlerBodies(r.file, verb));
+      for (const field of fields) {
+        // A parent the trace can't read can't vouch for what's in it.
+        if (values.some((v) => v.kind === "unknown")) return null;
+        values = field === "[]" ? producers.elements(values) : producers.field(values, field);
+      }
+      if (values.length === 0) return null;
+      const texts: string[] = [];
+      for (const v of values) {
+        if (v.kind === "str") texts.push(v.text);
+        // A computed value the producer put in the field: a segment of the path family.
+        else if (v.kind === "unknown" && !v.parent) texts.push("${x}");
+        else return null;
+      }
+      return [...new Set(texts)];
+    },
+  };
   const files = new Set(input.files);
   const resolver = new Resolver(files, input.read);
   const results: TestBoundResult[] = [];
@@ -643,9 +827,11 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
           const collected = emptyCollected();
           merge(collected, fixtures);
           merge(collected, hooksOf(scope));
+          producers.touched.clear();
           collect(call.fn.body, scope.env, collected);
           const title = ts.isStringLiteralLike(call.title) ? call.title.text : call.title.getText(source).slice(1, -1);
-          results.push({ file: spec, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, title, bound: boundOf(collected) });
+          const bound = boundOf(collected);
+          results.push({ file: spec, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, title, bound, producers: [...producers.touched].sort() });
           return;
         }
       }
