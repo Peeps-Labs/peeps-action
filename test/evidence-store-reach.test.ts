@@ -382,3 +382,19 @@ test("modules that import each other: both load, and their top-level and called 
   assert.deepEqual(reach(files, [p1, p2]), { "/p1": both, "/p2": both });
   assert.deepEqual(reach(files, [p2, p1]), { "/p1": both, "/p2": both });
 });
+
+test("a built route's entries are the app's own files: not Next's template copy for it, nor anything under node_modules", async () => {
+  const { routeEntries } = await import("../src/evidence/server/store-reach");
+  const build = {
+    id: "route:/api/bench/test-reset",
+    closure: [
+      "file:app/api/bench/test-reset/route.ts",
+      "file:app/layout.tsx",
+      "file:node_modules/next/src/build/templates/app-route.ts#server/app/api/bench/test-reset/route.js",
+      "file:node_modules/some-ui/app/page.js",
+      "fn:server:app/api/bench/test-reset/route.ts:POST",
+    ],
+    flags: [],
+  };
+  assert.deepEqual(routeEntries(build).entries, ["app/api/bench/test-reset/route.ts", "app/layout.tsx"]);
+});
