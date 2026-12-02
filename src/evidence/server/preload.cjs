@@ -9,8 +9,9 @@
 // log beside the `taken-` marker once, at exit, tmp then rename, so a log is whole or absent:
 // SIGKILL leaves none, even after a SIGTERM that started a graceful shutdown. Requests that
 // arrive as `checkContinue`, `checkExpectation`, `connect` or `upgrade` are lines too, once
-// each; a server that overrides `emit` itself, or one in a worker thread, isn't seen (a
-// documented limit). The action's readiness requests carry this invocation's nonce (the
+// each; a server that overrides `emit` itself, or one in a worker thread, isn't seen, nor is a
+// request Node answers itself with no event: an `Expect` no listener handles (417) or a parse
+// failure (`clientError`). Playwright sends neither. These are documented limits. The action's readiness requests carry this invocation's nonce (the
 // `probe` file beside the markers) only when it asks for them to be marked.
 // `request-log.ts` reads the log; REQUEST_LOG_CAP there is the same.
 "use strict";

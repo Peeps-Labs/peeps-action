@@ -5,7 +5,8 @@
  *
  * Nothing here changes a footprint or an upload: the log is counted and logged, and the v3
  * evidence (A4) is what later relies on it. It is trusted only whole:
- * - a registered process that left no log (SIGKILL ends it before any JavaScript runs), a log
+ * - no registered process at all (the app ran without the preload), a registered process
+ *   that left no log (SIGKILL ends it before any JavaScript runs), a log
  *   that doesn't parse, and a log over its cap are `request_log_lost`;
  * - a process that took requests over a transport the preload can't count line by line
  *   (HTTP/2) is `transport_uncounted`.
@@ -116,7 +117,9 @@ export function requestLog(started: readonly number[], logs: ReadonlyMap<number,
   let inFlight = 0;
   let overflow = false;
   let uncounted = false;
-  let missing = false;
+  // No registered process: the app ran without the preload (a start script that replaced
+  // NODE_OPTIONS, say), so nothing says what it served (review B5).
+  let missing = started.length === 0;
   for (const pid of started) {
     const log = logs.get(pid);
     if (!rawLog(log)) {
