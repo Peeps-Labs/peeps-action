@@ -114,6 +114,18 @@ export function identityOf(
   };
 }
 
+/**
+ * A test's identity as the three sets name it, as the `--list` JSON does (`inventoryOf`): each
+ * describe's title apart, an anonymous one's `""` kept, then its own; its repeat. Playwright's
+ * `titlePath()` leaves an anonymous describe out, so the titles come from its describe suites.
+ */
+export function setIdentityOf(test: TestCase, rootDirAbs: string, rootDirRepo: string): TestIdentity {
+  const id = identityOf(test, rootDirAbs, rootDirRepo);
+  const titles = [test.title];
+  for (let suite: Suite | undefined = test.parent; suite?.type === "describe"; suite = suite.parent) titles.unshift(suite.title);
+  return { path: id.path, titlePath: titles, project: id.pwProject, repeat: test.repeatEachIndex ?? 0 };
+}
+
 /** A plan entry's key: project, path and title path joined by NUL (written as an escape, so git reads this file as text). */
 export function planKey(id: { path: string; titlePath: string; pwProject: string }) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
@@ -297,11 +309,9 @@ export default class PeepsCiReporter implements Reporter {
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
 
-  /** A test's identity as the three sets name it: titles apart, its repeat. */
+  /** A test's identity as the three sets name it (`setIdentityOf`). */
   private setIdentity(test: TestCase): TestIdentity {
-    const id = identityOf(test, this.rootDirAbs, this.plan.rootDir);
-    const titles = test.titlePath().filter((t) => t !== "");
-    return { path: id.path, titlePath: titles.slice(id.pwProject ? 2 : 1), project: id.pwProject, repeat: test.repeatEachIndex ?? 0 };
+    return setIdentityOf(test, this.rootDirAbs, this.plan.rootDir);
   }
 
   /** A set, once per identity, within Peeps' bounds; past them, none is written, and the action sends none. */

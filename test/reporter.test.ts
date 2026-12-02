@@ -217,7 +217,8 @@ test("the three sets (PQA-3201 A7): the effective plan Playwright will run, and 
     titlePath: () => ["", "chromium", "shop.spec.ts", "made at run time"],
   });
   const reporter = new PeepsCiReporter();
-  reporter.onBegin({ rootDir } as FullConfig, { allTests: () => [planned, stray] } as unknown as Suite);
+  // The stray isn't in the effective plan Playwright began with: a terminal absent from the plan.
+  reporter.onBegin({ rootDir } as FullConfig, { allTests: () => [planned] } as unknown as Suite);
   reporter.onTestBegin(planned, fakeResult(0, "failed"));
   reporter.onTestEnd(planned, fakeResult(0, "failed"));
   reporter.onTestBegin(planned, fakeResult(1, "passed"));
@@ -231,14 +232,59 @@ test("the three sets (PQA-3201 A7): the effective plan Playwright will run, and 
     assert.equal(files.length, 1, files.join(", "));
     return JSON.parse(await readFile(path.join(sets, files[0]!), "utf8"));
   };
-  assert.deepEqual(await read("effective"), [
-    { path: "e2e/shop.spec.ts", titlePath: ["checkout works"], project: "chromium", repeat: 0 },
-    { path: "e2e/shop.spec.ts", titlePath: ["made at run time"], project: "chromium", repeat: 3 },
-  ]);
+  assert.deepEqual(await read("effective"), [{ path: "e2e/shop.spec.ts", titlePath: ["checkout works"], project: "chromium", repeat: 0 }]);
   assert.deepEqual(await read("terminals"), [
     { path: "e2e/shop.spec.ts", titlePath: ["checkout works"], project: "chromium", repeat: 0, status: "passed", expectedStatus: "passed", retries: 1 },
     { path: "e2e/shop.spec.ts", titlePath: ["made at run time"], project: "chromium", repeat: 3, status: "passed", expectedStatus: "passed", retries: 0 },
   ]);
+});
+
+test("an anonymous describe: the reporter's sets keep its empty title as the inventory does, and its run is still reported (PQA-3201 A7, review sol 13)", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sets = path.join(dir, "sets");
+  await import("node:fs/promises").then((fs) => fs.mkdir(sets));
+  // The plan file holds the reporter's title, `withReporterTitles` (narrow.ts): Playwright's titlePath() drops the anonymous describe.
+  const plan: PlanFile = {
+    peepsUrl: "https://peeps.test",
+    rootDir: "e2e",
+    runs: [{ runId: "run-1", path: "e2e/shop.spec.ts", titlePath: "checkout works", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+    sets: { dir: sets },
+  };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  const sent: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: { body: string }) => {
+    sent.push(...(JSON.parse(init.body) as { events: Array<{ type: string }> }).events.map((e) => e.type));
+    return new Response("{}", { status: 200 });
+  }) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.PEEPS_PLAN_FILE;
+  });
+  const rootDir = path.join(dir, "e2e");
+  // Playwright's structure for `test.describe(() => test("checkout works"))`: the describe is a suite titled "".
+  const project = { type: "project", title: "chromium", project: () => ({ name: "chromium" }) };
+  const file = { type: "file", title: "shop.spec.ts", parent: project, project: () => ({ name: "chromium" }), location: { file: path.join(rootDir, "shop.spec.ts") } };
+  const describe = { type: "describe", title: "", parent: file, project: () => ({ name: "chromium" }) };
+  const spec = Object.assign(fakeTest(rootDir, 0), { id: "t-1", repeatEachIndex: 0, parent: describe });
+  const reporter = new PeepsCiReporter();
+  reporter.onBegin({ rootDir } as FullConfig, { allTests: () => [spec] } as unknown as Suite);
+  reporter.onTestBegin(spec, fakeResult(0, "passed"));
+  reporter.onTestEnd(spec, fakeResult(0, "passed"));
+  await reporter.onEnd();
+  const { readFile, readdir } = await import("node:fs/promises");
+  const read = async (prefix: string) => JSON.parse(await readFile(path.join(sets, (await readdir(sets)).find((n) => n.startsWith(`${prefix}-`))!), "utf8"));
+  const { identityKey, inventoryOf } = await import("../src/three-sets");
+  const listed = inventoryOf(
+    { config: {}, suites: [{ title: "shop.spec.ts", file: "shop.spec.ts", suites: [{ title: "", file: "shop.spec.ts", specs: [{ title: "checkout works", file: "shop.spec.ts", line: 2, tests: [{ projectName: "chromium" }] } as never] }] }] },
+    "e2e",
+  );
+  assert.deepEqual((await read("effective")).map(identityKey), listed.map(identityKey));
+  assert.deepEqual((await read("terminals")).map(identityKey), listed.map(identityKey));
+  assert.deepEqual(sent, ["run_start", "test_start", "test_end", "run_end"], "the plan key still finds its run");
 });
 
 test("the plan key joins project, path and title path with NUL, and reporter.ts holds no literal NUL byte (git reads it as text)", async () => {
