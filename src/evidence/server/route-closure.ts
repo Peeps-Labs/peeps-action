@@ -37,6 +37,8 @@ export interface RouteBuildInput extends BuildInput {
   fingerprint: Fingerprint;
   /** By repo-relative source file. */
   requests?: ReadonlyMap<string, RouteRequests>;
+  /** The same, read on demand, once per source: `server` says it runs on the server in some route. */
+  requestsFor?: (source: string, server: boolean) => RouteRequests | undefined;
   /** Closure ids across every route, at most; past it, no closures (`closure_over_budget`). */
   budget?: number;
 }
@@ -82,26 +84,36 @@ interface Entry {
   pattern: string | null;
   /** Its built entry, relative to `.next`. */
   file: string;
+  /** Its manifest key: the Pages Router's URL, the App Router's path with its groups and slots. */
+  key: string;
+  router: "app" | "pages";
 }
 
+/**
+ * Every manifest entry, each kept (review sol P1-2, opus #3a): parallel `@slot` entries and a
+ * page beside its slots normalise to one route, and each one's closure is that route's too.
+ */
 function entries(input: BuildInput, unreadable: () => void): Entry[] {
   const out: Entry[] = [];
-  for (const [manifest, dir] of [
-    ["server/app-paths-manifest.json", "server/"],
-    ["server/pages-manifest.json", "server/"],
+  for (const [manifest, router] of [
+    ["server/app-paths-manifest.json", "app"],
+    ["server/pages-manifest.json", "pages"],
   ] as const) {
     const { value, unreadable: bad } = json(input.read, manifest);
-    if (bad) unreadable();
+    if (bad || (value !== undefined && !isRecord(value))) unreadable();
     if (!isRecord(value)) continue;
     for (const [key, file] of Object.entries(value)) {
-      if (typeof file !== "string" || NEXT_OWN.has(key)) continue;
-      const pattern = patternOf(file);
-      out.push({ id: pattern ? `route:${pattern}` : `out:server/${file}`, pattern, file: `${dir}${file}` });
+      if (typeof file !== "string") {
+        unreadable();
+        continue;
+      }
+      if (NEXT_OWN.has(key)) continue;
+      // A Pages Router page Next made static is `pages/about.html`: its URL key places it (review sol P2-8, opus #2).
+      const pattern = router === "pages" && file.endsWith(".html") ? patternOf(`pages${key === "/" ? "/index" : key}.js`) : patternOf(file);
+      out.push({ id: pattern ? `route:${pattern}` : `out:server/${file}`, pattern, file: `server/${file}`, key, router });
     }
   }
-  // Two manifests can name one route (a page and its route handler can't both exist): the first stands.
-  const seen = new Set<string>();
-  return out.filter((e) => !seen.has(e.id) && (seen.add(e.id), true));
+  return out;
 }
 
 /**
@@ -121,12 +133,31 @@ function keysOf(index: ScriptIndex | undefined, into: Set<string>): void {
   }
 }
 
-/** The client chunks a route's client reference manifest names, relative to `.next`. */
-function clientChunks(input: BuildInput, entry: string): string[] {
-  const text = input.read(entry.replace(/\.js$/, "_client-reference-manifest.js"));
-  if (text === null) return [];
-  // Turbopack writes `/_next/static/…` and bare `static/…`; webpack can prefix a chunk id (`7:static/…`).
-  return [...new Set([...text.matchAll(/"(?:\/_next\/)?(?:[^":/]+:)?(static\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]!))];
+/** Static chunk paths a text names: Turbopack's `/_next/static/…` and bare `static/…`, webpack's `7:static/…`. */
+const CHUNK_PATHS = /"(?:\/_next\/)?(?:[^":/]+:)?(static\/[^"]+\.(?:js|css))"/g;
+const chunkPaths = (text: string) => [...text.matchAll(CHUNK_PATHS)].map((m) => m[1]!);
+
+/**
+ * The client chunks a route's client reference manifest names, and every chunk those load
+ * later (`import()`, `next/dynamic`): a chunk that names another static chunk can load it, so it
+ * is in the closure too (review opus #3b). Relative to `.next`.
+ */
+function clientChunks(input: BuildInput, entry: Entry, buildManifest: Record<string, unknown>): string[] {
+  const seeds =
+    entry.router === "pages"
+      ? (Array.isArray(buildManifest[entry.key]) ? (buildManifest[entry.key] as unknown[]) : []).filter((f): f is string => typeof f === "string")
+      : chunkPaths(input.read(entry.file.replace(/\.js$/, "_client-reference-manifest.js")) ?? "");
+  const seen = new Set<string>();
+  const stack = [...seeds];
+  while (stack.length > 0) {
+    const file = stack.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!file.endsWith(".js")) continue;
+    const text = input.read(file);
+    if (text !== null) stack.push(...chunkPaths(text));
+  }
+  return [...seen];
 }
 
 /** The page a built output is, and the route that built it. */
@@ -155,11 +186,13 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     }
   }
   // Next 16 on Node (the default for `proxy.ts`) writes no middleware manifest entry: the
-  // handler is `server/middleware.js`, loading its chunks. Verified on Peeps' own build
-  // (next 16.4.3, Turbopack, `src/proxy.ts`). Whose code it runs says proxy or middleware;
-  // either refuses route mode, and proxy also keeps today's union (decision 3).
+  // handler is `server/middleware.js`, loading its chunks (`R.c(…)`). Verified on Peeps' own
+  // build (next 16.4.3, Turbopack, `src/proxy.ts`); `test/fixtures/next16-proxy` holds its real
+  // files. Whose code it runs says proxy or middleware; either refuses route mode, and proxy
+  // also keeps today's union (decision 3).
   const nodeHandler = input.read("server/middleware.js");
-  // Its functions config names it too, as `/_middleware` (Peeps' own build: runtime nodejs).
+  // A complete Next 16.4.3 build also names it in its functions config, as `/_middleware`
+  // with runtime nodejs; a partial build may not have that file.
   const functionsConfig = json(input.read, "server/functions-config-manifest.json");
   if (functionsConfig.unreadable) unreadable();
   const configured = isRecord(functionsConfig.value) && isRecord(functionsConfig.value.functions) && "/_middleware" in functionsConfig.value.functions;
@@ -185,6 +218,8 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     if ((typeof basePath === "string" && basePath !== "") || (Array.isArray(rewrites) ? rewrites.length > 0 : isRecord(rewrites) && Object.values(rewrites).some(nonEmpty)) || isRecord(i18n)) admitted.add("routing_config");
   }
   if (!files.has("server/app-paths-manifest.json") && !files.has("server/pages-manifest.json")) unreadable();
+  // What every complete build writes: without them a refusal could hide (review opus #5).
+  for (const required of ["routes-manifest.json", "required-server-files.json", "prerender-manifest.json"]) if (!files.has(required)) unreadable();
 
   // In ADMISSION_FLAGS' order, as the codec's bitmask reads back; read again at the end, once every trace is.
   const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
@@ -195,35 +230,62 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   // read or written (its cost stays out of the fingerprint's budget).
   if (admitted.has("middleware") || admitted.has("proxy")) return { routes: [], admission: admissionNow(), closureBudgetExceeded: false, unplaced };
 
-  // Closures.
+  // Closures: every entry of a route adds to it. A route's server sources are its entry
+  // chunk, its trace's server chunks and traced workspace sources; its client chunks are the rest.
   const closures = new Map<string, Set<string>>();
+  const serverSources = new Set<string>();
+  const edgeFunctions = isRecord(middleware.value) && isRecord(middleware.value.functions) ? middleware.value.functions : {};
+  const buildManifestJson = json(input.read, "build-manifest.json");
+  if (buildManifestJson.unreadable) unreadable();
+  const buildPages = isRecord(buildManifestJson.value) && isRecord(buildManifestJson.value.pages) ? buildManifestJson.value.pages : {};
   for (const entry of routes) {
-    const closure = new Set<string>();
-    keysOf(fingerprint.scripts.get(entry.file), closure);
-    const trace = json(input.read, `${entry.file}.nft.json`);
-    if (trace.unreadable) unreadable();
-    const listed = isRecord(trace.value) && Array.isArray(trace.value.files) ? trace.value.files : [];
-    for (const item of listed) {
-      if (typeof item !== "string") continue;
-      const file = path.normalize(path.join(path.dirname(entry.file), item));
-      if (file.includes("node_modules/")) continue;
-      if (!file.startsWith("../")) keysOf(fingerprint.scripts.get(file), closure);
-      // Outside `.next`: workspace source. One `..` is the app's directory.
-      else closure.add(`file:${path.normalize(path.join(input.sourcePrefix || ".", file.slice(3)))}`);
+    let closure = closures.get(entry.id);
+    if (!closure) closures.set(entry.id, (closure = new Set()));
+    const server = new Set<string>();
+    const html = entry.file.endsWith(".html");
+    const edge = Object.keys(edgeFunctions).some((page) => entry.file === `server/app${page}.js` || entry.file === `server/pages${page}.js`);
+    if (!html) {
+      // Incomplete build metadata refuses, never an admitted empty closure (review sol P1-3).
+      if (!fingerprint.scripts.has(entry.file) && !edge) unreadable();
+      keysOf(fingerprint.scripts.get(entry.file), server);
+      const trace = json(input.read, `${entry.file}.nft.json`);
+      const listed = isRecord(trace.value) && Array.isArray(trace.value.files) ? trace.value.files : null;
+      if (trace.unreadable || (listed === null && !edge)) unreadable();
+      for (const item of listed ?? []) {
+        if (typeof item !== "string") {
+          unreadable();
+          continue;
+        }
+        const file = path.normalize(path.join(path.dirname(entry.file), item));
+        if (file.includes("node_modules/")) continue;
+        if (!file.startsWith("../")) keysOf(fingerprint.scripts.get(file), server);
+        // Outside `.next`: workspace source. One `..` is the app's directory.
+        else server.add(`file:${path.normalize(path.join(input.sourcePrefix || ".", file.slice(3)))}`);
+      }
     }
-    for (const file of clientChunks(input, entry.file)) {
+    for (const key of server) {
+      closure.add(key);
+      if (key.startsWith("file:")) serverSources.add(key.slice("file:".length));
+    }
+    for (const file of clientChunks(input, entry, buildPages)) {
       keysOf(fingerprint.scripts.get(file), closure);
       keysOf(fingerprint.sheets.get(file), closure);
     }
-    closures.set(entry.id, closure);
   }
   // An edge route's chunks are the ones its function entry names, keyed by its app path (`/api/x/route`).
-  const edgeFunctions = isRecord(middleware.value) && isRecord(middleware.value.functions) ? middleware.value.functions : {};
   for (const [page, fn] of Object.entries(edgeFunctions)) {
-    const id = routes.find((e) => e.file === `server/app${page}.js`)?.id;
-    const closure = id ? closures.get(id) : undefined;
+    const entry = routes.find((e) => e.file === `server/app${page}.js` || e.file === `server/pages${page}.js`);
+    const closure = entry ? closures.get(entry.id) : undefined;
     if (!closure || !isRecord(fn) || !Array.isArray(fn.files)) continue;
-    for (const file of fn.files) if (typeof file === "string") keysOf(fingerprint.scripts.get(file), closure);
+    for (const file of fn.files) {
+      if (typeof file !== "string") continue;
+      const server = new Set<string>();
+      keysOf(fingerprint.scripts.get(file), server);
+      for (const key of server) {
+        closure.add(key);
+        if (key.startsWith("file:")) serverSources.add(key.slice("file:".length));
+      }
+    }
   }
   // Distinct ids plus each route's set references: what the fingerprint stores once closures are sets.
   const { sets, byRoute } = closureSetsOf([...closures.values()].map((c) => [...c]));
@@ -257,19 +319,25 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     if (owner !== undefined) prerenderedRoutes.add(owner);
   }
 
-  // Consumers: own-host requests, then shared server actions.
+  // Consumers: own-host requests, then shared server actions. Each source's requests are read
+  // once, and each requested path matched once against the routes (review sol P1-6).
   const consumers = new Map<string, Set<string>>(routes.map((e) => [e.id, new Set<string>()]));
   const opaque = new Set<string>();
+  const requestsOf = (source: string) => input.requestsFor?.(source, serverSources.has(source)) ?? input.requests?.get(source);
+  const placed = [...new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.id, e.pattern!])).entries()];
+  const targetsOf = new Map<string, string[]>();
+  const targets = (p: string) => {
+    let hit = targetsOf.get(p);
+    if (!hit) targetsOf.set(p, (hit = placed.filter(([, pattern]) => surfaceMeetsPath(pattern, p)).map(([id]) => id)));
+    return hit;
+  };
   for (const [id, closure] of closures) {
     for (const key of closure) {
       if (!key.startsWith("file:")) continue;
-      const requests = input.requests?.get(key.slice("file:".length));
+      const requests = requestsOf(key.slice("file:".length));
       if (!requests) continue;
       if (requests.opaque) opaque.add(id);
-      for (const target of routes) {
-        if (target.id === id || target.pattern === null) continue;
-        if (requests.paths.some((p) => surfaceMeetsPath(target.pattern!, p))) consumers.get(target.id)!.add(id);
-      }
+      for (const p of requests.paths) for (const target of targets(p)) if (target !== id) consumers.get(target)!.add(id);
     }
   }
   const actions = json(input.read, "server/server-reference-manifest.json");
@@ -292,7 +360,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();
   const flagsOf = (id: string): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : [])];
   // A route Peeps can't place is no `route:` entity: the recording names it by its qualification cause instead.
-  const out: RouteBuild[] = routes.filter((e) => e.pattern !== null).map((e) => ({
+  const out: RouteBuild[] = [...new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.id, e])).values()].map((e) => ({
     id: e.id,
     closure: sorted(closures.get(e.id)),
     outputs: sorted(outputs.get(e.id)),

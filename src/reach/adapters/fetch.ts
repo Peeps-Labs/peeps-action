@@ -34,23 +34,42 @@ interface Marks {
  * counts too (an extra edge only widens); one with an unread address is left out unless `x`
  * is a known client, as the reach leaves a binding it can't prove is one.
  */
-export function requestsIn(file: string, text: string): { paths: string[]; opaque: boolean } {
+export function requestsIn(file: string, text: string, importedClients: ReadonlySet<string> = new Set()): { paths: string[]; opaque: boolean } {
   const paths = new Set<string>();
   let opaque = false;
   if (!MENTIONS_REQUEST.test(text)) return { paths: [], opaque };
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : undefined);
+  // A client a factory makes here (`const api = axios.create(…)`), or one imported that another module made.
+  const clients = new Set(importedClients);
+  const findClients = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(node.initializer) && ts.isPropertyAccessExpression(node.initializer.expression) && node.initializer.expression.name.text === "create") {
+      const root = staticChain(node.initializer.expression.expression)?.[0];
+      if (root && CLIENT.has(root)) clients.add(node.name.text);
+    }
+    ts.forEachChild(node, findClients);
+  };
+  findClients(source);
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       const request = requestOf(node);
       if (request) {
+        const client = request.direct || (request.root !== undefined && clients.has(request.root));
         const path = pathOf(node);
         if (path !== null) paths.add(path.path);
-        else if (request.direct) opaque = true;
+        else if (client) opaque = true;
       }
     }
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : undefined));
+  visit(source);
   return { paths: [...paths].sort(), opaque };
+}
+
+/** The names a module exports that a client factory made (`export const api = axios.create(…)`). */
+export function exportedClients(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*([A-Za-z_$][\w$]*)\.create\s*\(/g)) if (CLIENT.has(m[2]!)) out.add(m[1]!);
+  return out;
 }
 
 const marksOf = (sym: Sym): Marks => (sym.marks.fetch ??= {}) as Marks;

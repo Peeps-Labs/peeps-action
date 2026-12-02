@@ -5,8 +5,9 @@
  */
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { fingerprintNextDir, routeEvidenceOfNextDir } from "../evidence/fingerprint/read-build";
-import { harnessSources } from "../evidence/harness-sources";
+import { enrichNextDir } from "../evidence/enrich";
+import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
+import { fromWire, type WireFingerprint } from "../evidence/fingerprint/wire";
 import { toWire } from "../evidence/fingerprint/wire";
 import { readTestSources } from "../footprint/test-trace";
 import { scan } from "./scan";
@@ -15,13 +16,16 @@ import type { FileChange } from "./types";
 type Input =
   | { kind?: "reach"; root: string; files: string[]; changes: FileChange[]; specFiles: string[]; base: string; deadlineMs: number }
   | { kind: "testSources"; root: string; specs: string[]; globalSetups: string[]; deadlineMs: number }
+  | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string }
   | {
-      kind: "fingerprint";
+      /** PQA-3201 A2: the v3 enrichment, in its own process after the fingerprint (`evidence/enrich.ts`). */
+      kind: "enrich";
       root: string;
       nextDir: string;
       sourcePrefix: string;
-      /** PQA-3201 A2: the repository's root, for the closures' sources; and the suite, for the harness. */
-      repoRoot?: string;
+      repoRoot: string;
+      /** The fingerprint already taken, as the action wrote it. */
+      fingerprintFile: string;
       suite?: { config: string | null; specs: string[]; globalSetups: string[] };
     };
 
@@ -43,12 +47,11 @@ const input = JSON.parse(readFileSync(process.argv[2]!, "utf8")) as Input;
 const read = (file: string) => readFileSync(path.join(input.root, file), "utf8");
 
 if (input.kind === "fingerprint") {
-  const fingerprint = fingerprintNextDir(input.nextDir, input.sourcePrefix);
-  const { repoRoot, suite } = input;
-  const routes = repoRoot ? routeEvidenceOfNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot) : undefined;
-  const fromRepo = (file: string) => readFileSync(path.join(repoRoot!, file), "utf8");
-  const harness = repoRoot && suite ? harnessSources({ files: listFiles(repoRoot, () => {}), read: fromRepo, ...suite }) : undefined;
-  process.stdout.write(JSON.stringify({ ...toWire(fingerprint), ...(routes ? { routes } : {}), ...(harness ? { harness } : {}) }));
+  process.stdout.write(JSON.stringify(toWire(fingerprintNextDir(input.nextDir, input.sourcePrefix))));
+} else if (input.kind === "enrich") {
+  const fingerprint = fromWire(JSON.parse(readFileSync(input.fingerprintFile, "utf8")) as WireFingerprint);
+  const repoRoot = input.repoRoot;
+  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}))));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {
