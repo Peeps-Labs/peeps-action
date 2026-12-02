@@ -63,9 +63,10 @@ the test in, or runs everything.
   The next push to the base branch records, and narrowing resumes from there.
 - **`--repeat-each` never verifies.** Repeats of one test can't be told apart in its HAR, so a
   recording with them is refused, as is one where Peeps hides a test's requests.
-- **Recordings keep snapshots.** When a job records for verified selection, every test's trace
-  records with snapshots, whatever the config says (`snapshots: false` included): a trace without
-  them holds no request. The traces you keep then carry snapshots too.
+- **Recordings record snapshots.** When a job records for verified selection, every test's trace
+  records with snapshots, whatever the config says: a trace without them holds no request. Peeps
+  reads it and keeps only what your own `trace` option keeps; where you set `snapshots: false`,
+  it deletes the trace after reading it, so you get no trace from that run.
 - **Files the app serves must be tracked.** A `public/` file git doesn't track (a generated
   sitemap, built icons), or a build in a custom `distDir`, refuses the recording: the request
   can't be placed.
