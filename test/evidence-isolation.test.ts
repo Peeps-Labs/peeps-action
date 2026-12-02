@@ -285,10 +285,10 @@ test("through the live path: a late-registering route's state from the enrichmen
 });
 
 // Review (sol 4, Opus A11-3): the reset route's own head state proves it a total reset.
-test("the reset route is a total reset only when its state writes every process store; a login POST isn't", async () => {
+test("the reset route is a total reset only when its state says it calls the registry's reset; a login POST isn't", async () => {
   const { resetIsTotal } = await import("../src/evidence/server/isolation");
   const states = [
-    { route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" as const }], guards: [] },
+    { route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" as const }], guards: [], totalReset: true },
     { route: "route:/api/login", stores: [{ id: "store:db", access: "writer" as const }], guards: [] },
   ];
   assert.equal(resetIsTotal(states, RESET), true);
@@ -306,4 +306,30 @@ test("an unplanned attempt between two planned ones has its own window: its late
   const out = flags(attemptIsolation(windows, log(lines), OPTS));
   assert.equal(out["setup#0"]!.includes("work_drained"), false);
   assert.deepEqual(out["a#0"], ALL);
+});
+
+// Fable B4: only a route that calls the registry's proven total reset resets; a globalThis write
+// or an unreadable registry function writes `store:process:*` too, and drops nothing.
+test("B4: resetIsTotal needs the route's totalReset fact, and confinedBy accepts only named process stores, through the live path", async () => {
+  const { confinedBy, resetIsTotal } = await import("../src/evidence/server/isolation");
+  const { routeStatesUnder } = await import("../src/evidence/enrich");
+  const { BENCH, sourceTree } = await import("./support/store-tree");
+  const states = routeStatesUnder(
+    {
+      routes: [
+        { id: "route:/api/bench/test-reset", closure: ["file:app/api/bench/test-reset/route.ts"], outputs: [], consumers: [], flags: [] },
+        { id: "route:/api/login", closure: ["file:app/api/login/route.ts"], outputs: [], consumers: [], flags: [] },
+      ],
+      admission: [],
+      closureBudgetExceeded: false,
+      unplaced: [],
+    },
+    sourceTree({ ...BENCH, "app/api/login/route.ts": `export function POST() { (globalThis as any).sessions = {}; return new Response(""); }\n` }),
+    () => false,
+  );
+  assert.equal(resetIsTotal(states, RESET), true);
+  assert.equal(resetIsTotal(states, "/api/login"), false, "a globalThis write is no reset");
+  assert.equal(confinedBy(states)(line("/api/login", 100, 300)), false, "store:process:* is never confined");
+  // Hand-built: a wildcard writer without the fact.
+  assert.equal(resetIsTotal([{ route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" }], guards: [] }], RESET), false);
 });

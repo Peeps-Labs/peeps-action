@@ -147,14 +147,16 @@ export function routeMeetsPath(route: string, path: string): boolean {
 }
 
 /**
- * Whether the reset route's head state is a total reset (BUILD-PLAN §10, fixed store ids): every
- * route meeting its path writes every process store. No state for it proves nothing (review
- * sol 4, Opus A11-3).
+ * Whether the reset route's head state is a total reset: every route meeting its path calls the
+ * registry's proven reset (the action-only `totalReset` fact; a `store:process:*` write alone may
+ * be a direct globalThis write, which drops nothing). No state for it proves nothing (review
+ * sol 4, Opus A11-3, Fable B4).
  */
-export function resetIsTotal(states: ReadonlyArray<{ route: string } & RouteState> | null | undefined, resetPath: string | null): boolean {
+export function resetIsTotal(states: ReadonlyArray<{ route: string } & RouteState & { totalReset?: boolean }> | null | undefined, resetPath: string | null): boolean {
   if (!states || resetPath === null) return false;
   const serving = states.filter((state) => routeMeetsPath(state.route, resetPath));
-  return serving.length > 0 && serving.every((state) => state.stores.some((store) => store.id === "store:process:*" && store.access === "writer"));
+  // The action-only fact, set only where the route calls the registry's proven reset (Fable B4).
+  return serving.length > 0 && serving.every((state) => state.totalReset === true);
 }
 
 /**
@@ -169,6 +171,7 @@ export function confinedBy(states: ReadonlyArray<{ route: string } & RouteState 
     const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
     // A registration that may come after an await can put its key back after the next reset
     // (BUILD-PLAN §10): membership the reset didn't isolate, so not confined.
-    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:")));
+    // Named process stores only: `store:process:*` may be a direct globalThis write the reset never drops (Fable B4).
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:") && store.id !== "store:process:*"));
   };
 }
