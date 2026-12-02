@@ -169,6 +169,12 @@ export interface GuardFacts {
   /** It makes a proven-fresh registration, itself or through a call: late in a caller after an await. */
   registersFresh: boolean;
   /**
+   * It calls the registry's proven total reset (every slot it iterates dropped), itself or
+   * through a call: action-only, never uploaded (Fable B4). A `store:process:*` write from
+   * anything else (a direct `globalThis` write, a registry function Peeps couldn't read) drops nothing.
+   */
+  totalReset: boolean;
+  /**
    * The first place each was set, `file:line code (reason)`, and what made the route `store:*`
    * (Fable 11): for the logs, never uploaded.
    */
@@ -183,7 +189,7 @@ export interface GuardWhy {
   shared?: string;
 }
 
-const noGuards = (): GuardFacts => ({ acquires: false, late: false, background: false, shared: false, lateRegister: false, registersFresh: false, why: {} });
+const noGuards = (): GuardFacts => ({ acquires: false, late: false, background: false, shared: false, lateRegister: false, registersFresh: false, totalReset: false, why: {} });
 const orGuards = (into: GuardFacts, from: GuardFacts) => {
   for (const flag of ["acquires", "late", "background", "shared"] as const) {
     if (from[flag] && !into.why[flag] && from.why[flag]) into.why[flag] = from.why[flag];
@@ -192,6 +198,7 @@ const orGuards = (into: GuardFacts, from: GuardFacts) => {
   if (!into.why.store && from.why.store) into.why.store = from.why.store;
   into.lateRegister ||= from.lateRegister;
   into.registersFresh ||= from.registersFresh;
+  into.totalReset ||= from.totalReset;
 };
 
 export interface Summary {
@@ -258,7 +265,7 @@ type Callee =
 
 const emptySummary = (): Summary => ({ effects: new Map(), writesParams: new Set(), escapesParams: new Set(), returns: [], paramCalls: new Map(), guards: noGuards() });
 /** Code Peeps can't follow: every store, and every guard tripped. */
-const allGuards = (why?: string): GuardFacts => ({ acquires: true, late: true, background: true, shared: true, lateRegister: true, registersFresh: true, why: why ? { store: why, acquires: why, late: why, background: why, shared: why } : {} });
+const allGuards = (why?: string): GuardFacts => ({ acquires: true, late: true, background: true, shared: true, lateRegister: true, registersFresh: true, totalReset: false, why: why ? { store: why, acquires: why, late: why, background: why, shared: why } : {} });
 const unboundedSummary = (why: string): Summary => ({ ...emptySummary(), effects: new Map([[ALL_STORES, "writer" as StoreAccess]]), guards: allGuards(why) });
 /** A value's paths stop growing here: a deeper part reads as this one, which is never narrower. */
 const MAX_PATH = 8;
@@ -284,6 +291,35 @@ const mergeSummary = (into: Summary, from: Summary): void => {
   for (const [store, access] of from.effects) add(into.effects, store, access);
   orGuards(into.guards, from.guards);
 };
+/** Raw-SQL methods on a db client: a read only when their SQL is provably read-only (`readOnlySql`). */
+const SQL_METHODS = new Set(["query", "query-template", "$queryRaw", "$queryRawUnsafe", "unsafe", "raw"]);
+/** Functions a read-only SELECT may call, and the keywords that read like calls. */
+const READ_FUNCTIONS = new Set(["count", "sum", "min", "max", "avg", "coalesce", "lower", "upper", "length", "abs", "round", "greatest", "least", "cast", "nullif", "in", "exists", "any", "all", "not", "and", "or", "on", "from", "join", "where", "select", "as", "using", "values", "over", "filter"]);
+
+/**
+ * Whether raw SQL is provably read-only: one SELECT (a trailing `;` at most), no comment, no
+ * `INTO`, no row lock, and no function Peeps can't classify (`nextval`, `pg_advisory_lock`, a
+ * user function). Anything else may write (a `TRUNCATE`, a CTE that deletes).
+ */
+export function readOnlySql(sql: string): boolean {
+  if (/--|\/\*/.test(sql)) return false;
+  // String literals' contents aren't SQL.
+  const bare = sql.replace(/'(?:[^']|'')*'/g, "''").trim().replace(/;\s*$/, "").toLowerCase();
+  if (!/^select\b/.test(bare) || bare.includes(";")) return false;
+  if (/\binto\b|\bfor\s+(?:update|share|no\s+key\s+update|key\s+share)\b|\block\b/.test(bare)) return false;
+  for (const call of bare.matchAll(/([a-z_][a-z0-9_.]*)\s*\(/g)) if (!READ_FUNCTIONS.has(call[1]!)) return false;
+  return true;
+}
+
+/** The SQL text a call's argument or tagged template gives, its substitutions as parameters; null when Peeps can't read it. */
+function sqlOf(node: ts.Node | undefined): string | null {
+  if (!node) return null;
+  const text = unwrap(node as ts.Expression);
+  if (ts.isStringLiteralLike(text)) return text.text;
+  if (ts.isTemplateExpression(text)) return text.head.text + text.templateSpans.map((span, i) => `$${i + 1}${span.literal.text}`).join("");
+  return null;
+}
+
 const storeOfClient = (spec: string): string | null => CLIENT_SPECS.find(([pattern]) => pattern.test(spec))?.[1] ?? null;
 const BROWSER_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 /** React hooks whose function argument runs while the server renders. */
@@ -559,6 +595,21 @@ export class StoreProgram {
       const { names, unbounded } = this.allExports(file);
       return unbounded || names.some((name) => acquired(file, name) !== null);
     };
+    // `export * as ns from` a module that hands out an acquire function: its creators go by
+    // `ns.<name>` anywhere, out of sight of the scan, so no key is proven (Fable N14).
+    for (const file of files) {
+      if (!CODE_FILE.test(file)) continue;
+      const text = this.tree.read(file);
+      if (text === null || !/export\s*\*\s*as\s/.test(text)) continue;
+      const module = this.module(file);
+      if (!module) return null;
+      for (const statement of module.source.statements) {
+        if (!ts.isExportDeclaration(statement) || !statement.exportClause || !ts.isNamespaceExport(statement.exportClause)) continue;
+        const spec = statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null;
+        const target = spec === null ? null : this.tree.resolve(file, spec);
+        if (spec === null || (target ? CODE_FILE.test(target) && exposes(target) : this.local(spec))) return null;
+      }
+    }
     // The names an acquire function goes by: its own, and each a module re-exports it as.
     const names = new Set(slots.acquire.keys());
     const scanned = new Set<string>();
@@ -1475,8 +1526,9 @@ class FunctionWalk {
     if (ts.isTaggedTemplateExpression(expression)) {
       const tag = this.callee(expression.tag);
       this.evaluate(expression.template);
-      if (tag.kind === "package" && storeOfClient(tag.spec)) this.clientAccess(storeOfClient(tag.spec)!, "query-template");
-      else if (tag.kind === "method") for (const v of tag.receiver) if (v.kind === "store" && !v.store.startsWith("store:process:")) this.clientAccess(v.store, "query-template");
+      const sql = sqlOf(expression.template);
+      if (tag.kind === "package" && storeOfClient(tag.spec)) this.clientAccess(storeOfClient(tag.spec)!, "query-template", sql);
+      else if (tag.kind === "method") for (const v of tag.receiver) if (v.kind === "store" && !v.store.startsWith("store:process:")) this.clientAccess(v.store, "query-template", sql);
       return [];
     }
     if (ts.isNewExpression(expression)) {
@@ -1840,6 +1892,8 @@ class FunctionWalk {
     }
     if (registry?.reset.has(name) || registry?.unknown.has(name)) {
       add(this.effects, ALL_PROCESS, ACCESS.writer);
+      // Only the proven total reset drops every slot (Fable B4).
+      if (registry.reset.has(name)) this.guards.totalReset = true;
       return [];
     }
     const summary = this.program.summary(module, name);
@@ -1923,7 +1977,7 @@ class FunctionWalk {
       // Making a client hands it back; using one hands back a result or a query builder.
       const made = makesClient(client, callee.chain);
       if (made) return [{ kind: "store", store: client, seed: null, path: [] }];
-      this.clientAccess(client, method);
+      this.clientAccess(client, method, sqlOf(nodes[0]));
       return [];
     }
     if (callee.spec === "next/cache") {
@@ -1946,9 +2000,14 @@ class FunctionWalk {
     return [];
   }
 
-  /** One call on a client: a read where the method says so, else a write. */
-  private clientAccess(store: string, method: string): void {
-    if (store === DB) add(this.effects, DB, DB_READS.has(method) || /^(?:get|mget|hget|hgetall|exists|ttl|scan|keys|find|findOne|aggregate|query)$/.test(method) ? ACCESS.reader : ACCESS.writer);
+  /**
+   * One call on a client: a read where the method says so, else a write. Raw SQL (`query`, a
+   * tagged `sql` template, `$queryRaw`) is a read only when its SQL is a literal Peeps proves
+   * read-only; SQL it can't read may write.
+   */
+  private clientAccess(store: string, method: string, sql: string | null = null): void {
+    if (store === DB && SQL_METHODS.has(method)) add(this.effects, DB, sql !== null && readOnlySql(sql) ? ACCESS.reader : ACCESS.writer);
+    else if (store === DB) add(this.effects, DB, DB_READS.has(method) || /^(?:get|mget|hget|hgetall|exists|ttl|scan|keys|find|findOne|aggregate)$/.test(method) ? ACCESS.reader : ACCESS.writer);
     else if (store === EXTERNAL) add(this.effects, EXTERNAL, READ_VERBS.has(method) ? ACCESS.reader : ACCESS.writer);
     else if (store === FS) add(this.effects, FS, FS_READS.has(method) ? ACCESS.reader : ACCESS.writer);
     else add(this.effects, store, ACCESS.writer);
@@ -2028,7 +2087,7 @@ class FunctionWalk {
     const clients = receiver.filter((v): v is Extract<Val, { kind: "store" }> => v.kind === "store" && !v.store.startsWith("store:process:"));
     if (clients.length > 0) {
       if (CLIENT_SELF.has(name)) return [...out, ...clients.map((c) => ({ ...c, path: [] }))];
-      for (const client of clients) this.clientAccess(client.store, name);
+      for (const client of clients) this.clientAccess(client.store, name, sqlOf(nodes[0]));
       return out;
     }
     if (receiver.length === 0 && out.length > 0) return out;

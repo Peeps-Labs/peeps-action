@@ -3189,7 +3189,7 @@ async function runReport(env, peeps) {
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
     const workers = typeof list.config.workers === "number" ? list.config.workers : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null, allTests: tests.length } });
   } finally {
     fingerprinted();
     await earlyAmbient;
@@ -3236,10 +3236,14 @@ async function executeAndReport(env, peeps, input2) {
   const scratch = await (0, import_promises10.mkdtemp)(import_node_path17.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
   const planFile = import_node_path17.default.join(scratch, "plan.json");
   const reportDir = import_node_path17.default.join(scratch, "report");
+  const wantsIsolation = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
+  const notOwned = wantsIsolation !== null && !await ownable(env);
+  if (notOwned) console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+  const isolating = notOwned ? null : wantsIsolation;
+  const narrowed = input2.narrowed === true && !notOwned;
   const plan = { peepsUrl: env.peepsUrl, rootDir: input2.rootDir, runs: input2.runs };
-  if (input2.narrowed) plan.narrowed = true;
+  if (narrowed) plan.narrowed = true;
   if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
-  const isolating = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
   const evidence = input2.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir };
   const setsDir = input2.sets ? import_node_path17.default.join(scratch, "sets") : null;
@@ -3251,7 +3255,12 @@ async function executeAndReport(env, peeps, input2) {
   let invocations = 1;
   await (0, import_promises10.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
-  let ranFullSuite = input2.ranFullSuite === true;
+  let ranFullSuite = input2.ranFullSuite === true || notOwned;
+  let executed = notOwned && input2.executed && input2.isolation?.allTests !== void 0 ? { mode: "full", tests: input2.isolation.allTests } : input2.executed;
+  const fullRun = () => {
+    ranFullSuite = true;
+    if (executed && input2.isolation?.allTests !== void 0) executed = { mode: "full", tests: input2.isolation.allTests };
+  };
   try {
     const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path17.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
     const plan2 = input2.impact?.server;
@@ -3275,15 +3284,12 @@ async function executeAndReport(env, peeps, input2) {
           if (files !== null) invocations += 1;
           return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`) });
         },
-        attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null }))
+        // Planned attempts only: an unplanned one's record is its window, for the isolation check.
+        attempts: () => evidence.read("att-").filter((record) => !record.unplanned).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null }))
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
-    } else if (isolating && evidence && !await ownable(env)) {
-      console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-      ranFullSuite = true;
-      exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
     } else if (isolating && evidence) {
       let run = null;
       try {
@@ -3295,9 +3301,9 @@ async function executeAndReport(env, peeps, input2) {
       } catch (error) {
         if (!(error instanceof AppNotOwned)) throw error;
         console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-        ranFullSuite = true;
+        fullRun();
       }
-      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
+      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, false, input2.footprints?.record === true, coverage);
       else exitCode = run.exitCode;
       const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
       const requests = run && ownedCleanly(problems) ? run.coverage?.requests : void 0;
@@ -3313,7 +3319,7 @@ async function executeAndReport(env, peeps, input2) {
       const whole2 = isolation.filter((a) => a.flags.length === 4).length;
       console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
+      exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? void 0 : input2.selection, input2.extraEnv, narrowed, input2.footprints?.record === true, coverage);
     }
     if (evidence && input2.impact) {
       await recordEvidence(env, peeps, input2.impact, evidence, { coverage: coverage !== void 0, har: input2.footprints?.record === true }, server).catch((error) => {
@@ -3339,7 +3345,7 @@ async function executeAndReport(env, peeps, input2) {
         {
           reportUploaded,
           ...ranFullSuite ? { ranFullSuite: true } : {},
-          ...input2.executed ? { executed: input2.executed } : {},
+          ...executed ? { executed } : {},
           ...completion?.get(b.batchId) ?? {}
         },
         [["isolation"], ["effective", "terminals"]]

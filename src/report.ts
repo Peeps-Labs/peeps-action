@@ -301,7 +301,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
     const workers = typeof (list.config as { workers?: unknown }).workers === "number" ? ((list.config as { workers: number }).workers) : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...(sharded ? { unshard: true } : {}) }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...(sharded ? { unshard: true } : {}) }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null, allTests: tests.length } });
   } finally {
     fingerprinted();
     // Whatever ended this, the early ambient run's app stops before the job goes on.
@@ -398,19 +398,26 @@ export async function executeAndReport(
     /** Version 3 (A7): each batch's tests, so its completion carries its share of the effective plan and the terminals. */
     sets?: Array<{ batchId: string; tests: Array<{ path: string; titlePath: string; pwProject: string }> }>;
     /** A targeted run's per-attempt isolation evidence (A11): the negotiated codec, the resolved workers, the spec files (workspace-relative). */
-    isolation?: { codecVersion: number; workers: number | null; specFiles: string[]; states?: Array<{ route: string } & RouteState> | null };
+    isolation?: { codecVersion: number; workers: number | null; specFiles: string[]; states?: Array<{ route: string } & RouteState> | null; /** Every test, for a fallback that runs them all. */ allTests?: number };
   },
 ): Promise<void> {
   const scratch = await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "peeps-"));
   const planFile = path.join(scratch, "plan.json");
   const reportDir = path.join(scratch, "report");
-  const plan: PlanFile = { peepsUrl: env.peepsUrl, rootDir: input.rootDir, runs: input.runs };
-  if (input.narrowed) plan.narrowed = true;
-  if (input.footprints) plan.footprints = { origins: input.footprints.origins, hiddenRequests: input.footprints.hiddenRequests };
   // A targeted run on codec 3 with the app given starts the app itself, with the request log only,
   // so each attempt's reset, teardown and leftover work can be checked (PQA-3201 A11).
-  const isolating =
+  const wantsIsolation =
     env.app && input.isolation && isolationNeeded({ codecVersion: input.isolation.codecVersion, appGiven: true, targeted: input.selection !== undefined && input.narrowed === true, ranFullSuite: input.ranFullSuite === true }) ? { app: env.app, ...input.isolation } : null;
+  // Decided before the plan is written: Playwright's webServer can't be lifted, so the action can't
+  // own the app, and running the selection on the original config could start a second app. It
+  // runs everything, as the grep fallback does: not narrowed, the config's own retries (sol 7, Fable N8).
+  const notOwned = wantsIsolation !== null && !(await ownable(env));
+  if (notOwned) console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+  const isolating = notOwned ? null : wantsIsolation;
+  const narrowed = input.narrowed === true && !notOwned;
+  const plan: PlanFile = { peepsUrl: env.peepsUrl, rootDir: input.rootDir, runs: input.runs };
+  if (narrowed) plan.narrowed = true;
+  if (input.footprints) plan.footprints = { origins: input.footprints.origins, hiddenRequests: input.footprints.hiddenRequests };
   const evidence = input.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? tmpdir()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir };
   const setsDir = input.sets ? path.join(scratch, "sets") : null;
@@ -425,7 +432,13 @@ export async function executeAndReport(
 
   let exitCode: number;
   // A targeted run whose app the action couldn't own ran everything instead (sol 7).
-  let ranFullSuite = input.ranFullSuite === true;
+  let ranFullSuite = input.ranFullSuite === true || notOwned;
+  // What the completion says ran: a fallback to everything says so, as the grep fallback does (Fable N8).
+  let executed = notOwned && input.executed && input.isolation?.allTests !== undefined ? { mode: "full" as const, tests: input.isolation.allTests } : input.executed;
+  const fullRun = () => {
+    ranFullSuite = true;
+    if (executed && input.isolation?.allTests !== undefined) executed = { mode: "full", tests: input.isolation.allTests };
+  };
   try {
     const coverage = evidence && input.impact?.coverage && input.impact.projects.some((p) => p.collect.coverage) ? { worker: path.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : undefined;
     const plan = input.impact?.server;
@@ -453,17 +466,12 @@ export async function executeAndReport(
           if (files !== null) invocations += 1;
           return runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) });
         },
-        attempts: () => (evidence.read("att-") as AttemptRecord[]).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null })),
+        // Planned attempts only: an unplanned one's record is its window, for the isolation check.
+        attempts: () => (evidence.read("att-") as AttemptRecord[]).filter((record) => !(record as { unplanned?: boolean }).unplanned).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null })),
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
-    } else if (isolating && evidence && !(await ownable(env))) {
-      // Playwright's webServer can't be lifted, so the action can't own the app: running the
-      // selection on the original config could start a second app. Run everything (sol 7).
-      console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-      ranFullSuite = true;
-      exitCode = await runPlaywright(env, planFile, reportDir, undefined, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
     } else if (isolating && evidence) {
       let run: Awaited<ReturnType<typeof runInvocation>> | null = null;
       try {
@@ -476,9 +484,10 @@ export async function executeAndReport(
         if (!(error instanceof AppNotOwned)) throw error;
         // The wrapper failed after the app started (it built a moment ago): the app is stopped; run everything.
         console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-        ranFullSuite = true;
+        fullRun();
       }
-      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, undefined, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
+      // A full run with today's semantics: not narrowed, the config's own retries.
+      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, undefined, input.extraEnv, false, input.footprints?.record === true, coverage);
       else exitCode = run.exitCode;
       const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
       // A log from an app the action can't prove it owned proves nothing.
@@ -498,7 +507,8 @@ export async function executeAndReport(
       const whole = isolation.filter((a) => a.flags.length === 4).length;
       console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
+      // An app the action couldn't own runs everything (`notOwned`).
+      exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? undefined : input.selection, input.extraEnv, narrowed, input.footprints?.record === true, coverage);
     }
     if (evidence && input.impact) {
       // Evidence never fails a run: whatever goes wrong reading or sending it, Playwright's
@@ -529,7 +539,7 @@ export async function executeAndReport(
         {
           reportUploaded,
           ...(ranFullSuite ? { ranFullSuite: true } : {}),
-          ...(input.executed ? { executed: input.executed } : {}),
+          ...(executed ? { executed } : {}),
           ...(completion?.get(b.batchId) ?? {}),
         },
         [["isolation"], ["effective", "terminals"]],
