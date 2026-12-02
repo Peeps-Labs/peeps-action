@@ -71,14 +71,14 @@ test("a const goto (challenges.spec.ts:14-17) bounds the page it opens, with the
   assert.deepEqual(routesOf(got.get("drift")), routesOf(got.get("baseline")));
 });
 
-test("${base}/x with a const base reads the path; a base from the environment keeps only the path too", () => {
+test("${base}/x with a const base reads the path; a base from the environment is no proven origin: all-routes (review A5-2)", () => {
   const got = run({
     "bench-tests/b.spec.ts": spec(`const base = "http://localhost:3200";
 test("const base", async ({ page }) => { await page.goto(\`\${base}/x\`); });
 test("env base", async ({ page }) => { await page.goto(\`\${process.env.BENCH_URL}/x\`); });`),
   });
   assert.ok(routesOf(got.get("const base")).includes("/x"));
-  assert.ok(routesOf(got.get("env base")).includes("/x"));
+  assert.deepEqual(got.get("env base")?.bound, { state: "all_routes", cause: "address" });
 });
 
 test("the untaken /A-or-/B link: both targets are in the bound whichever branch ran", () => {
@@ -197,4 +197,315 @@ test("an app address through module constants is inlined: ${origin}${BASE_PATH}/
     },
   );
   assert.ok(routesOf(got.get("verify")).includes("/c/auth/sign-in"));
+});
+
+// ---------------------------------------------------------------------------
+// Review fixes (review-a456-opus A5-*, review-a456-sol 1-7): every probe is a test.
+// ---------------------------------------------------------------------------
+
+const causeOf = (r: TestBoundResult | undefined) => {
+  assert.ok(r, "test found");
+  const b = r!.bound;
+  return b.state === "all_routes" ? b.cause : b.state === "verified" ? `verified: ${b.routes.join(", ")}` : b.cause;
+};
+
+test("A5-1: a helper imported from another module is followed with its arguments bound", () => {
+  const got = run({
+    "bench-tests/helpers.ts": `export async function open(page, path) { await page.goto(path); }\nexport const post = async (request, path) => request.post(path);\n`,
+    "bench-tests/q1.spec.ts": spec(`import { open, post } from "./helpers";
+test("imported fn", async ({ page }) => { await open(page, "/x"); });
+test("imported arrow", async ({ request }) => { await post(request, "/api/save"); });`),
+  });
+  assert.ok(routesOf(got.get("imported fn")).includes("/x"));
+  assert.ok(routesOf(got.get("imported arrow")).includes("/api/save"));
+});
+
+test("A5-1: a helper declared after the test that calls it is followed (hoisting), its page.route included", () => {
+  const got = run({
+    "bench-tests/q2.spec.ts": spec(`test("late", async ({ page }) => { await open(page, "/x"); });
+test("late route", async ({ page }) => { await mock(page); await page.goto("/x"); });
+async function open(page, path) { await page.goto(path); }
+async function mock(page) { await page.route("**/*", (r) => r.continue()); }`),
+  });
+  assert.ok(routesOf(got.get("late")).includes("/x"));
+  assert.equal(causeOf(got.get("late route")), "script");
+});
+
+test("A5-1: a call the scanner can't follow that receives page, request, context or a value from them is all-routes (address)", () => {
+  const got = run({
+    "bench-tests/q3.spec.ts": spec(`import { LoginPage } from "./pages";
+import { mystery } from "some-package";
+test("page object", async ({ page }) => { await new LoginPage(page).open(); });
+test("package helper", async ({ request }) => { await mystery(request); });
+test("unknown page method", async ({ page }) => { await page.goto("/x"); await page.setContent("<img src=/c/a>"); });
+test("script tag", async ({ page }) => { await page.goto("/x"); await page.addScriptTag({ url: "/c/a" }); });
+test("ordinary interactions stay verified", async ({ page }) => { await page.goto("/x"); await page.getByRole("button").click(); await expect(page).toHaveURL("/x"); await page.waitForLoadState(); });`),
+    "bench-tests/pages.ts": "export class LoginPage { constructor(page) { this.page = page; } async open() { await this.page.goto('/c/a'); } }\n",
+  });
+  for (const title of ["page object", "package helper", "unknown page method", "script tag"]) assert.equal(causeOf(got.get(title)), "address", title);
+  assert.ok(routesOf(got.get("ordinary interactions stay verified")).includes("/x"));
+});
+
+test("A5-1: a request client under another binding is a requester: an alias, page.request, context.request, a new request context", () => {
+  const got = run({
+    "bench-tests/q4.spec.ts": spec(`test("alias", async ({ request }) => { const client = request; await client.get("/api/save"); });
+test("page.request", async ({ page }) => { await page.request.post("/api/save"); });
+test("new context", async ({ playwright, baseURL }) => { const r = await playwright.request.newContext({ baseURL }); await r.get("/api/save"); await r.dispose(); });
+test("map get is no request", async ({ page }) => { const apiKeys = new Map(); apiKeys.get("k"); await page.goto("/x"); });`),
+  });
+  for (const title of ["alias", "page.request", "new context"]) assert.ok(routesOf(got.get(title)).includes("/api/save"), title);
+  assert.deepEqual(routesOf(got.get("map get is no request")), ["/api/bench/test-reset", "/x"]);
+});
+
+test("A5-1: node:http and https requests are raw seeds, under aliases too (fresh-state.spec.ts heldPost)", () => {
+  const got = run({
+    "bench-tests/q5.spec.ts": spec(`import { request as httpRequest } from "node:http";
+import https from "node:https";
+function heldPost(url: string, body: string) {
+  const req = httpRequest(url, { method: "POST" });
+  req.write(body);
+  return { finish() { req.end(); } };
+}
+test("held post", async ({ request, baseURL }) => { const save = heldPost(\`\${baseURL}/c/cleanup/revoke-key/keys\`, "x"); await save.finish(); });
+test("https get", async ({ baseURL }) => { https.get(\`\${baseURL}/api/save\`); });`),
+  });
+  assert.ok(routesOf(got.get("held post")).includes("/c/cleanup/revoke-key/keys"));
+  assert.ok(routesOf(got.get("https get")).includes("/api/save"));
+});
+
+test("A5-2: a leading value is stripped only when it is a proven origin (baseURL, URL.origin); ${page.url()}/edit or an env base is all-routes", () => {
+  const got = run({
+    "bench-tests/q6.spec.ts": spec(`test("baseURL", async ({ page, baseURL }) => { await page.goto(\`\${baseURL}/x\`); });
+test("origin", async ({ page }) => { await page.goto(\`\${new URL(page.url()).origin}/x\`); });
+test("page url", async ({ page }) => { await page.goto("/x"); await page.goto(\`\${page.url()}/edit\`); });
+test("pathname", async ({ page }) => { await page.goto("/x"); await page.goto(\`\${new URL(page.url()).pathname}/edit\`); });
+test("env base", async ({ page }) => { await page.goto(\`\${process.env.BENCH_URL}/x\`); });`),
+  });
+  assert.ok(routesOf(got.get("baseURL")).includes("/x"));
+  assert.ok(routesOf(got.get("origin")).includes("/x"));
+  for (const title of ["page url", "pathname", "env base"]) assert.equal(causeOf(got.get(title)), "address", title);
+});
+
+test("A5-2: an app address after a value that isn't a proven origin may carry a path prefix: both the bare path and any prefix are edges", () => {
+  const got = run(
+    { "bench-tests/q7.spec.ts": spec(`test("prefixed", async ({ page }) => { await page.goto("/prefixed"); });`) },
+    {
+      "app/prefixed/page.tsx": 'import Link from "next/link";\nexport default function P({ pathname }) { return <Link href={`${pathname}/settings`}>s</Link>; }\n',
+      "app/c/[id]/settings/page.tsx": "export default function P() { return null; }\n",
+      "app/settings/page.tsx": "export default function P() { return null; }\n",
+    },
+  );
+  const routes = routesOf(got.get("prefixed"));
+  assert.ok(routes.includes("/settings") && routes.includes("/c/:id/settings"), routes.join(", "));
+});
+
+test("A5-3: a reassigned let keeps every value it can take; a compound update is unknown", () => {
+  const got = run({
+    "bench-tests/q8.spec.ts": spec(`test("let", async ({ page }) => { let url = "/x"; if (Math.random() > 2) url = "/done"; await page.goto(url); });
+let shared = "/x";
+test.beforeAll(() => { shared = "/done"; });
+test("let in hook", async ({ page }) => { await page.goto(shared); });
+test("compound", async ({ page }) => { let url = "/c"; url += "/a"; await page.goto(url); });
+test("object write", async ({ page }) => { const body = { link: "/x" }; body.link = pick(); await page.goto(body.link); });`),
+  });
+  for (const title of ["let", "let in hook"]) {
+    const routes = routesOf(got.get(title));
+    assert.ok(routes.includes("/x") && routes.includes("/done"), `${title}: ${routes.join(", ")}`);
+  }
+  assert.equal(causeOf(got.get("compound")), "address");
+  assert.equal(causeOf(got.get("object write")), "address");
+});
+
+test("A5-4: more values than the cap is all-routes (address), never the first 64", () => {
+  const list = Array.from({ length: 65 }, (_, i) => `"/c/p${i}"`).join(", ");
+  const got = run({
+    "bench-tests/q9.spec.ts": spec(`const PATHS = [${list}];
+for (const p of PATHS) test(\`each \${p}\`, async ({ page }) => { await page.goto(p); });
+test("template product", async ({ page }) => { for (const p of PATHS) await page.goto(\`\${p}/x\`); });`),
+  });
+  assert.equal(causeOf(got.get("each ${p}")), "address");
+});
+
+test("A5-5: a raw request follows its route's server-side requests, and an unread redirect is all-routes when redirects are followed", () => {
+  const got = run(
+    {
+      "bench-tests/q10.spec.ts": spec(`test("server fetch", async ({ request }) => { await request.get("/api/relay"); });
+test("unread redirect", async ({ request }) => { await request.get("/api/r"); });
+test("unread redirect, not followed", async ({ request }) => { await request.get("/api/r", { maxRedirects: 0 }); });
+test("spread overrides zero", async ({ request }) => { const opts = { maxRedirects: 5 }; await request.get("/raw", { maxRedirects: 0, ...opts }); });
+test("later property overrides zero", async ({ request }) => { await request.get("/raw", { maxRedirects: 0, maxRedirects: 3 }); });`),
+    },
+    {
+      "app/api/relay/route.ts": 'export async function GET() { const r = await fetch("/c/cleanup/revoke-key/keys"); return Response.json(await r.json()); }\n',
+      "app/api/r/route.ts": 'import { NextResponse } from "next/server";\nexport async function GET() { return NextResponse.redirect(getUnknownTarget()); }\n',
+    },
+  );
+  assert.ok(routesOf(got.get("server fetch")).includes("/c/cleanup/revoke-key/keys"));
+  assert.equal(causeOf(got.get("unread redirect")), "address");
+  assert.ok(routesOf(got.get("unread redirect, not followed")).includes("/api/r"));
+  assert.ok(routesOf(got.get("spread overrides zero")).includes("/done"));
+  assert.ok(routesOf(got.get("later property overrides zero")).includes("/done"));
+});
+
+test("A5-6: + with a value from a response is all-routes (response); with an unknown operand, address", () => {
+  const got = run({
+    "bench-tests/q11.spec.ts": spec(`test("response plus", async ({ page, request }) => { const data = await (await request.get("/api/save")).json(); await page.goto("/c/" + data.id); });
+test("unknown plus", async ({ page }) => { await page.goto("/c/" + pick()); });`),
+  });
+  assert.equal(causeOf(got.get("response plus")), "response");
+  assert.equal(causeOf(got.get("unknown plus")), "address");
+});
+
+test("A5-7: an evaluate with element access or import() is not read-only (script); $eval's callback, not its selector, is read", () => {
+  const got = run({
+    "bench-tests/q12.spec.ts": spec(`test("element submit", async ({ page }) => { await page.goto("/x"); await page.evaluate(() => { document.querySelector("form")["requestSubmit"](); }); });
+test("element click", async ({ page }) => { await page.goto("/x"); await page.evaluate(() => { const a = document.querySelector("a"); a["click"](); }); });
+test("import", async ({ page }) => { await page.goto("/x"); await page.evaluate(() => import("/api/save")); });
+test("numeric index", async ({ page }) => { await page.goto("/x"); await page.evaluate(() => document.querySelectorAll("li")[0].textContent); });
+test("$eval", async ({ page }) => { await page.goto("/x"); await page.$eval("#a", (el) => el.textContent); });`),
+  });
+  for (const title of ["element submit", "element click", "import"]) assert.equal(causeOf(got.get(title)), "script", title);
+  assert.ok(routesOf(got.get("numeric index")).includes("/x"));
+  assert.ok(routesOf(got.get("$eval")).includes("/x"));
+});
+
+test("A5-8: app navigation under other names and forms: a renamed router, a renamed Link, next/form, formAction, location, window.open, sendBeacon, EventSource, an axios instance, src", () => {
+  const pages: Record<string, string> = {
+    "app/e1/page.tsx": '"use client";\nimport { useRouter } from "next/navigation";\nexport default function P() { const nav = useRouter(); return <button onClick={() => nav.push("/c/a")} />; }\n',
+    "app/e2/page.tsx": 'import NextLink from "next/link";\nexport default function P() { return <NextLink href="/c/a">a</NextLink>; }\n',
+    "app/e3/page.tsx": 'import Form from "next/form";\nexport default function P() { return <Form action="/c/a"><input /></Form>; }\n',
+    "app/e4/page.tsx": 'export default function P() { return <form><button formAction="/c/a" /></form>; }\n',
+    "app/e5/page.tsx": '"use client";\nexport default function P() { return <button onClick={() => { location.href = "/c/a"; }} />; }\n',
+    "app/e6/page.tsx": '"use client";\nexport default function P() { return <button onClick={() => window.location.assign("/c/a")} />; }\n',
+    "app/e7/page.tsx": '"use client";\nexport default function P() { return <button onClick={() => window.open("/c/a")} />; }\n',
+    "app/e8/page.tsx": '"use client";\nexport default function P() { return <button onClick={() => navigator.sendBeacon("/c/a")} />; }\n',
+    "app/e9/page.tsx": '"use client";\nexport default function P() { const es = new EventSource("/c/a"); return null; }\n',
+    "app/e10/page.tsx": '"use client";\nimport axios from "axios";\nconst api = axios.create({});\nexport default function P() { api.get("/c/a"); return null; }\n',
+    "app/e11/page.tsx": 'export default function P() { return <img src="/c/a" />; }\n',
+    "app/e12/page.tsx": 'import { redirect as go } from "next/navigation";\nexport default function P() { go("/c/a"); }\n',
+  };
+  const specs = Object.keys(pages).map((file) => `test("${file.split("/")[1]}", async ({ page }) => { await page.goto("/${file.split("/")[1]}"); });`).join("\n");
+  const got = run({ "bench-tests/q13.spec.ts": spec(specs) }, pages);
+  for (const file of Object.keys(pages)) {
+    const name = file.split("/")[1]!;
+    assert.ok(routesOf(got.get(name)).includes("/c/:id"), name);
+  }
+});
+
+test("A5-8: an unread href, action, src or a JSX spread on a link, and an unread location write, are unresolved (address)", () => {
+  const pages: Record<string, string> = {
+    "app/u1/page.tsx": 'export default function P({ to }) { return <form action={to} />; }\n',
+    "app/u2/page.tsx": 'import Link from "next/link";\nexport default function P(props) { return <Link {...props}>x</Link>; }\n',
+    "app/u3/page.tsx": '"use client";\nexport default function P({ to }) { return <button onClick={() => { window.location.href = to; }} />; }\n',
+    "app/u4/page.tsx": 'export default function P({ to }) { return <iframe src={to} />; }\n',
+  };
+  const specs = Object.keys(pages).map((file) => `test("${file.split("/")[1]}", async ({ page }) => { await page.goto("/${file.split("/")[1]}"); });`).join("\n");
+  const got = run({ "bench-tests/q14.spec.ts": spec(specs) }, pages);
+  for (const file of Object.keys(pages)) assert.equal(causeOf(got.get(file.split("/")[1]!)), "address", file);
+});
+
+test("A5-8: a segment's loading, error, not-found and default files and its parallel @slot pages render with the page", () => {
+  const got = run(
+    { "bench-tests/q15.spec.ts": spec(`test("seg", async ({ page }) => { await page.goto("/seg"); });`) },
+    {
+      "app/seg/page.tsx": "export default function P() { return null; }\n",
+      "app/seg/loading.tsx": 'import Link from "next/link";\nexport default function L() { return <Link href="/c/loading">l</Link>; }\n',
+      "app/seg/error.tsx": '"use client";\nimport Link from "next/link";\nexport default function E() { return <Link href="/x">e</Link>; }\n',
+      "app/seg/not-found.tsx": 'import Link from "next/link";\nexport default function N() { return <Link href="/done">n</Link>; }\n',
+      "app/seg/@side/page.tsx": 'import Link from "next/link";\nexport default function S() { return <Link href="/form">s</Link>; }\n',
+      "app/seg/@side/default.tsx": 'import Link from "next/link";\nexport default function D() { return <Link href="/pick">d</Link>; }\n',
+    },
+  );
+  const routes = routesOf(got.get("seg"));
+  for (const r of ["/c/:id", "/x", "/done", "/form", "/pick"]) assert.ok(routes.includes(r), `${r} in ${routes.join(", ")}`);
+});
+
+test("A5-9: Pages Router entries are routes with edges, _app's included; a browser seed matching no route is all-routes unless it is a public file", () => {
+  const got = run(
+    {
+      "bench-tests/q16.spec.ts": spec(`test("pages", async ({ page }) => { await page.goto("/old"); });
+test("pages api", async ({ request }) => { await request.get("/api/legacy"); });
+test("no route", async ({ page }) => { await page.goto("/nowhere"); });
+test("public file", async ({ page }) => { await page.goto("/robots.txt"); });`),
+    },
+    {
+      "pages/old.tsx": 'import Link from "next/link";\nexport default function Old() { return <Link href="/x">x</Link>; }\n',
+      "pages/_app.tsx": 'import Link from "next/link";\nexport default function App({ Component }) { return <><Link href="/done">d</Link><Component /></>; }\n',
+      "pages/api/legacy.ts": 'export default function handler(req, res) { res.redirect("/form"); }\n',
+      "public/robots.txt": "User-agent: *\n",
+    },
+  );
+  const old = routesOf(got.get("pages"));
+  assert.ok(old.includes("/old") && old.includes("/x") && old.includes("/done"), old.join(", "));
+  assert.ok(routesOf(got.get("pages api")).includes("/api/legacy"));
+  assert.equal(causeOf(got.get("no route")), "address");
+  assert.ok(routesOf(got.get("public file")).includes("/robots.txt"));
+});
+
+test("A5-10: fixtures through a re-export, a spec-local extend, module-level helpers, top-level hooks of a fixture module, and named hook callbacks", () => {
+  const got = run({
+    "bench-tests/fx-base.ts": `import { test as base } from "@playwright/test";
+async function reset(request) { await request.post("/api/save"); }
+export const test = base.extend({ clean: [async ({ request }, use) => { await reset(request); await use(); await reset(request); }, { auto: true }] });
+test.beforeEach(async ({ page }) => { await page.goto("/done"); });
+`,
+    "bench-tests/fx-barrel.ts": `export { test } from "./fx-base";\n`,
+    "bench-tests/q17.spec.ts": `import { test } from "./fx-barrel";
+test("via barrel", async ({ page }) => { await page.goto("/x"); });
+`,
+    "bench-tests/q18.spec.ts": `import { test as base } from "@playwright/test";
+const test = base.extend({ seeded: [async ({ request }, use) => { await request.post("/api/save"); await use(); }, { auto: true }] });
+async function prepare({ page }) { await page.goto("/done"); }
+test.beforeEach(prepare);
+test("local extend", async ({ page }) => { await page.goto("/x"); });
+`,
+  });
+  const barrel = routesOf(got.get("via barrel"));
+  assert.ok(barrel.includes("/api/save") && barrel.includes("/done"), barrel.join(", "));
+  const local = routesOf(got.get("local extend"));
+  assert.ok(local.includes("/api/save") && local.includes("/done"), local.join(", "));
+});
+
+test("A5-10: global setup and teardown work is in every test's bound", () => {
+  const tree: Record<string, string> = {
+    ...APP,
+    "bench-tests/fixtures.ts": FIXTURES,
+    "global-setup.ts": 'import { request } from "@playwright/test";\nexport default async function setup() { const r = await request.newContext({ baseURL: "http://localhost:3000" }); await r.post("/api/save"); }\n',
+    "bench-tests/q19.spec.ts": spec(`test("plain", async ({ page }) => { await page.goto("/x"); });`),
+  };
+  const read = (file: string) => {
+    const text = tree[file];
+    if (text === undefined) throw new Error(`ENOENT ${file}`);
+    return text;
+  };
+  const [result] = testBounds({ files: Object.keys(tree), read, specs: ["bench-tests/q19.spec.ts"], appRoots: [""], globalSetups: ["global-setup.ts"] });
+  assert.ok(routesOf(result).includes("/api/save"), JSON.stringify(result?.bound));
+});
+
+test("sol 7: a destructured loop declaration binds each property (shell.spec.ts:16), and the Shell's mount fetch is in each test's bound", () => {
+  const got = run({
+    "bench-tests/q20.spec.ts": spec(`const pages = [
+  { url: "/shell", heading: "Shell" },
+  { url: "/c/timing/fleet-status?p=0", heading: "Fleet status" },
+];
+test.describe("shell", () => {
+  for (const { url, heading } of pages) {
+    test(\`\${url} names "\${heading}"\`, async ({ page }) => { await page.goto(url); });
+  }
+});`),
+  });
+  const routes = routesOf(got.get('${url} names "${heading}"'));
+  for (const r of ["/shell", "/c/cleanup/revoke-key/keys", "/c/timing/fleet-status"]) assert.ok(routes.includes(r), `${r} in ${routes.join(", ")}`);
+});
+
+test("an unread value in the query or fragment leaves the path readable (fleet-status.spec.ts isSlow); one in the path does not", () => {
+  const got = run({
+    "bench-tests/q21.spec.ts": spec(`const url = "/c/timing/fleet-status";
+test("query", async ({ request }) => { const qs = new URLSearchParams(params()); await request.get(\`\${url}?\${qs}\`); });
+test("plus query", async ({ request }) => { await request.get(url + "?" + params()); });
+test("path", async ({ request }) => { await request.get(\`\${url}/\${params()}\`); });`),
+  });
+  assert.ok(routesOf(got.get("query")).includes("/c/timing/fleet-status"));
+  assert.ok(routesOf(got.get("plus query")).includes("/c/timing/fleet-status"));
+  assert.equal(causeOf(got.get("path")), "address");
 });
