@@ -19,14 +19,13 @@ import { envNamesIn } from "./harness-env";
 import { harnessSources } from "./harness-sources";
 import { factor, type Enrichment } from "./enrich-wire";
 import { routeClosures, type RouteRequests } from "./server/route-closure";
-import { GUARD_FLAGS, type RouteClosures, type RouteState } from "./server/bound-types";
-import { ALL_STORES, reachRoute, routeEntries, StoreProgram, type SourceTree } from "./server/store-reach";
+import type { RouteClosures } from "./server/bound-types";
+import { routeStateOf, worstRouteState, type ActionRouteState } from "./server/state-guards";
+import { routeEntries, StoreProgram, type SourceTree } from "./server/store-reach";
 
 /** How long route states may take in the enrichment's 60 s, from its start: the rest stays for the answer. */
 const STATES_DEADLINE_MS = 40_000;
 
-/** Every store, every guard: what a route whose state wasn't read in time, or couldn't be, may do. */
-const worst = (route: string): { route: string } & RouteState => ({ route, stores: [{ id: ALL_STORES, access: "writer" }], guards: [...GUARD_FLAGS] });
 
 /**
  * The build's route states, under the caller's deadline (BUILD-PLAN §10, A-final carry-over):
@@ -34,22 +33,21 @@ const worst = (route: string): { route: string } & RouteState => ({ route, store
  * walk that throws, the same. Never none, which would drop the fingerprint to version 1: only
  * middleware or a proxy, which refuse route mode, read no state.
  */
-export function routeStatesUnder(closures: RouteClosures, tree: SourceTree, late: () => boolean): Array<{ route: string } & RouteState> | null {
+export function routeStatesUnder(closures: RouteClosures, tree: SourceTree, late: () => boolean): ActionRouteState[] | null {
   if (closures.admission.some((flag) => flag === "middleware" || flag === "proxy")) return null;
   let program: StoreProgram;
   try {
     program = new StoreProgram(tree);
-  } catch {
-    return closures.routes.map((r) => worst(r.id));
+  } catch (error) {
+    return closures.routes.map((r) => worstRouteState(r.id, `the route states couldn't start: ${String(error).slice(0, 120)}`));
   }
+  // Each route's whole action state (its why and lateRegistration too, for the logs and A11's drained bit).
   return closures.routes.map((build) => {
-    if (late()) return worst(build.id);
+    if (late()) return worstRouteState(build.id, "the route states' deadline passed");
     try {
-      const reached = reachRoute(program, routeEntries(build));
-      const tripped = reached.unreadable ? new Set(GUARD_FLAGS) : new Set(GUARD_FLAGS.filter((flag) => (flag === "shared_state" ? reached.guards.shared : flag === "late_store_take" ? reached.guards.late : reached.guards.background)));
-      return { route: build.id, stores: reached.stores, guards: GUARD_FLAGS.filter((flag) => tripped.has(flag)) };
-    } catch {
-      return worst(build.id);
+      return routeStateOf(program, routeEntries(build));
+    } catch (error) {
+      return worstRouteState(build.id, `the walk failed: ${String(error).slice(0, 120)}`);
     }
   });
 }
