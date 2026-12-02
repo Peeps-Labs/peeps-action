@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ACCESS, callStores, joinAccess, storeReach, testEffects, type StoreReachRoute } from "../src/evidence/server/store-reach";
+import { ACCESS, callStores, joinAccess, routeEntries, storeReach, testEffects, type StoreReachRoute } from "../src/evidence/server/store-reach";
 import { BENCH, route, sourceTree } from "./support/store-tree";
 
 const reach = (files: Record<string, string>, routes: StoreReachRoute[]) => {
@@ -397,4 +397,61 @@ test("a built route's entries are the app's own files: not Next's template copy 
     flags: [],
   };
   assert.deepEqual(routeEntries(build).entries, ["app/api/bench/test-reset/route.ts", "app/layout.tsx"]);
+});
+
+// ---- Review round 2 (review-code-1-fable.md): each probe as a test. ----
+
+test("fable B1: a route's entries are its own code under app/ or pages/, whatever the name; an image alone is nothing; no own source, or one Peeps can't read, is every store", () => {
+  const writes = `import { draftStore } from "@/lib/draft-store";\nexport default function handler(req: any, res: any) { draftStore().text = "x"; res?.end?.(); }\n`;
+  const files = { ...BENCH, "pages/api/hello.ts": writes, "app/robots.ts": writes.replace("handler(req: any, res: any)", "robots()") };
+  const pages = routeEntries({ id: "route:/api/hello", closure: ["file:pages/api/hello.ts", "file:lib/draft-store.ts"], flags: [] });
+  assert.deepEqual(pages.entries, ["pages/api/hello.ts"]);
+  const robots = routeEntries({ id: "route:/robots.txt", closure: ["file:app/robots.ts"], flags: [] });
+  const favicon = routeEntries({ id: "route:/favicon.ico", closure: ["file:app/favicon.ico"], flags: [] });
+  const none = routeEntries({ id: "route:/lost", closure: ["file:node_modules/next/dist/x.js", "fn:server:node_modules/next/dist/x.js:f"], flags: [] });
+  const mdx = routeEntries({ id: "route:/docs", closure: ["file:app/docs/page.mdx"], flags: [] });
+  const out = Object.fromEntries(storeReach([pages, robots, favicon, none, mdx], sourceTree(files)).map((r) => [r.route, Object.fromEntries(r.stores.map((s) => [s.id, s.access]))]));
+  assert.deepEqual(out["route:/api/hello"], { "store:process:draft": ACCESS.writer });
+  assert.deepEqual(out["route:/robots.txt"], { "store:process:draft": ACCESS.writer });
+  assert.deepEqual(out["route:/favicon.ico"], {});
+  assert.deepEqual(out["route:/lost"], { "store:*": ACCESS.writer });
+  assert.deepEqual(out["route:/docs"], { "store:*": ACCESS.writer });
+});
+
+test("fable B2: a barrel's re-exported modules load: their top-level code counts", () => {
+  const boot = { "lib/boot.ts": `import { draftStore } from "./draft-store";\ndraftStore().text = "boot";\nexport const BOOTED = true;\n`, "lib/other.ts": `export const X = 1;\n`, "app/api/x/route.ts": `import { X } from "@/lib";\nexport function GET() { return new Response(String(X)); }\n` };
+  assert.deepEqual(ONE({ ...boot, "lib/index.ts": `export * from "./boot";\nexport * from "./other";\n` }), { "store:process:draft": ACCESS.writer });
+  assert.deepEqual(ONE({ ...boot, "lib/index.ts": `export { BOOTED } from "./boot";\nexport { X } from "./other";\n` }), { "store:process:draft": ACCESS.writer });
+});
+
+test("fable B4: a registry read that doesn't fill its slot reads that store; a write through it writes it; any other slot access is every process store", () => {
+  const registry = `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function get<T>(name: string, create: () => T): T { return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\nexport function peek<T>(name: string): T | undefined { return slots[Symbol.for(PREFIX + name)] as T | undefined; }\nexport function has(name: string): boolean { return Symbol.for(PREFIX + name) in slots; }\nexport function count(): number { return Object.getOwnPropertySymbols(slots).length; }\n`;
+  const with_ = (body: string) => ONE({ "lib/reg.ts": registry, "app/api/x/route.ts": body });
+  assert.deepEqual(with_(`import { peek } from "@/lib/reg";\nexport function GET() { return Response.json({ d: peek<{ text: string }>("draft")?.text }); }\n`), { "store:process:draft": ACCESS.reader });
+  assert.deepEqual(with_(`import { has } from "@/lib/reg";\nexport function GET() { return Response.json({ d: has("draft") }); }\n`), { "store:process:draft": ACCESS.reader });
+  assert.deepEqual(with_(`import { peek } from "@/lib/reg";\nexport function POST() { const d = peek<{ text: string }>("draft"); if (d) d.text = "x"; return new Response(""); }\n`), { "store:process:draft": ACCESS.writer });
+  assert.deepEqual(with_(`import { count } from "@/lib/reg";\nexport function GET() { return Response.json({ n: count() }); }\n`), { "store:process:*": ACCESS.writer });
+});
+
+test("fable B1, on a real Turbopack build: its virtual modules stand for real sources; the favicon is an image, and a page's client proxy is its component", () => {
+  const favicon = routeEntries({
+    id: "route:/favicon.ico",
+    closure: ["file:[turbopack]/nodejs/runtime/build-base.ts", "file:app/favicon.ico--route-entry.js", "file:node_modules/next/src/build/templates/app-route.ts#server/app/favicon.ico/route.js"],
+    flags: [],
+  });
+  assert.deepEqual([favicon.entries, favicon.unbounded], [[], undefined]);
+  const page = routeEntries({
+    id: "route:/c/cleanup/shared-draft",
+    closure: [
+      "file:[turbopack]/shared/runtime/runtime-utils.ts",
+      "file:app/c/cleanup/shared-draft/editor.tsx",
+      "file:app/c/cleanup/shared-draft/editor.tsx/__nextjs-internal-proxy.mjs",
+      "file:app/c/cleanup/shared-draft/page.tsx",
+      "file:app/favicon.ico.mjs (structured image object)",
+      "file:app/layout.tsx",
+      "file:lib/chrome.tsx",
+    ],
+    flags: [],
+  });
+  assert.deepEqual([page.entries, page.unbounded], [["app/c/cleanup/shared-draft/editor.tsx", "app/c/cleanup/shared-draft/page.tsx", "app/layout.tsx"], undefined]);
 });

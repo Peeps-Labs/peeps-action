@@ -50,6 +50,8 @@ export interface StoreReachRoute {
   entries: string[];
   /** Prerendered or ISR: it reads Next's cache. */
   prerendered?: boolean;
+  /** Its code can't be read (no source of the app's own, an `.mdx` page): it may touch any store. */
+  unbounded?: boolean;
 }
 
 /** A route's stores: the half of its `RouteState` this fills; the guards are A10's (`state-guards.ts`). */
@@ -191,7 +193,7 @@ interface Module {
    * The registry's functions, when this module is the registry: those that take a store named
    * by one of their parameters (its index), those that drop one such store, and total resets.
    */
-  registry: { slots: string; acquire: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string> } | null;
+  registry: { slots: string; acquire: Map<string, number>; read: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string> } | null;
   useCache: boolean;
   /** `"use server"` at the top: every export is a server action. */
   useServer: boolean;
@@ -245,6 +247,8 @@ const SCHEDULERS = new Set(["setTimeout", "setInterval", "setImmediate", "queueM
 /** Array methods that call their callback before they return. */
 const SYNC_CALLBACKS = new Set(["map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "reduceRight", "flatMap", "sort", "toSorted"]);
 
+/** Array methods that hand back what their callback returns: an async one makes promises. */
+const ASYNC_ARRAY_METHODS = new Set(["map", "flatMap", "filter", "find", "findLast", "some", "every"]);
 const isAsync = (fn: ts.Node | null): boolean => !!fn && ts.canHaveModifiers(fn) && (ts.getModifiers(fn) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
 
 /** Packages whose calls are known to finish before they return. */
@@ -444,7 +448,7 @@ export class StoreProgram {
           if (exported(statement)) module.exports.set(name, { local: name });
           const init = declaration.initializer && unwrap(declaration.initializer);
           if (init && ts.isStringLiteralLike(init)) module.strings.set(name, init.text);
-          if (init && ts.isIdentifier(init) && init.text === "globalThis") module.registry = { slots: name, acquire: new Map(), partial: new Map(), reset: new Set(), unknown: new Set() };
+          if (init && ts.isIdentifier(init) && init.text === "globalThis") module.registry = { slots: name, acquire: new Map(), read: new Map(), partial: new Map(), reset: new Set(), unknown: new Set() };
         }
       } else if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
         const expression = unwrap(statement.expression);
@@ -506,12 +510,18 @@ export class StoreProgram {
       const iterated = new Set<string>();
       let filled: number | null = null;
       let returned = false;
+      // A slot read keyed by a parameter: returned, or tested with `in`.
+      let peeked: number | null = null;
+      // Slot accesses the forms above account for, against every access the function makes.
+      let accounted = 0;
+      let touches = 0;
       let dropped: number | null = null;
       let total = false;
       let unknown = false;
       const write = (key: ts.Expression, fill: boolean) => {
         const index = derived(key);
         const k = unwrap(key);
+        accounted++;
         if (index !== null) {
           if (fill) filled = index;
           else dropped = index;
@@ -536,14 +546,41 @@ export class StoreProgram {
         }
         if (ts.isReturnStatement(node) && node.expression) {
           const visitReturn = (n: ts.Node) => {
-            if (ts.isExpression(n) && slotKey(n)) returned = true;
+            const key = ts.isExpression(n) ? slotKey(n) : null;
+            if (key) {
+              returned = true;
+              const index = derived(key);
+              if (index !== null) {
+                peeked = index;
+                accounted++;
+              }
+            }
             ts.forEachChild(n, visitReturn);
           };
           visitReturn(node.expression);
         }
+        // `key in slots`
+        if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InKeyword && ts.isIdentifier(unwrap(node.right)) && (unwrap(node.right) as ts.Identifier).text === registry.slots) {
+          const index = derived(node.left);
+          if (index !== null) {
+            peeked = index;
+            accounted++;
+          }
+        }
+        if (ts.isIdentifier(node) && node.text === registry.slots) touches++;
         ts.forEachChild(node, visit);
       };
       visit(fn);
+      // A slot read keyed by a parameter and nothing else: it reads the store that parameter names.
+      if (filled === null && dropped === null && !total && !unknown && peeked !== null && accounted >= touches) {
+        registry.read.set(name, peeked);
+        continue;
+      }
+      // Any slot access the forms here don't account for (a count, an iteration that isn't a reset): every process store.
+      if (filled === null && dropped === null && !total && !unknown && touches > accounted) {
+        registry.unknown.add(name);
+        continue;
+      }
       if (filled !== null && returned) registry.acquire.set(name, filled);
       else if (total && dropped === null && filled === null && !unknown) registry.reset.add(name);
       else if (dropped !== null && !unknown && !total) registry.partial.set(name, dropped);
@@ -719,7 +756,9 @@ export class StoreProgram {
     const own = this.memo(`${file}\0<load>`, () => new FunctionWalk(this, module).runModule());
     for (const [store, access] of own.effects) add(into.effects, store, access);
     orGuards(into.guards, own.guards);
-    const specs = [...[...module.imports.values()].map((b) => b.spec), ...module.sideEffects];
+    // ESM runs every module a barrel re-exports, `export *` or `export { x } from`.
+    const reexported = [...module.exports.values()].flatMap((entry) => ("spec" in entry ? [entry.spec] : []));
+    const specs = [...[...module.imports.values()].map((b) => b.spec), ...module.sideEffects, ...module.stars, ...reexported];
     for (const spec of new Set(specs)) {
       const target = this.tree.resolve(file, spec);
       if (target) this.load(target, into, seen);
@@ -858,6 +897,10 @@ class FunctionWalk {
   private promiseCall(expression: ts.Expression): boolean {
     if (!ts.isCallExpression(expression)) return false;
     const callee = unwrap(expression.expression);
+    // `(async () => { … })()`: an async function called where it stands.
+    if ((ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) && isAsync(callee)) return true;
+    // `items.map(async (x) => …)`: an array of promises.
+    if (ts.isPropertyAccessExpression(callee) && ASYNC_ARRAY_METHODS.has(callee.name.text) && expression.arguments.some((arg) => isAsync(unwrap(arg)))) return true;
     const chain: string[] = [];
     let root: ts.Expression = callee;
     while (ts.isPropertyAccessExpression(root)) {
@@ -1310,6 +1353,8 @@ class FunctionWalk {
       for (const arg of node.arguments) this.serverActions(arg);
       return [];
     }
+    // `forEach(async (x) => …)`: forEach drops each promise.
+    if (callee.kind === "method" && callee.name === "forEach" && node.arguments.some((arg) => isAsync(unwrap(arg)))) this.guards.background = true;
     const syncCallee =
       (callee.kind === "method" && SYNC_CALLBACKS.has(callee.name)) ||
       (callee.kind === "fn" && callee.module.registry?.acquire.has(callee.name) === true) ||
@@ -1390,6 +1435,11 @@ class FunctionWalk {
       const create = nodes.find((n) => ts.isArrowFunction(unwrap(n)) || ts.isFunctionExpression(unwrap(n)));
       return [{ kind: "store", store, seed: seedOf(create, this.module), path: [] }];
     }
+    if (registry?.read.has(name)) {
+      const store = named(registry.read.get(name)!);
+      add(this.effects, store, ACCESS.reader);
+      return [{ kind: "store", store, seed: null, path: [] }];
+    }
     if (registry?.partial.has(name)) {
       add(this.effects, named(registry.partial.get(name)!), ACCESS.writer);
       return [];
@@ -1423,7 +1473,7 @@ class FunctionWalk {
 
   private packageCall(callee: { spec: string; chain: string[] }, args: Val[][]): Val[] {
     const method = callee.chain[callee.chain.length - 1]!;
-    if ((callee.spec === "next/server" && method === "after") || method === "waitUntil") this.guards.background = true;
+    if ((callee.spec === "next/server" && /^(?:unstable_)?after$/.test(method)) || method === "waitUntil") this.guards.background = true;
     const client = storeOfClient(callee.spec);
     if (client) {
       // Making a client hands it back; using one hands back a result or a query builder.
@@ -1566,6 +1616,7 @@ const entryNames = (program: StoreProgram, file: string): { names: string[]; unb
 /** What one route reaches: its stores and the guard facts on its paths. An entry Peeps can't read may do anything. */
 export function reachRoute(program: StoreProgram, route: StoreReachRoute): { stores: RouteStores["stores"]; guards: GuardFacts; unreadable: boolean } {
   const into: Sink = { effects: new Map(), guards: noGuards() };
+  if (route.unbounded) unboundedInto(into);
   for (const file of route.entries) {
     if (!program.module(file)) {
       unboundedInto(into);
@@ -1641,17 +1692,38 @@ export function testEffects(routes: readonly RouteStores[], reached: readonly st
   return { writes: [...writes].sort(), reads: [...reads].sort() };
 }
 
-const ENTRY_FILE = /(?:^|\/)app\/(?:.*\/)?(?:page|route|layout|template|default|not-found|error|global-error|loading)\.[cm]?[jt]sx?$/;
+/** The app's own code a route runs: any file under `app/` or `pages/`, whatever its name (`robots.ts`, `pages/api/x.ts`). */
+const ENTRY_DIR = /(?:^|\/)(?:app|pages)\//;
+/**
+ * The real source a Turbopack module stands for: a route's generated entry
+ * (`app/favicon.ico--route-entry.js`), a client component's server proxy
+ * (`editor.tsx/__nextjs-internal-proxy.mjs`), an image's metadata object
+ * (`app/favicon.ico.mjs (structured image object)`). `[turbopack]/…` is its runtime.
+ */
+function realSource(file: string): string {
+  return file
+    .replace(/ \([^)]*\)$/, "")
+    .replace(/--route-entry\.[cm]?js$/, "")
+    .replace(/\/__nextjs-internal-proxy\.[cm]?js$/, "")
+    .replace(/(\.(?:ico|png|jpe?g|gif|svg|webp|avif|txt|xml))\.[cm]?js$/, "$1");
+}
+
+/** A page Peeps can't parse (`@next/mdx`). */
+const UNREAD_PAGE = /\.mdx?$/;
 
 /**
- * A built route's entries for the store reach (A2's `RouteBuild`): the page, route handler and
- * layouts its build closure holds, and whether it is prerendered.
+ * A built route's entries for the store reach (A2's `RouteBuild`): every code file of the
+ * app's own under `app/` or `pages/` its build closure holds (Next's template copy for it and
+ * packages left out), and whether it is prerendered. A route whose own sources are all data (an
+ * image) touches nothing. One with no source of the app's own, or a page Peeps can't parse,
+ * is unbounded.
  */
 export function routeEntries(build: Pick<RouteBuild, "id" | "closure" | "flags">): StoreReachRoute {
-  // The app's own files: not Next's template copy for the route (`…templates/app-route.ts#server/…`), nor a package's.
-  const entries = build.closure
+  const own = build.closure
     .filter((id) => id.startsWith("file:") && !id.includes("#"))
-    .map((id) => id.slice("file:".length))
-    .filter((file) => ENTRY_FILE.test(file) && !/(?:^|\/)node_modules\//.test(file));
-  return { route: build.id, entries: [...new Set(entries)].sort(), prerendered: build.flags.includes("prerendered") };
+    .map((id) => realSource(id.slice("file:".length)))
+    .filter((file) => !/(?:^|\/)node_modules\//.test(file) && !file.startsWith("["));
+  const entries = [...new Set(own.filter((file) => ENTRY_DIR.test(file) && CODE_FILE.test(file)))].sort();
+  const unbounded = own.length === 0 || own.some((file) => ENTRY_DIR.test(file) && UNREAD_PAGE.test(file));
+  return { route: build.id, entries, prerendered: build.flags.includes("prerendered"), ...(unbounded ? { unbounded: true } : {}) };
 }

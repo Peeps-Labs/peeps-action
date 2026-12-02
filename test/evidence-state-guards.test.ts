@@ -265,3 +265,32 @@ test("the job sends each route's state by its id; a refused build's none", async
   assert.deepEqual([...statesOf({ states })], [["route:/a", { stores: [{ id: "store:db", access: "reader" }], guards: ["shared_state"] }]]);
   assert.equal(statesOf({ states: null }).size, 0);
 });
+
+// ---- Review round 2 (review-code-1-fable.md): each probe as a test. ----
+
+test("fable B3: an async IIFE left running, an async callback to forEach, an async map kept and never awaited are background work", () => {
+  const bg = (body: string) => has(one({ "app/api/x/route.ts": `import { draftStore } from "@/lib/draft-store";\nexport async function POST() { const d = draftStore(); ${body} return new Response(""); }\n` }, "app/api/x/route.ts"), "background_work");
+  assert.equal(bg(`(async () => { await Promise.resolve(); d.text = "late"; })();`), true, "IIFE");
+  assert.equal(bg(`void (async () => { await Promise.resolve(); d.text = "late"; })();`), true, "void IIFE");
+  assert.equal(bg(`["a", "b"].forEach(async (x) => { await Promise.resolve(); d.text = x; });`), true, "forEach(async)");
+  assert.equal(bg(`const ps = ["a", "b"].map(async (x) => { await Promise.resolve(); d.text = x; });`), true, "map(async) kept");
+  assert.equal(bg(`["a", "b"].map(async (x) => { await Promise.resolve(); d.text = x; });`), true, "map(async) dropped");
+  // Controls: awaited.
+  assert.equal(bg(`await (async () => { await Promise.resolve(); d.text = "now"; })();`), false, "awaited IIFE");
+  assert.equal(bg(`await Promise.all(["a", "b"].map(async (x) => { await Promise.resolve(); d.text = x; }));`), false, "awaited Promise.all(map(async))");
+  assert.equal(bg(`const ps = ["a", "b"].map(async (x) => { await Promise.resolve(); d.text = x; }); await Promise.all(ps);`), false, "kept, then awaited");
+});
+
+test("fable #1: unstable_after is after", () => {
+  const files = { "app/api/x/route.ts": `import { unstable_after } from "next/server";\nimport { draftStore } from "@/lib/draft-store";\nexport async function POST() { const d = draftStore(); unstable_after(() => { d.text = "later"; }); return new Response(""); }\n` };
+  assert.equal(has(one(files, "app/api/x/route.ts"), "background_work"), true);
+});
+
+test("fable #12: a walk that fails (a stack too deep) makes that route every store with every guard; the others stand", () => {
+  const tree = sourceTree(BENCH);
+  const failing = { ...tree, read: (file: string) => { if (file === "lib/request-counter.ts") throw new RangeError("Maximum call stack size exceeded"); return tree.read(file); } };
+  const out = Object.fromEntries(routeStates([route("/d", "app/c/timing/dispatch-board/page.tsx"), route("/f", "app/c/timing/fleet-status/page.tsx")], failing).map((r) => [r.route, r]));
+  assert.deepEqual(out["/d"]!.stores, [{ id: "store:*", access: "writer" }]);
+  assert.deepEqual(out["/d"]!.guards, EVERY);
+  assert.deepEqual(out["/f"]!.stores, []);
+});

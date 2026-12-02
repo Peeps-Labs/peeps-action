@@ -13,7 +13,7 @@
  * A route whose entry can't be read trips all three. Pure.
  */
 import { GUARD_FLAGS, type GuardFlag, type RouteClosures, type RouteState } from "./bound-types";
-import { reachRoute, routeEntries, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
+import { ALL_STORES, reachRoute, routeEntries, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
 
 export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string; guards: GuardFlag[] }> {
   return routeStates(routes, tree, options).map(({ route, guards }) => ({ route, guards }));
@@ -23,7 +23,13 @@ export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree
 export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState> {
   const program = new StoreProgram(tree, options);
   return routes.map((route) => {
-    const reached = reachRoute(program, route);
+    let reached: ReturnType<typeof reachRoute>;
+    try {
+      reached = reachRoute(program, route);
+    } catch {
+      // A walk that failed (a stack too deep, a tree that couldn't be read): every store, every guard.
+      return { route: route.route, stores: [{ id: ALL_STORES, access: "writer" as const }], guards: [...GUARD_FLAGS] };
+    }
     const tripped: Record<GuardFlag, boolean> = reached.unreadable
       ? { shared_state: true, late_store_take: true, background_work: true }
       : { shared_state: reached.guards.shared, late_store_take: reached.guards.late, background_work: reached.guards.background };
