@@ -33,7 +33,7 @@ export interface ComposeInput {
   /** A11: the spec files whose own code calls the total reset; null when they couldn't be read. */
   contractFiles: string[] | null;
   /** Each invocation of the recording: its request log, the tests it ran and its app's lifecycle problems. */
-  invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean; problems?: readonly string[] }>;
+  invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean; problems?: readonly string[]; index?: number }>;
   /** A11: the project's total-reset route, whether its fixture's teardown is proven, and the resolved workers; null when unknown. */
   isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean; basePath?: string | null } | null;
   /** A9/A10: each route's stores and guards, as the build's enrichment read them; null when none. */
@@ -121,7 +121,7 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
       if (!invocation.log || invocation.log.state !== "ok" || !invocation.problems || !ownedCleanly(invocation.problems)) continue;
       if ([...tests].some((id) => (seen.get(id) ?? 0) > 1)) continue;
       // Every attempt it ran, planned, another project's or unplanned: each one that ran needs its window.
-      const ran = input.jobRecords.filter((r) => tests.has(r.testId));
+      const ran = input.jobRecords.filter((r) => tests.has(r.testId) && (r.invocation === undefined || invocation.index === undefined || r.invocation === invocation.index));
       if ([...tests].some((id) => !ran.some((r) => r.testId === id))) continue;
       const windows = windowsOf(ran);
       if (windows.length !== ran.length) continue;

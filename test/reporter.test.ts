@@ -499,3 +499,31 @@ test("an attempt's window ends at the later of start + duration and its last ste
   // No steps: the slot end.
   assert.equal(windowOf({ repeatEachIndex: 0 }, { ...result, steps: [] } as never).workerEndMs, 1_044.7);
 });
+
+test("each Playwright process writes its own record of an attempt, named by its pid, and says which recording invocation it was: a setup test that runs in two invocations leaves two records (Fable B1)", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const evidence = path.join(dir, "evidence");
+  const { mkdir, readdir, readFile } = await import("node:fs/promises");
+  await mkdir(evidence);
+  const plan: PlanFile = { peepsUrl: "https://peeps.test", rootDir: "e2e", runs: [], evidence: { dir: evidence } };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  process.env.PEEPS_INVOCATION_INDEX = "2";
+  t.after(() => {
+    delete process.env.PEEPS_PLAN_FILE;
+    delete process.env.PEEPS_INVOCATION_INDEX;
+  });
+  const reporter = new PeepsCiReporter();
+  const rootDir = path.join(dir, "e2e");
+  reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
+  const spec = { ...fakeTest(rootDir, 0), id: "setup-1" } as unknown as TestCase;
+  reporter.onTestBegin(spec, fakeResult(0, "passed"));
+  reporter.onTestEnd(spec, fakeResult(0, "passed"));
+  await reporter.onEnd();
+  const files = (await readdir(evidence)).filter((f) => f.startsWith("att-"));
+  assert.equal(files.length, 1);
+  assert.match(files[0]!, new RegExp(`^att-[0-9a-f]{16}-0-${process.pid}\\.json$`));
+  assert.equal(JSON.parse(await readFile(path.join(evidence, files[0]!), "utf8")).invocation, 2);
+});

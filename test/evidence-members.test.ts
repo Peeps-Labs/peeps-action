@@ -210,3 +210,9 @@ test("no table log asked for or given: nothing changes", () => {
   assert.deepEqual([result.measured, result.layers, result.ambient], [["code", "css", "route"], ["browser"], []]);
   assert.ok(result.members[0]!.evidence.every((e) => !e.partial.includes("table")));
 });
+
+test("a planned setup test recorded in two invocations is one attempt for the footprints, the first invocation's, as before each invocation wrote its own record (Fable B1)", async () => {
+  const { firstAttempts } = await import("../src/evidence/members");
+  const rec = (testId: string, retry: number, invocation?: number) => ({ testId, runId: "r", retry, passed: true, har: null, ...(invocation !== undefined ? { invocation } : {}) });
+  assert.deepEqual(firstAttempts([rec("x", 0, 2), rec("x", 0, 1), rec("x", 1, 1), rec("y", 0)]).map((r) => [r.testId, r.retry, r.invocation]), [["x", 0, 1], ["x", 1, 1], ["y", 0, undefined]]);
+});

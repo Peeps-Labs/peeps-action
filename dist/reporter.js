@@ -706,6 +706,10 @@ function setIdentityOf(test, rootDirAbs, rootDirRepo) {
 function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
+function invocationIndex() {
+  const n = Number(process.env.PEEPS_INVOCATION_INDEX);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 function windowOf(test, result) {
   const start = result.startTime instanceof Date ? result.startTime.getTime() : null;
   const slotEnd = start !== null && typeof result.duration === "number" ? start + result.duration : null;
@@ -918,9 +922,11 @@ var PeepsCiReporter = class {
       // Its identity as the three sets name it, for the completion's isolation entries (A7).
       identity: this.setIdentity(test),
       ...windowOf(test, result),
-      endMs: now
+      endMs: now,
+      // Which recording invocation ran it: a setup project's test runs in every one (Fable B1).
+      ...invocationIndex() !== null ? { invocation: invocationIndex() } : {}
     };
-    const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
+    const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
     try {
       (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
     } catch (error) {

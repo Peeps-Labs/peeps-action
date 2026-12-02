@@ -1965,7 +1965,7 @@ function attributionInputOf(gathered) {
       return {
         log: invocation.log ?? LOST,
         buildChanged: invocation.buildChanged,
-        attempts: gathered.records.filter((record) => tests.has(record.testId)).map((record) => ({
+        attempts: gathered.records.filter((record) => tests.has(record.testId) && (record.invocation === void 0 || invocation.index === void 0 || record.invocation === invocation.index)).map((record) => ({
           run: record.runId,
           retry: record.retry,
           // An attempt Peeps never planned is bounded by nothing it selects: all routes, its HAR still checked.
@@ -2138,6 +2138,15 @@ function browserCollector(index) {
 }
 
 // src/evidence/members.ts
+function firstAttempts(records) {
+  const first = /* @__PURE__ */ new Map();
+  for (const record of records) {
+    const key = `${record.testId}\0${record.retry}`;
+    const held = first.get(key);
+    if (!held || (record.invocation ?? Number.POSITIVE_INFINITY) < (held.invocation ?? Number.POSITIVE_INFINITY)) first.set(key, record);
+  }
+  return records.filter((record) => first.get(`${record.testId}\0${record.retry}`) === record);
+}
 function membersOf(records, coverage, fingerprint, collected, contexts, taints = [], serverEvidence) {
   const server = serverEvidence && (collected.coverage || !collected.har) ? serverEvidence : void 0;
   const taintedAttempts = new Set(taints.map((t) => `${t.testId}\0${t.retry}`));
@@ -2950,7 +2959,7 @@ async function recordServer(input2) {
     work?.();
   };
   const byTest = /* @__PURE__ */ new Map();
-  const ambientInvocation = { log: null, tests: [], buildChanged: ambientRun.rewrote };
+  const ambientInvocation = { log: null, tests: [], buildChanged: ambientRun.rewrote, index: 0 };
   const invocations = [ambientInvocation];
   const counts = () => {
     const out = /* @__PURE__ */ new Map();
@@ -2982,7 +2991,7 @@ async function recordServer(input2) {
     const rewrote = settleBuild(input2.buildDir ?? ambientRun.build);
     if (rewrote) tainted = true;
     const servedTainted = tainted;
-    const invocation = { log: null, tests: [], buildChanged: servedTainted };
+    const invocation = { log: null, tests: [], buildChanged: servedTainted, index: i + 1 };
     invocations.push(invocation);
     const read = run.read ?? (() => run.coverage);
     flush();
@@ -3192,7 +3201,7 @@ function composeV3Parts(input2) {
       if (tests.size === 0) continue;
       if (!invocation.log || invocation.log.state !== "ok" || !invocation.problems || !ownedCleanly(invocation.problems)) continue;
       if ([...tests].some((id) => (seen.get(id) ?? 0) > 1)) continue;
-      const ran = input2.jobRecords.filter((r) => tests.has(r.testId));
+      const ran = input2.jobRecords.filter((r) => tests.has(r.testId) && (r.invocation === void 0 || invocation.index === void 0 || r.invocation === invocation.index));
       if ([...tests].some((id) => !ran.some((r) => r.testId === id))) continue;
       const windows = windowsOf(ran);
       if (windows.length !== ran.length) continue;
@@ -3705,7 +3714,7 @@ async function executeAndReport(env, peeps, input2) {
         ...ambient ? { ambient: Promise.resolve(ambient) } : {},
         runTests: (files, index) => {
           if (files !== null) invocations += 1;
-          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`), ...plan2.unshard ? { unshard: true } : {} }, false, physical);
+          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec", ...files === null ? {} : { PEEPS_INVOCATION_INDEX: String(index) } }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`), ...plan2.unshard ? { unshard: true } : {} }, false, physical);
         },
         // Every attempt: an unplanned one is in its invocation's tests (attribution checks its requests as all-routes; its window bounds isolation), but holds no server footprint.
         attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null, ...record.unplanned ? { unplanned: true } : {} }))
@@ -3875,7 +3884,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
     let job;
     try {
       job = membersOf(
-        own,
+        firstAttempts(own),
         coverage.filter((file) => tests.has(file.testId)),
         impact.fingerprint,
         { coverage: collected.coverage && project.collect.coverage, har: collected.har, tables: project.collect.tables ? tables : void 0 },

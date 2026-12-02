@@ -305,3 +305,40 @@ test("a run Playwright repeated (repeatEach) can't be written in the codec's ret
   assert.equal(parts.isolation.has("r1"), false);
   assert.ok(parts.isolation.has("r2"));
 });
+
+// Fable B1: a setup project's test runs in every recording invocation. Each physical attempt now leaves
+// its own record (one per Playwright process), so recordServer counts it in both invocations, and the
+// composer can't place it in either: v2, never a hidden attempt.
+test("a setup test that ran in two recording invocations, fed through recordServer's own counts: both invocations prove no isolation, and the upload keeps v2 (Fable B1)", async () => {
+  const { recordServer } = await import("../src/evidence/server/record");
+  const records: Array<ComposeInput["records"][number] & { invocation?: number }> = [];
+  const reset = (at: number) => ({ pid: 1, seq: at, method: "POST", path: "/api/bench/test-reset", forwarded: null, status: 200, startMs: at, endMs: at + 1 });
+  const logs = [okLog(reset(101), reset(201)), okLog(reset(301), reset(401))];
+  let call = 0;
+  const result = await recordServer({
+    perRun: 1,
+    app: { start: "x", readyUrl: "http://127.0.0.1:1", reset: null, cwd: "/", env: {} },
+    specs: ["/repo/e2e/a.spec.ts", "/repo/e2e/b.spec.ts"],
+    preload: "/p",
+    coverageDir: "/c",
+    scripts: new Map(),
+    nextDir: "/repo/.next",
+    runTests: async (files, index) => {
+      if (!files) return 0;
+      // The setup test X runs first in each invocation, then that invocation's own test.
+      const base = index === 1 ? 100 : 300;
+      records.push(rec("x", "", base - 10, base - 5, { unplanned: true, identity: undefined, invocation: index } as never));
+      records.push(rec(index === 1 ? "t1" : "t2", index === 1 ? "r1" : "r2", base, base + 20, { invocation: index } as never));
+      return 0;
+    },
+    attempts: () => records.map((r) => ({ testId: r.testId, file: r.file ?? null, ...(r.unplanned ? { unplanned: true } : {}) })),
+    invoke: async (_a, o, tests) => ({ exitCode: await tests(), coverage: { started: [1], taken: [1], covered: [1], unreadable: 0, problems: [], files: [], requests: o.kind === "spec" ? logs[call++]! : okLog() } }),
+  });
+  const invocations = result.server.invocations!;
+  assert.deepEqual(invocations.slice(1).map((i) => i.tests), [["x", "t1"], ["x", "t2"]], "X is counted in both invocations");
+  const own = records.filter((r) => r.runId !== "");
+  const parts = composeV3Parts(proven({ records: own, jobRecords: records, inventory: own.map((r) => r.identity!), contractFiles: [], invocations }));
+  assert.equal(parts.isolation.size, 0);
+  const blob = footprintsRecording(key, { layers: ["browser", "server"], measured: ["code", "route"], members: own.map((r) => ({ run: r.runId, attempts: [{ retry: 0, passed: true }], evidence: [{ keys: [], paths: [], partial: [], reasons: [] }] })), codecVersion: 3, v3: parts } as never);
+  assert.ok(!("inventory" in blob));
+});

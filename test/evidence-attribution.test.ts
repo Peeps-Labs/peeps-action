@@ -379,3 +379,11 @@ test("Fable re-check B10-R: next/image of an own route under a basePath is that 
   const out = attribute({ routes: ["/a", "/api/img"], staticAssets: new Set<string>(), buildId: "B", basePath: "/base", invocations: [{ log: okLog([p]), attempts: [{ run: "r1", retry: 0, complete: true, bound: { state: "verified", routes: ["/a"] }, requests: [{ path: p }] }] }] } as never);
   assert.deepEqual(out.qualification, { cause: "route_unexplained", run: "r1", route: "/api/img" });
 });
+
+test("a record says which recording invocation ran it: a setup test counted in two invocations is checked against each one's log with that invocation's record only (Fable B1)", async () => {
+  const { attributionInputOf } = await import("../src/evidence/server/attribution");
+  const rec = (invocation: number) => ({ testId: "x", runId: "", unplanned: true, retry: 0, invocation, har: { complete: true, captured: true, requests: [{ path: `/from-${invocation}` }] } });
+  const log = { state: "ok" as const, lines: [], probes: 0, inFlight: 0, overflow: false };
+  const input = attributionInputOf({ invocations: [{ log, tests: ["x"], buildChanged: false, index: 1 }, { log, tests: ["x"], buildChanged: false, index: 2 }], records: [rec(1), rec(2)], boundFor: () => undefined, routes: [], staticAssets: new Set(), buildId: "" } as never);
+  assert.deepEqual(input.invocations.map((i) => i.attempts.map((a) => a.requests[0]!.path)), [["/from-1"], ["/from-2"]]);
+});

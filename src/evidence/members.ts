@@ -38,11 +38,28 @@ export interface AttemptRecord {
   /** Start + Playwright's duration when the end is a later step's end (`windowOf`). */
   workerSlotEndMs?: number | null;
   parallelIndex?: number | null;
+  /** The recording invocation that ran it (`PEEPS_INVOCATION_INDEX`), when it ran in one. */
+  invocation?: number;
   /** An attempt Peeps never planned (run ""), recorded for attribution and isolation windows. */
   unplanned?: boolean;
   /** The test's identity as the three sets name it (PQA-3201 A7). */
   identity?: { path: string; titlePath: string[]; project: string; repeat: number };
   endMs?: number;
+}
+
+/**
+ * One record per attempt for the footprints: a setup project's test runs in every recording
+ * invocation and leaves a record in each (Fable B1); the first invocation's stands, as it did
+ * when only the first could be written. The composer reads them all, and keeps v2 for such a run.
+ */
+export function firstAttempts<T extends { testId: string; retry: number; invocation?: number }>(records: readonly T[]): T[] {
+  const first = new Map<string, T>();
+  for (const record of records) {
+    const key = `${record.testId}\u0000${record.retry}`;
+    const held = first.get(key);
+    if (!held || (record.invocation ?? Number.POSITIVE_INFINITY) < (held.invocation ?? Number.POSITIVE_INFINITY)) first.set(key, record);
+  }
+  return records.filter((record) => first.get(`${record.testId}\u0000${record.retry}`) === record);
 }
 
 /** What the worker writes when a test opens a browser context: that context owes a final record. */
@@ -58,7 +75,7 @@ export interface ServerEvidence {
   /** By Playwright's `TestCase.id`: every test of a spec file holds that file's invocation's footprint. */
   byTest: ReadonlyMap<string, ServerFootprint>;
   /** PQA-3201 A4: each spec invocation, for attribution: its request log, the tests it ran, whether it changed the build. */
-  invocations?: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean; problems?: string[] }>;
+  invocations?: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean; problems?: string[]; /** Its `PEEPS_INVOCATION_INDEX` (ambient 0). */ index?: number }>;
 }
 
 export interface JobEvidence {

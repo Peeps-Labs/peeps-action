@@ -38,7 +38,7 @@ import type { TestBound } from "./evidence/server/bound-types";
 import type { TestBoundResult } from "./footprint/test-bound";
 import { runBundled } from "./reach/process";
 import { coverageConflictIn } from "./evidence/browser/conflict";
-import { membersOf, type AttemptRecord, type ContextMarker, type ServerEvidence } from "./evidence/members";
+import { firstAttempts, membersOf, type AttemptRecord, type ContextMarker, type ServerEvidence } from "./evidence/members";
 import { collectTables } from "./evidence/pg/collector";
 import { openScratch } from "./evidence/scratch";
 import { FILES_PER_RUN, recordServer, runAmbient, specFilter, type AmbientRun } from "./evidence/server/record";
@@ -482,7 +482,7 @@ export async function executeAndReport(
         runTests: (files, index) => {
           // The ambient invocation runs without the Peeps reporter, and writes no sets.
           if (files !== null) invocations += 1;
-          return runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`), ...(plan.unshard ? { unshard: true } : {}) }, false, physical);
+          return runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec", ...(files === null ? {} : { PEEPS_INVOCATION_INDEX: String(index) }) }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`), ...(plan.unshard ? { unshard: true } : {}) }, false, physical);
         },
         // Every attempt: an unplanned one is in its invocation's tests (attribution checks its requests as all-routes; its window bounds isolation), but holds no server footprint.
         attempts: () => (evidence.read("att-") as AttemptRecord[]).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null, ...(record.unplanned ? { unplanned: true } : {}) })),
@@ -722,7 +722,7 @@ export async function recordEvidence(
     let job: ReturnType<typeof membersOf>;
     try {
       job = membersOf(
-        own,
+        firstAttempts(own),
         coverage.filter((file) => tests.has(file.testId)),
         impact.fingerprint,
         { coverage: collected.coverage && project.collect.coverage, har: collected.har, tables: project.collect.tables ? tables : undefined },

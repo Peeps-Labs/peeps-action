@@ -172,7 +172,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   };
   const byTest = new Map<string, ServerFootprint>();
   // The ambient run first: no tests, so everything it served must be a known route or a static asset (review sol 11).
-  const ambientInvocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: ambientRun.rewrote };
+  const ambientInvocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: ambientRun.rewrote, index: 0 };
   const invocations: NonNullable<ServerEvidence["invocations"]> = [ambientInvocation];
   const counts = () => {
     const out = new Map<string, { count: number; file: string | null; unplanned: boolean }>();
@@ -207,7 +207,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     const rewrote = settleBuild(input.buildDir ?? ambientRun.build);
     if (rewrote) tainted = true;
     const servedTainted = tainted;
-    const invocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: servedTainted };
+    const invocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: servedTainted, index: i + 1 };
     invocations.push(invocation);
     const read = run.read ?? (() => run.coverage!);
     flush();

@@ -137,6 +137,12 @@ export function planKey(id: { path: string; titlePath: string; pwProject: string
  * run, and a Peeps that hangs (none of PeepsClient's calls time out) must not hold it open.
  */
 
+/** The recording invocation this Playwright process is (`PEEPS_INVOCATION_INDEX`, 1-based), or null outside one. */
+function invocationIndex(): number | null {
+  const n = Number(process.env.PEEPS_INVOCATION_INDEX);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /**
  * An attempt's window on its worker's clock (A11): its start before its fixtures, its end, its
  * status and the worker slot that ran it. Every attempt that ran against the app has one,
@@ -392,8 +398,11 @@ export default class PeepsCiReporter implements Reporter {
       identity: this.setIdentity(test),
       ...windowOf(test, result),
       endMs: now,
+      // Which recording invocation ran it: a setup project's test runs in every one (Fable B1).
+      ...(invocationIndex() !== null ? { invocation: invocationIndex() } : {}),
     };
-    const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
+    // One record per Playwright process: a test that runs in several invocations leaves one in each (Fable B1).
+    const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
     try {
       writeFileSync(path.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 0o600, flag: "wx" });
     } catch (error) {

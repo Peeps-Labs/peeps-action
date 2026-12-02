@@ -175,9 +175,9 @@ export function attribute(input: AttributionInput): AttributionResult {
 
 /** What the recording gathered, as attribution reads it (A4 wiring). */
 export interface GatheredAttribution {
-  invocations: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean }>;
+  invocations: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean; index?: number }>;
   /** The reporter's attempt records: each with its run, retry and physical HAR requests. */
-  records: Array<{ testId: string; runId: string; unplanned?: boolean; retry: number; file?: string; line?: number; har: { complete?: boolean; captured?: boolean; requests?: Array<{ path: string; method?: string; cached?: boolean }> } | null }>;
+  records: Array<{ testId: string; runId: string; unplanned?: boolean; invocation?: number; retry: number; file?: string; line?: number; har: { complete?: boolean; captured?: boolean; requests?: Array<{ path: string; method?: string; cached?: boolean }> } | null }>;
   /** Each attempt's test's bound (A5, A6), by where the test is written; a test with none is all-routes. */
   boundFor: (record: GatheredAttribution["records"][number]) => TestBound | undefined;
   routes: string[];
@@ -204,7 +204,8 @@ export function attributionInputOf(gathered: GatheredAttribution): AttributionIn
         log: invocation.log ?? LOST,
         buildChanged: invocation.buildChanged,
         attempts: gathered.records
-          .filter((record) => tests.has(record.testId))
+          // A record that names its invocation belongs to that one only (Fable B1: a setup test runs in each).
+          .filter((record) => tests.has(record.testId) && (record.invocation === undefined || invocation.index === undefined || record.invocation === invocation.index))
           .map((record) => ({
             run: record.runId,
             retry: record.retry,
