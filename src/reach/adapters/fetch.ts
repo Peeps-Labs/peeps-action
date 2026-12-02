@@ -25,6 +25,14 @@ const ROUTER_METHODS = new Set(["push", "replace", "prefetch"]);
 /** Elements whose attribute names a route: a Link's or an anchor's href, a form's action. */
 const NAVIGATING_ATTRIBUTES: Record<string, string> = { Link: "href", a: "href", form: "action" };
 
+/** Hosts that are this machine: a URL on one may be the app's own. */
+const LOOPBACK_HOSTS = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::[^/]*)?$/i;
+/** A literal URL on another host (`https://api.postmarkapp.com/email`): never a request to this app (I6). A computed host or base stays a path. */
+export const foreignHost = (address: string): boolean => {
+  const host = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i.exec(address)?.[1];
+  return host !== undefined && !host.includes("${x}") && !LOOPBACK_HOSTS.test(host);
+};
+
 /** A fetched path, and whether it was written from `/` rather than after a base or a host. */
 interface Fetched {
   path: string;
@@ -91,6 +99,7 @@ export function requestsIn(
       else opaque = true;
       return;
     }
+    if (foreignHost(address)) return;
     const path = fetchedPath(address);
     if (path !== null) navigations.add(path.path);
   };
@@ -99,12 +108,17 @@ export function requestsIn(
       const request = requestOf(node);
       if (request) {
         const client = request.direct || (request.root !== undefined && clients.has(request.root));
-        const path = pathOf(node);
-        if (path !== null) paths.add(path.path);
-        else if (client) {
-          const traced = node.arguments[0] && resolve ? resolve(node.arguments[0]) : null;
-          if (traced === null) opaque = true;
-          else for (const p of traced) paths.add(p);
+        const address = addressOf(node.arguments[0]);
+        if (address !== null && foreignHost(address)) {
+          // Another host's: no edge, and nothing unread.
+        } else {
+          const path = address === null ? null : fetchedPath(address);
+          if (path !== null) paths.add(path.path);
+          else if (client) {
+            const traced = node.arguments[0] && resolve ? resolve(node.arguments[0]) : null;
+            if (traced === null) opaque = true;
+            else for (const p of traced) paths.add(p);
+          }
         }
       }
       const callee = node.expression;
