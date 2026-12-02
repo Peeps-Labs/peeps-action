@@ -62,7 +62,15 @@ the test in, or runs everything.
   project on `@v1` runs everything, proxy projects included ("no recording at this base yet").
   The next push to the base branch records, and narrowing resumes from there.
 - **`--repeat-each` never verifies.** Repeats of one test can't be told apart in its HAR, so a
-  recording with them is refused, as is one where Peeps hides a test's requests.
+  recording with them is refused, as is one where Peeps hides a test's requests. A repeated
+  test's isolation can't be written either: its recording stays at the earlier version.
+- **A test's own code counts for its whole file.** What a spec, its hooks, its fixtures and the
+  helpers they import touch directly (a file, a table) counts for every test in that spec:
+  Peeps can't tell which test a hook or fixture ran for. A spec that can't be read counts as
+  touching everything.
+- **A shard that splits a file records nothing.** A sharded config records server evidence only
+  when its shard holds every test of each of its files; each file then runs with the shard
+  lifted. A shard holding part of a file records nothing, so that leg's tests don't narrow.
 - **Recordings record snapshots.** When a job records for verified selection, every test's trace
   records with snapshots, whatever the config says: a trace without them holds no request. Peeps
   reads it and keeps only what your own `trace` option keeps; where you set `snapshots: false`,
