@@ -208,3 +208,16 @@ test("late work that may register a store key after an await is not confined, th
   assert.equal(confined(line("/c/forms/signup", 100, 300)), false);
   assert.equal(confined(line("/c/forms/early", 100, 300)), true, "a registration made before its first await happened inside the attempt");
 });
+
+test("through the live path: a late-registering route's state from the enrichment leaves its late work unconfined", async () => {
+  const { confinedBy } = await import("../src/evidence/server/isolation");
+  const { routeStatesUnder } = await import("../src/evidence/enrich");
+  const { BENCH, sourceTree } = await import("./support/store-tree");
+  const page = `import { resolveVariant } from "@/lib/variant";\nexport default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {\n  const sp = await searchParams;\n  return <p>{await resolveVariant(sp, ["a"])}</p>;\n}\n`;
+  const states = routeStatesUnder(
+    { routes: [{ id: "route:/c/forms/signup", closure: ["file:app/c/forms/signup/page.tsx"], outputs: [], consumers: [], flags: [] }], admission: [], closureBudgetExceeded: false, unplaced: [] },
+    sourceTree({ ...BENCH, "app/c/forms/signup/page.tsx": page }),
+    () => false,
+  );
+  assert.equal(confinedBy(states)(line("/c/forms/signup", 100, 300)), false);
+});
