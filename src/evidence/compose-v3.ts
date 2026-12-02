@@ -15,7 +15,8 @@ import type { AttemptRecord } from "./members";
 import type { FootprintsV3Input } from "./recording";
 import type { AttemptIsolation, InventoryIdentity, RouteState, TestBound, TestEffects } from "./server/bound-types";
 import type { AttributionResult } from "./server/attribution";
-import { attemptIsolation, confinedBy, ownedCleanly, ranNothing, resetIsTotal, routeMeetsPath, windowsOf } from "./server/isolation";
+import { attemptIsolation, confinedBy, ownedCleanly, ranNothing, resetIsTotal, windowsOf } from "./server/isolation";
+import { patternsIntersect, surfaceMeetsFetched } from "../reach/match";
 import type { RequestLog } from "./server/request-log";
 import { testEffects } from "./server/test-effects";
 
@@ -48,6 +49,8 @@ const EVERY_STORE: TestEffects = { writes: ["store:*"], reads: ["store:*"] };
 const sameIdentity = (a: InventoryIdentity, b: InventoryIdentity) => a.path === b.path && a.project === b.project && a.repeat === b.repeat && a.titlePath.length === b.titlePath.length && a.titlePath.every((t, i) => t === b.titlePath[i]);
 /** Next's `%5F` folder is a literal `_` in the URL: the test bounds keep the folder's spelling, the route states decode it. */
 const canonical = (route: string) => route.replace(/%5f/gi, "_");
+/** A segment that is itself a pattern: `*`, `**`, `*+` or a `:param`. */
+const WILDCARD = /(?:^|\/)(?:\*\*?\+?|:[^/]+)(?:\/|$)/;
 const attemptKey = (testId: string, retry: number, repeat: number) => `${testId}\0${retry}\0${repeat}`;
 /** A record that ran nothing against the app: skipped before it started, its window empty. */
 const recordRanNothing = (r: AttemptRecord) => typeof r.workerStartMs === "number" && typeof r.workerEndMs === "number" && ranNothing({ status: r.status, beginMs: r.workerStartMs, endMs: r.workerEndMs });
@@ -69,9 +72,11 @@ function reachedRoutes(paths: readonly string[], states: ReadonlyArray<{ route: 
   const out = new Set<string>();
   for (const raw of paths) {
     const p = canonical(raw);
-    const serving = states.filter((state) => canonical(state.route) === `route:${p}` || routeMeetsPath(canonical(state.route), p));
+    // A bound entry may itself be a pattern (`/api/*+`, `/api/**`, `:id`): it meets every route it could be (Fable N0).
+    const meets = (route: string) => (WILDCARD.test(p) ? patternsIntersect(route, p) : surfaceMeetsFetched(route, p));
+    const serving = states.filter((state) => canonical(state.route) === `route:${p}` || meets(canonical(state.route).replace(/^route:/, "")));
     if (serving.length > 0) for (const state of serving) out.add(state.route);
-    else if (appRoutes === null || appRoutes.some((route) => canonical(route) === p || routeMeetsPath(`route:${canonical(route)}`, p))) out.add(`route:unknown:${raw}`);
+    else if (appRoutes === null || appRoutes.some((route) => canonical(route) === p || meets(canonical(route)))) out.add(`route:unknown:${raw}`);
   }
   return [...out];
 }

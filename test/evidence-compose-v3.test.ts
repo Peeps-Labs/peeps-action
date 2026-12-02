@@ -253,6 +253,11 @@ test("a bound route with no route state is every store, never dropped; the `%5F`
   assert.deepEqual(effects(["/a/"], ["/a"])!.reads, ["store:process:cart"]);
   // No app route and no state serves it (a 404, a public file): nothing.
   assert.deepEqual(effects(["/a", "/favicon.ico"], ["/a"]), { writes: ["store:process:cart"], reads: ["store:process:cart"] });
+  // A wildcard bound entry meets the routes it could be (Fable N0): `*+` and `**` reach /api/items/:id's stores.
+  const apiStates = [{ route: "route:/api/items/:id", stores: [{ id: "store:db", access: "writer" as const }], guards: [] }];
+  const apiEffects = (routes: string[]) => composeV3Parts(input({ attributed: bounds(routes), states: apiStates, routes: ["/api/items/:id"] })).effects.get("r1");
+  for (const entry of ["/api/*+", "/api/**", "/api/*", "/api/items/:id"]) assert.deepEqual(apiEffects([entry]), { writes: ["store:db"], reads: ["store:db"] }, entry);
+  assert.deepEqual(apiEffects(["/other/*+"]), { writes: [], reads: [] }, "a wildcard no route can be: nothing");
   // The app's routes unknown: a path no state serves can't be proven to serve none.
   assert.deepEqual(effects(["/a", "/favicon.ico"], null), { writes: ["store:*", "store:process:cart"], reads: ["store:*", "store:process:cart"] });
 });
