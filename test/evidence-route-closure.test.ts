@@ -545,3 +545,35 @@ test("requestsIn with navigation off reads the code's own requests only, as a te
   assert.deepEqual(requestsIn("p.tsx", text, new Set(), { navigation: false }), { paths: ["/api/a"], navigations: [], opaque: false });
   assert.deepEqual(requestsIn("p.tsx", text), { paths: ["/api/a"], navigations: ["/y"], opaque: true });
 });
+
+// I6 (bench /email): a request to another host by a literal URL is never this app's route.
+test("requestsIn: a literal URL on another host is no request or navigation; a loopback host or a computed base still is", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  const foreign = `export async function send() { await fetch("https://api.postmarkapp.com/email", { method: "POST" }); await axios.post("//hooks.example.com/notify"); redirect("https://github.com/login"); }`;
+  assert.deepEqual(requestsIn("m.ts", foreign), { paths: [], navigations: [], opaque: false });
+  const own = `export async function GET() { await fetch("http://127.0.0.1:3000/api/a"); await fetch("http://localhost/api/b"); await fetch(\`\${process.env.BASE}/api/c\`); }`;
+  assert.deepEqual(requestsIn("o.ts", own), { paths: ["/api/a", "/api/b", "/api/c"], navigations: [], opaque: false });
+});
+
+// I6 (bench /robots.txt): a public file no route claims is a static route, its closure the file, no code run.
+test("a public file no route claims is a static route record: its closure is the file, nothing consumes or navigates; one a route claims is not", () => {
+  const { writeFileSync, mkdirSync } = require("node:fs") as typeof import("node:fs");
+  const nodePath = require("node:path") as typeof import("node:path");
+  const { enrichNextDir } = require("../src/evidence/enrich") as typeof import("../src/evidence/enrich");
+  const { fingerprintNextDir } = require("../src/evidence/fingerprint/read-build") as typeof import("../src/evidence/fingerprint/read-build");
+  const { unfactor } = require("../src/evidence/enrich-wire") as typeof import("../src/evidence/enrich-wire");
+  const { repo, next } = onDisk(build(), (source) => /node_modules\//.test(source));
+  mkdirSync(nodePath.join(repo, "public/api"), { recursive: true });
+  writeFileSync(nodePath.join(repo, "public/robots.txt"), "User-agent: *\n");
+  writeFileSync(nodePath.join(repo, "public/api/items"), "shadowed by the route\n");
+  const listing = () => require("node:child_process").execSync("find . -type f -not -path './.next/*'", { cwd: repo }).toString().trim().split("\n").map((f: string) => f.slice(2));
+  const enriched = enrichNextDir(next, "", fingerprintNextDir(next, ""), repo, undefined, listing);
+  const routes = unfactor(enriched.closures).routes;
+  const robots = routes.find((r) => r.id === "route:/robots.txt");
+  assert.deepEqual(robots, { id: "route:/robots.txt", closure: ["file:public/robots.txt"], outputs: [], consumers: [], navigates: [], flags: [] });
+  assert.ok(enriched.traceOnly.some(([id]) => id === "file:public/robots.txt"), "the file is named, so a change to it reaches the route");
+  assert.equal(routes.filter((r) => r.id === "route:/api/items").length, 1, "the app's route keeps the path");
+  assert.ok(!routes.find((r) => r.id === "route:/api/items")!.closure.includes("file:public/api/items"));
+  // No listing of the repository: no public files are known, and none are placed (as today).
+  assert.equal(unfactor(enrichNextDir(next, "", fingerprintNextDir(next, ""), repo).closures).routes.some((r) => r.id === "route:/robots.txt"), false);
+});
