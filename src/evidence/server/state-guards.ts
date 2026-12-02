@@ -20,19 +20,32 @@ export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree
 }
 
 /** Each route's state: its stores (A9) and its guards (A10, in vocabulary order), from one walk. */
-export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState> {
+/**
+ * Why a route is every store, and why each guard it trips tripped: `file:line code (reason)`,
+ * the first place found (Fable 11). For the logs; never uploaded.
+ */
+export type RouteWhy = Partial<Record<GuardFlag | "store:*", string>>;
+
+export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState & { why?: RouteWhy }> {
   const program = new StoreProgram(tree, options);
   return routes.map((route) => {
     let reached: ReturnType<typeof reachRoute>;
     try {
       reached = reachRoute(program, route);
-    } catch {
+    } catch (error) {
       // A walk that failed (a stack too deep, a tree that couldn't be read): every store, every guard.
-      return { route: route.route, stores: [{ id: ALL_STORES, access: "writer" as const }], guards: [...GUARD_FLAGS] };
+      const failed = `the walk failed: ${String(error).slice(0, 120)}`;
+      return { route: route.route, stores: [{ id: ALL_STORES, access: "writer" as const }], guards: [...GUARD_FLAGS], why: { "store:*": failed, shared_state: failed, late_store_take: failed, background_work: failed } };
     }
     const tripped: Record<GuardFlag, boolean> = reached.unreadable
       ? { shared_state: true, late_store_take: true, background_work: true }
       : { shared_state: reached.guards.shared, late_store_take: reached.guards.late, background_work: reached.guards.background };
-    return { route: route.route, stores: reached.stores, guards: GUARD_FLAGS.filter((flag) => tripped[flag]) };
+    const guards = GUARD_FLAGS.filter((flag) => tripped[flag]);
+    const { why: facts } = reached.guards;
+    const of: Record<GuardFlag, string | undefined> = { shared_state: facts.shared, late_store_take: facts.late, background_work: facts.background };
+    const why: RouteWhy = {};
+    if (reached.unreadable) why["store:*"] = facts.store ?? "every store";
+    for (const flag of guards) why[flag] = of[flag] ?? facts.store ?? "unknown";
+    return { route: route.route, stores: reached.stores, guards, ...(Object.keys(why).length > 0 ? { why } : {}) };
   });
 }

@@ -322,3 +322,18 @@ test("membership: a registration read after the await is `registers` on the stor
   assert.deepEqual(reached[0]!.stores, [{ id: "store:process:variant-override", access: "registers" }]);
   assert.deepEqual(testEffects(reached, ["/m"]), { writes: [], reads: ["store:process:variant-override"] });
 });
+
+// Fable 11: a short why per `store:*` and per tripped guard, for the logs (never uploaded), so a
+// proof run can tell a real block from a classifier gap.
+test("why: each tripped guard and a store:* name the code that made them; a clean route has none", () => {
+  const whyOf = (files: Record<string, string>, file = "app/api/x/route.ts") => routeStates([route("/x", file)], sourceTree({ ...BENCH, ...files }))[0]!.why;
+  const shared = whyOf({ "app/api/x/route.ts": `let hits = 0;\nexport function GET() { hits++; return new Response(""); }\n` });
+  assert.match(shared?.shared_state ?? "", /^app\/api\/x\/route\.ts:2 .*hits/);
+  const moved = BENCH["app/c/cleanup/shared-draft/save/route.ts"]!.replace("  const draft = draftStore();\n", "").replace("  setDraft(draft, body.text);", "  setDraft(draftStore(), body.text);");
+  assert.match(whyOf({ "app/c/cleanup/shared-draft/save/route.ts": moved }, "app/c/cleanup/shared-draft/save/route.ts")?.late_store_take ?? "", /route\.ts:\d+ .*draftStore/);
+  const timer = whyOf({ "app/api/x/route.ts": `export function GET() { setInterval(() => {}, 1000); return new Response(""); }\n` });
+  assert.match(timer?.background_work ?? "", /setInterval/);
+  const unresolved = whyOf({ "app/api/x/route.ts": `import { gone } from "@/lib/gone";\nexport function GET() { return new Response(gone()); }\n` });
+  assert.match(unresolved?.["store:*"] ?? "", /@\/lib\/gone/);
+  assert.equal(routeStates([route("/f", "app/c/timing/fleet-status/page.tsx")], sourceTree(BENCH))[0]!.why, undefined);
+});
