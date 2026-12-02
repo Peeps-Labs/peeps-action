@@ -165,13 +165,77 @@ function pushesLocal(value: ts.Expression, locals: ReadonlySet<string>): boolean
 export type RegistryFills = { fills: Array<{ prefix: string; key: "symbol" | "string" }> } | { unknown: string };
 
 /**
+ * A globalThis binding used only as a client cache (the Next idiom, `globalForDb.conn ??= …`):
+ * each property `P` is read only as `g.P ?? <client>` and written once, as `g.P = b` with `b` a
+ * module constant `g.P ?? <client>`, or as `g.P ??= <client>`; `<client>` is a call or `new` of a
+ * known store client (`isClient`: A9's database, HTTP and queue client packages). It caches a
+ * handle to a store, not test state, so it holds no slot a reset must drop. Anything else (an
+ * emitter, a map, a second write, a delete, a write through it) isn't one.
+ */
+export function clientCache(source: ts.SourceFile, slots: string, isClient: (callee: ts.Expression) => boolean): boolean {
+  const client = (value: ts.Expression | undefined): boolean => {
+    const at = value && unwrap(value);
+    return !!at && (ts.isCallExpression(at) || ts.isNewExpression(at)) && isClient(at.expression);
+  };
+  // `const b = g.P ?? <client>` at the top: the binding a write may store.
+  const cached = new Map<string, string>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+    for (const d of statement.declarationList.declarations) {
+      const init = d.initializer && unwrap(d.initializer);
+      if (ts.isIdentifier(d.name) && init && ts.isBinaryExpression(init) && init.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && client(init.right)) {
+        const left = unwrap(init.left);
+        if (ts.isPropertyAccessExpression(left) && isIdent(unwrap(left.expression), slots)) cached.set(d.name.text, left.name.text);
+      }
+    }
+  }
+  const writes = new Map<string, number>();
+  let ok = true;
+  let uses = 0;
+  const visit = (node: ts.Node, parent: ts.Node | null) => {
+    if (!ok) return;
+    if (ts.isVariableDeclaration(node) && isIdent(node.name, slots)) {
+      if (node.initializer) ts.forEachChild(node.initializer, (c) => visit(c, node));
+      return;
+    }
+    if (ts.isTypeNode(node)) return;
+    if (ts.isPropertyAccessExpression(node) && isIdent(unwrap(node.expression), slots)) {
+      uses++;
+      const property = node.name.text;
+      const p = parent;
+      if (p && ts.isBinaryExpression(p) && p.left === node && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+        if (!client(p.right)) ok = false;
+      } else if (p && ts.isBinaryExpression(p) && p.left === node && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionEqualsToken) {
+        if (!client(p.right)) ok = false;
+        writes.set(property, (writes.get(property) ?? 0) + 1);
+      } else if (p && ts.isBinaryExpression(p) && p.left === node && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const value = unwrap(p.right);
+        if (!ts.isIdentifier(value) || cached.get(value.text) !== property) ok = false;
+        writes.set(property, (writes.get(property) ?? 0) + 1);
+      } else ok = false;
+      return;
+    }
+    // Any other use of the binding, `(g as any).P` included: not the shape.
+    if (isIdent(node, slots)) {
+      ok = false;
+      return;
+    }
+    ts.forEachChild(node, (c) => visit(c, node));
+  };
+  visit(source, null);
+  return ok && uses > 0 && [...writes.values()].every((n) => n === 1);
+}
+
+/**
  * Every fill of the registry's slots in its module, and its key's prefix: `Symbol.for(PREFIX + p)`,
  * `Symbol.for(p)` (prefix ""), or a string `PREFIX + p`, with `PREFIX` a string constant of this
  * module and `p` a parameter of the filling function, directly or through one local. Any other use
  * of the registry binding than a fill, a read, a drop, an `in` test or its keys being iterated
  * makes the set unknown.
  */
-export function registryFills(source: ts.SourceFile, slots: string, strings: ReadonlyMap<string, string>): RegistryFills {
+export function registryFills(source: ts.SourceFile, slots: string, strings: ReadonlyMap<string, string>, isClient: (callee: ts.Expression) => boolean = () => false): RegistryFills {
+  // A client cache holds no slot (`clientCache`).
+  if (clientCache(source, slots, isClient)) return { fills: [] };
   const fills: Array<{ prefix: string; key: "symbol" | "string" }> = [];
   let unknown: string | null = null;
   const fail = (why: string) => {
@@ -258,7 +322,14 @@ function fillKey(source: ts.SourceFile, keyExpr: ts.Expression, fn: ts.FunctionL
  */
 export function outsideState(source: ts.SourceFile, registrySlots: string | null): string | null {
   let found: string | null = null;
-  const isGlobal = (n: ts.Node) => isIdent(n, "globalThis") || isIdent(n, "global");
+  // A file that declares its own `global` (a local, a parameter, an import) means that one by the name, not Node's.
+  let ownGlobal = false;
+  const declares = (n: ts.Node) => {
+    if ((ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n) || ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isImportSpecifier(n) || ts.isImportClause(n) || ts.isNamespaceImport(n)) && n.name && ts.isIdentifier(n.name) && n.name.text === "global") ownGlobal = true;
+    ts.forEachChild(n, declares);
+  };
+  declares(source);
+  const isGlobal = (n: ts.Node) => isIdent(n, "globalThis") || (!ownGlobal && isIdent(n, "global"));
   const rootGlobal = (n: ts.Expression): boolean => {
     let at = unwrap(n);
     while (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) at = unwrap(at.expression);
@@ -266,29 +337,36 @@ export function outsideState(source: ts.SourceFile, registrySlots: string | null
   };
   const visit = (node: ts.Node) => {
     if (found !== null) return;
+    // Types say nothing of process state: `globalThis.PointerEvent`, `x as globalThis.Required<…>`.
+    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return;
     // The registry's own binding: `const slots = globalThis as …`.
     if (ts.isVariableDeclaration(node) && registrySlots !== null && isIdent(node.name, registrySlots) && node.initializer && isIdent(unwrap(node.initializer), "globalThis")) return;
     if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && rootGlobal(node.left)) {
       found = `process state outside the registry: ${short(source, node)}`;
       return;
     }
-    if ((ts.isDeleteExpression(node) || ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && rootGlobal((node as ts.DeleteExpression).expression ?? (node as ts.PrefixUnaryExpression).operand)) {
+    if ((ts.isDeleteExpression(node) && rootGlobal(node.expression)) || ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && rootGlobal(node.operand))) {
       found = `process state outside the registry: ${short(source, node)}`;
       return;
     }
-    if (isIdent(node, "global")) {
-      found = `process state through Node's global alias: ${short(source, node)}`;
+    // A property read off globalThis is no binding of it; a name is no use (`o.global`, `{ global: … }`, `interface { global }`).
+    if (ts.isPropertyAccessExpression(node)) {
+      if (isGlobal(unwrap(node.expression))) return;
+      visit(node.expression);
       return;
     }
-    // `globalThis` itself, not a property of it read: bound, passed or spread somewhere.
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      if (isGlobal(unwrap(node.expression))) {
-        if (ts.isElementAccessExpression(node)) visit(node.argumentExpression);
-        return;
-      }
+    if (ts.isElementAccessExpression(node) && isGlobal(unwrap(node.expression))) {
+      visit(node.argumentExpression);
+      return;
     }
-    if (isIdent(node, "globalThis")) {
-      found = `globalThis bound outside a registry: ${short(source, node)}`;
+    if (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node) || ts.isMethodDeclaration(node) || ts.isPropertySignature(node) || ts.isGetAccessor(node) || ts.isSetAccessor(node)) {
+      if (ts.isPropertyAssignment(node)) visit(node.initializer);
+      else if (ts.isPropertyDeclaration(node) && node.initializer) visit(node.initializer);
+      else if ((ts.isMethodDeclaration(node) || ts.isGetAccessor(node) || ts.isSetAccessor(node)) && node.body) visit(node.body);
+      return;
+    }
+    if (isGlobal(node)) {
+      found = isIdent(node, "global") ? `process state through Node's global alias: ${short(source, node)}` : `globalThis bound outside a registry: ${short(source, node)}`;
       return;
     }
     ts.forEachChild(node, visit);

@@ -980,7 +980,14 @@ export class StoreProgram {
         break;
       }
       if (!module.registry) continue;
-      const fills = registryFills(module.source, module.registry.slots, module.strings);
+      // A known store client by its import: `postgres(…)`, `new PrismaClient()`, `drizzle(…)` (A9's client packages).
+      const isClient = (callee: ts.Expression): boolean => {
+        const at = unwrap(callee);
+        const name = ts.isIdentifier(at) ? at.text : ts.isPropertyAccessExpression(at) && ts.isIdentifier(at.expression) ? at.expression.text : null;
+        const spec = name ? module.imports.get(name)?.spec : undefined;
+        return spec !== undefined && CLIENT_SPECS.some(([pattern]) => pattern.test(spec));
+      };
+      const fills = registryFills(module.source, module.registry.slots, module.strings, isClient);
       if ("unknown" in fills) out = { why: `${file}: ${fills.unknown}` };
       else out.fills.push(...fills.fills);
     }
@@ -1142,6 +1149,14 @@ export class StoreProgram {
     });
   }
 
+  /** A function as the module's load calls it: its own body is initialization (`FunctionWalk.atInit`). */
+  initSummary(module: Module, name: string): Summary {
+    return this.memo(`${module.file}\0${name}\0init`, () => {
+      const decl = module.decls.get(name);
+      return decl ? new FunctionWalk(this, module, false, true).run(decl) : unboundedSummary(`${module.file}: no declaration of ${name}`);
+    });
+  }
+
   /**
    * A registry function's body beside its own slot accesses (S4b review, Fable B4): what its
    * shortcut doesn't account for, an audit write or a module counter. Its writes to the
@@ -1227,13 +1242,28 @@ class FunctionWalk {
     private module: Module,
     /** Walking a registry function's body for its shortcut: its own slot writes are accounted for there (`bodySummary`). */
     private ownSlots = false,
+    /** Walking a function the module calls at load (`initSummary`): its own body runs once, at module initialization. */
+    private atInit = false,
   ) {}
+
+  /** Walking the module's load, or the own body of a function it calls there (not a callback in it): code that runs once, at initialization. */
+  private moduleInit = false;
+  private initBody: ts.Node | null = null;
+  private inInit(): boolean {
+    return this.moduleInit && (this.body === null || this.body === this.initBody);
+  }
 
   run(decl: ts.Node): Summary {
     const fn = this.program.functionNode(decl);
     if (fn) this.walkFunction(fn, true);
-    else if (ts.isVariableDeclaration(decl) && decl.initializer) this.returns = uniq(this.evaluate(decl.initializer));
-    else if (ts.isExportAssignment(decl)) this.returns = uniq(this.evaluate(decl.expression));
+    else if (ts.isVariableDeclaration(decl) && decl.initializer) {
+      // A module constant's initializer runs once, when the module loads.
+      this.moduleInit = true;
+      this.returns = uniq(this.evaluate(decl.initializer));
+    } else if (ts.isExportAssignment(decl)) {
+      this.moduleInit = true;
+      this.returns = uniq(this.evaluate(decl.expression));
+    }
     else if (ts.isClassDeclaration(decl)) {
       this.scopes.push(new Map());
       ts.forEachChild(decl, (child) => this.visit(child));
@@ -1243,6 +1273,7 @@ class FunctionWalk {
   }
 
   runModule(): Summary {
+    this.moduleInit = true;
     this.scopes.push(new Map());
     if (this.module.useCache) add(this.effects, CACHE, ACCESS.writer);
     for (const statement of this.module.source.statements) {
@@ -1275,6 +1306,11 @@ class FunctionWalk {
     const outer = this.awaited;
     const outerBody = this.body;
     this.body = fn.body ?? null;
+    // A function the module calls at load: its own body is initialization.
+    if (top && this.atInit) {
+      this.moduleInit = true;
+      this.initBody = this.body;
+    }
     if (!top && !this.syncFns.has(fn)) this.awaited = true;
     const scope = new Map<string, Val[]>();
     fn.parameters.forEach((parameter, index) => this.bind(parameter.name, top ? [{ kind: "param", index, path: [] }] : (bound[index] ?? []), scope));
@@ -1518,6 +1554,8 @@ class FunctionWalk {
 
   /** A guard tripped here, its first why kept. */
   private trip(flag: "late" | "background" | "shared", reason: string): void {
+    // What runs only at module initialization leaves no state one request hands the next (orchestrator ruling 4).
+    if (flag === "shared" && this.inInit()) return;
     this.guards[flag] = true;
     this.guards.why[flag] ??= `${this.here()} (${reason})`;
   }
@@ -1990,7 +2028,8 @@ class FunctionWalk {
       }
       return [];
     }
-    const summary = this.program.summary(module, name);
+    // A function called at initialization runs its own body there; one called later runs it per request.
+    const summary = this.inInit() ? this.program.initSummary(module, name) : this.program.summary(module, name);
     for (const [store, access] of summary.effects) add(this.effects, store, access);
     // A total reset a callee makes counts here only when this call runs on every success path (S4b review).
     const wasTotal = this.guards.totalReset;
