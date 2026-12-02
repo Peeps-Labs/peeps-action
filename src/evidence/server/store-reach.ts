@@ -1884,6 +1884,8 @@ class FunctionWalk {
     if (registry?.read.has(name)) {
       const store = named(registry.read.get(name)!);
       add(this.effects, store, ACCESS.reader);
+      // And whatever else its body does (an audit write, a call): a read only of its slot, never of the whole body (S4b review).
+      for (const [other, access] of this.program.summary(module, name).effects) add(this.effects, other, access);
       return [{ kind: "store", store, seed: null, path: [] }];
     }
     if (registry?.partial.has(name)) {
