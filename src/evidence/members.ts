@@ -57,6 +57,8 @@ export function firstAttempts<T extends { testId: string; retry: number; invocat
   for (const record of records) {
     const key = `${record.testId}\u0000${record.retry}`;
     const held = first.get(key);
+    // A record without an invocation index sorts last; among records with none, the first read stands. Two index-less
+    // records of one (test, retry) can only come from one Playwright process outside a recording, which never writes two (Fable r2 N4).
     if (!held || (record.invocation ?? Number.POSITIVE_INFINITY) < (held.invocation ?? Number.POSITIVE_INFINITY)) first.set(key, record);
   }
   return records.filter((record) => first.get(`${record.testId}\u0000${record.retry}`) === record);
