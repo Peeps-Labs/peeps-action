@@ -818,6 +818,9 @@ var PeepsCiReporter = class {
         beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
         // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
         workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
+        // And its end on the same clock, with the worker slot that ran it: the windows A11 joins on.
+        workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+        parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
         endMs: now
       };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
