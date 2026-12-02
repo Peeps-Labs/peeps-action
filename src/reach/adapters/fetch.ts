@@ -40,7 +40,8 @@ interface Marks {
 
 /**
  * Every request one source makes, for a route's consumer edges (PQA-3201 A2): each direct
- * request's path, or opaque when its address can't be read. A `x.get(…)` with a literal path
+ * request's path, and apart from them each navigation's (a link, a form, the router, a redirect),
+ * or opaque when an address can't be read. A `x.get(…)` with a literal path
  * counts too (an extra edge only widens); one with an unread address is left out unless `x`
  * is a known client, as the reach leaves a binding it can't prove is one.
  */
@@ -55,11 +56,13 @@ export function requestsIn(
   resolve?: (address: ts.Expression) => string[] | null,
   /** `navigation: false` reads the code's own requests only (a test's bound follows links and redirects by its own rules, A5). */
   options: { navigation?: boolean } = {},
-): { paths: string[]; opaque: boolean } {
+): { paths: string[]; navigations: string[]; opaque: boolean } {
   const navigation = options.navigation !== false;
+  // Where the code sends the browser (or Next) apart from what it requests: the server follows them callee-ward only (orchestrator ruling 1).
+  const navigations = new Set<string>();
   const paths = new Set<string>();
   let opaque = false;
-  if (!MENTIONS_REQUEST.test(text) && !(navigation && MENTIONS_NAVIGATION.test(text))) return { paths: [], opaque };
+  if (!MENTIONS_REQUEST.test(text) && !(navigation && MENTIONS_NAVIGATION.test(text))) return { paths: [], navigations: [], opaque };
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : undefined);
   // A client a factory makes here (`const api = axios.create(…)`), or one imported that another module made.
   const clients = new Set(importedClients);
@@ -84,12 +87,12 @@ export function requestsIn(
     if (address === null) {
       // The producer trace's paths, when it proves what the target can only be.
       const traced = target && resolve ? resolve(target) : null;
-      if (traced) for (const path of traced) paths.add(path);
+      if (traced) for (const path of traced) navigations.add(path);
       else opaque = true;
       return;
     }
     const path = fetchedPath(address);
-    if (path !== null) paths.add(path.path);
+    if (path !== null) navigations.add(path.path);
   };
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
@@ -135,7 +138,7 @@ export function requestsIn(
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { paths: [...paths].sort(), opaque };
+  return { paths: [...paths].sort(), navigations: [...navigations].sort(), opaque };
 }
 
 /** The own-host fetched paths a surface meets through the index the reach uses (tests, A3). */
