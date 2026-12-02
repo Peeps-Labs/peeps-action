@@ -203,8 +203,8 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
   const closures = {
     routes: [
-      { id: "route:/sso", closure: ["file:src/app/sso/page.tsx", "file:src/lib/traced-only.ts"], outputs: ["out:server/app/sso.html"], consumers: ["route:/api/items", "route:/gone"], flags: ["prerendered" as const] },
-      { id: "route:/api/items", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], flags: [] },
+      { id: "route:/sso", closure: ["file:src/app/sso/page.tsx", "file:src/lib/traced-only.ts"], outputs: ["out:server/app/sso.html"], consumers: ["route:/api/items", "route:/gone"], navigates: [], flags: ["prerendered" as const] },
+      { id: "route:/api/items", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] },
     ],
     admission: [],
     closureBudgetExceeded: false,
@@ -224,6 +224,7 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
       closure: [[tokenOf(key, "file:src/app/sso/page.tsx")]],
       outputs: [],
       consumers: [tokenOf(key, "route:/api/items")],
+      navigates: [],
       flags: ["prerendered"],
       stores: [
         { id: tokenOf(key, "store:process:variant"), access: "reader" },
@@ -285,7 +286,7 @@ test("legacy payloads are A1's bytes, pinned, whatever Peeps reads (review sol P
 
 test("the action's own encoder refuses what Peeps' checkV3 refuses: a kind-only id, the reserved unplaced flag, an unrecorded route: entity (review opus #9)", async () => {
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
-  const closures = { routes: [{ id: "route:/sso", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], flags: [] as never[] }], admission: [] as never[], closureBudgetExceeded: false, unplaced: [] };
+  const closures = { routes: [{ id: "route:/sso", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] as never[] }], admission: [] as never[], closureBudgetExceeded: false, unplaced: [] };
   const blob = compose(fingerprint, key, { closures, states: new Map([["route:/sso", { stores: [], guards: [] }]]), harness: [] });
   assert.ok(blob.kind === "fingerprint" && blob.routes);
   if (blob.kind !== "fingerprint") return;
