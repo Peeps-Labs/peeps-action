@@ -120,6 +120,8 @@ export interface FootprintsV3Input {
   producers: ReadonlyMap<string, string[]>;
   /** A9: the store ids each test can write and read. */
   effects: ReadonlyMap<string, TestEffects>;
+  /** A4: every own-host request of every attempt landed on a recorded route (all_routes precision, i). */
+  landed: ReadonlyMap<string, boolean>;
   /** A7: the exact-base inventory. */
   inventory?: InventoryIdentity[];
   /** A11: the isolation-contract runs. */
@@ -148,6 +150,7 @@ function footprintsV3(key: Buffer, members: RecordedMember[], input: FootprintsV
       isolation: isolation.map((a) => ({ ...a, flags: [...a.flags] })),
       producers: producers.map((f) => tokenOf(key, f)),
       effects: { writes: effects.writes.map((s) => tokenOf(key, s)), reads: effects.reads.map((s) => tokenOf(key, s)) },
+      landedOnRecorded: input.landed.get(member.run) === true,
     });
   }
   return {

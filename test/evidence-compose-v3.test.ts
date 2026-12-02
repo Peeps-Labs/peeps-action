@@ -389,3 +389,18 @@ test("a v3 member carries the same legacy tokens as the v2 recording of the same
   assert.ok(v3.members.find((m) => m.run === "r1")!.tokens.length > 0);
   assert.deepEqual(v3.members.map((m) => [m.run, m.tokens]), v2.members.map((m) => [m.run, m.tokens]));
 });
+
+// All_routes precision (i): each member says whether attribution found every request on a recorded route.
+test("each member carries attribution's landed verdict into the footprints; a member attribution never saw didn't land", () => {
+  const base = input();
+  const parts = composeV3Parts({ ...base, attributed: { ...base.attributed, result: { ...base.attributed.result, landed: { r1: true } } } });
+  assert.deepEqual([...parts.landed], [["r1", true], ["r2", false]]);
+  const blob = compose(parts);
+  assert.ok(blob.kind === "footprints" && "inventory" in blob);
+  if (blob.kind !== "footprints") return;
+  assert.deepEqual(blob.members.map((m) => [m.run, m.landedOnRecorded]), [["r1", true], ["r2", false]]);
+  assert.equal(encodePayload(blob, 3, 3)[4], 3);
+  // A verdict read before landed existed: nothing landed.
+  const { landed: _, ...older } = { ...base.attributed.result, landed: {} };
+  assert.deepEqual([...composeV3Parts({ ...base, attributed: { ...base.attributed, result: older as never } }).landed], [["r1", false], ["r2", false]]);
+});

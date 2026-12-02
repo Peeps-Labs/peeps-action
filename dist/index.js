@@ -1570,7 +1570,8 @@ function footprintsV3(key, members, input2) {
       bound: bound.state === "verified" ? { state: "verified", routes: bound.routes.map(route) } : bound,
       isolation: isolation.map((a) => ({ ...a, flags: [...a.flags] })),
       producers: producers.map((f) => tokenOf(key, f)),
-      effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) }
+      effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) },
+      landedOnRecorded: input2.landed.get(member.run) === true
     });
   }
   return {
@@ -3320,11 +3321,14 @@ function composeV3Parts(input2) {
     if (whole2) contracts = [...new Set(contract.map((r) => r.runId))].sort();
   }
   const { cause, run } = input2.attributed.result.qualification;
+  const verdicts = input2.attributed.result.landed ?? {};
+  const landed = new Map([...bounds.keys()].map((run2) => [run2, Object.hasOwn(verdicts, run2) && verdicts[run2] === true]));
   return {
     bounds,
     producers,
     isolation,
     effects,
+    landed,
     ...input2.inventory ? { inventory: input2.inventory } : {},
     ...contracts ? { contracts } : {},
     // Each invocation's runs of this batch only (another project's batch has its own footprints);
