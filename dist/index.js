@@ -1696,7 +1696,7 @@ function requestLog(started, logs) {
   let inFlight = 0;
   let overflow = false;
   let uncounted = false;
-  let missing = false;
+  let missing = started.length === 0;
   for (const pid of started) {
     const log = logs.get(pid);
     if (!rawLog(log)) {
