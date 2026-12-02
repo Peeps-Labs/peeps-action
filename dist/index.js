@@ -1456,9 +1456,16 @@ function harnessInputOf(job, enriched, read) {
       fixtures = "unreadable";
     }
   }
-  const whole = enriched.wholeEnv.length > 0 || (sources?.dynamic.length ?? 0) > 0;
-  const env = sources && !sources.unreadable && !whole ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
+  const env = sources && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
+}
+function realOf(file) {
+  try {
+    return (0, import_node_fs3.realpathSync)(file);
+  } catch {
+    const parent = import_node_path7.default.dirname(file);
+    return parent === file ? file : import_node_path7.default.join(realOf(parent), import_node_path7.default.basename(file));
+  }
 }
 var FINGERPRINT_BUDGET_MS = 9e4;
 var ENRICH_BUDGET_MS = 6e4;
@@ -1520,7 +1527,7 @@ async function prepareImpact(input2, log = say2) {
     try {
       const repoRoot = (0, import_node_fs3.realpathSync)((await input2.repository.git("rev-parse", "--show-toplevel")).trim());
       repoRootAbs = repoRoot;
-      const rel = (file) => import_node_path7.default.relative(repoRoot, file).split(import_node_path7.default.sep).join("/");
+      const rel = (file) => import_node_path7.default.relative(repoRoot, realOf(file)).split(import_node_path7.default.sep).join("/");
       const suite = input2.harness ? { config: input2.harness.suite.config === null ? null : rel(input2.harness.suite.config), specs: input2.harness.suite.specs.map(rel), globalSetups: input2.harness.suite.globalSetups.map(rel) } : void 0;
       enriched = await (input2.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...suite ? { suite } : {} });
     } catch {
@@ -1532,8 +1539,8 @@ async function prepareImpact(input2, log = say2) {
       const result = c.admission.includes("middleware") || c.admission.includes("proxy") ? ` (${c.admission.join(", ")}: no closures)` : c.closureBudgetExceeded ? " (over budget: no closures)" : c.admission.length > 0 ? ` (admission: ${c.admission.join(", ")})` : "";
       log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
       if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
-      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: the environment can't be bound`);
-      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic[0]}: the environment can't be bound`);
+      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: those reads aren't bound`);
+      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic.length} file(s), such as ${enriched.harness.dynamic[0]}: those reads aren't bound`);
     }
   }
   const harnessInput = input2.harness && enriched ? { ...harnessInputOf(input2.harness, enriched, (file) => (0, import_node_fs3.readFileSync)(import_node_path7.default.join(repoRootAbs, ...file.split("/")), "utf8")), matrix: { ...input2.harness.matrix, leg: input2.leg } } : null;
@@ -3107,7 +3114,7 @@ async function runReport(env, peeps) {
     const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
     if (earlyAmbient && !server) await earlyAmbient;
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
-    const bounds = wantsV3 ? boundsOf(env, specFiles) : void 0;
+    const bounds = wantsV3 ? boundsOf(env, specFiles, list) : void 0;
     const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {} } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
@@ -3270,15 +3277,26 @@ function unionBounds(results) {
   }
   return out;
 }
-async function boundsOf(env, specFiles) {
-  const appRoot = import_node_path16.default.relative(env.workspace, env.workingDirectory).split(import_node_path16.default.sep).join("/");
+function boundsRequestOf(env, specFiles, list, files) {
+  const rel = (file) => import_node_path16.default.relative(env.workspace, file).split(import_node_path16.default.sep).join("/");
+  const appRoot = rel(env.workingDirectory);
+  const hooks = [...list.config.globalSetups ?? [], ...list.config.globalTeardowns ?? []];
+  return {
+    kind: "testBounds",
+    root: env.workspace,
+    specs: specFiles,
+    appRoots: [appRoot === "" || appRoot === "." ? "" : appRoot],
+    files,
+    globalSetups: hooks.map(rel),
+    // Hooks the --list couldn't list while the config names one: what they do is unknown.
+    ...list.config.globalSetups === void 0 && (list.config.globalSetup || list.config.globalTeardown) ? { hooksUnread: true } : {},
+    ...list.config.configFile ? { config: rel(list.config.configFile) } : {}
+  };
+}
+async function boundsOf(env, specFiles, list) {
   const files = await localRepository(env.workspace).then((repo) => repo.git("ls-files", "-z")).then((out) => out.split("\0").filter(Boolean)).catch(() => null);
   if (!files) return null;
-  const answer = await runBundled(
-    import_node_path16.default.join(__dirname, "reach.js"),
-    { kind: "testBounds", root: env.workspace, specs: specFiles, appRoots: [appRoot === "." ? "" : appRoot], files },
-    BOUNDS_BUDGET_MS
-  ).catch(() => null);
+  const answer = await runBundled(import_node_path16.default.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
   if (!answer || answer === "timeout") return null;
   return { byLocation: unionBounds(answer.results), routes: answer.routes };
 }

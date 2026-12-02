@@ -19,7 +19,7 @@ type Input =
   | { kind: "testSources"; root: string; specs: string[]; globalSetups: string[]; deadlineMs: number }
   | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string }
   /** PQA-3201 A4: what each test can observe (A5, A6), and every route, for attribution. */
-  | { kind: "testBounds"; root: string; specs: string[]; appRoots: string[]; files?: string[] }
+  | { kind: "testBounds"; root: string; specs: string[]; appRoots: string[]; files?: string[]; globalSetups?: string[]; config?: string; hooksUnread?: boolean }
   | {
       /** PQA-3201 A2: the v3 enrichment, in its own process after the fingerprint (`evidence/enrich.ts`). */
       kind: "enrich";
@@ -58,7 +58,7 @@ if (input.kind === "fingerprint") {
 } else if (input.kind === "testBounds") {
   // The tracked tree only: an untracked file the run left behind is no part of what was tested.
   const files = input.files ?? listFiles(input.root, () => {});
-  process.stdout.write(JSON.stringify(testBoundsWithRoutes({ files, read, specs: input.specs, appRoots: input.appRoots })));
+  process.stdout.write(JSON.stringify(testBoundsWithRoutes({ files, read, specs: input.specs, appRoots: input.appRoots, globalSetups: input.globalSetups, config: input.config, hooksUnread: input.hooksUnread })));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

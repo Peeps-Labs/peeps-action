@@ -128,7 +128,7 @@ test("envNamesIn reads the syntax: comments, strings and obj.process.env name no
   assert.deepEqual(envNamesIn(`const a = process.env [ "REAL" ]; const b = process.env?.OPT;\n// process.env.IN_COMMENT\nconst s = "process.env.IN_STRING"; const o = obj.process.env.OTHER;`), { names: ["OPT", "REAL"], dynamic: false });
 });
 
-test("whole-environment reads can't be bound by names: parse(process.env), a spread, a rest, env from node:process (review opus #4)", () => {
+test("whole-environment reads are dynamic (logged, naming nothing): parse(process.env), a spread, a rest, env from node:process (review opus #4)", () => {
   for (const text of [
     "schema.parse(process.env);",
     "createEnv({ runtimeEnv: process.env });",
@@ -138,4 +138,65 @@ test("whole-environment reads can't be bound by names: parse(process.env), a spr
   ]) assert.equal(envNamesIn(text).dynamic, true, text);
   assert.deepEqual(envNamesIn('import { env } from "node:process";\nconst x = env.FROM_PROCESS;'), { names: ["FROM_PROCESS"], dynamic: false });
   assert.deepEqual(envNamesIn("const { A, B: b } = process.env;"), { names: ["A", "B"], dynamic: false });
+});
+
+test("process.env[name] over a constant list of names contributes those names: .filter/.map/.some callbacks and for-of (BUILD-PLAN §10, Fable A2 blocking 2)", () => {
+  assert.deepEqual(envNamesIn(`const MAIL_PROVIDER_ENV = ["POSTMARK_API_TOKEN", "MAILOSAUR_API_KEY"] as const;\nexport const configured = MAIL_PROVIDER_ENV.filter((name) => process.env[name]);`), { names: ["MAILOSAUR_API_KEY", "POSTMARK_API_TOKEN"], dynamic: false });
+  assert.deepEqual(envNamesIn(`const NAMES = ["A", "B"];\nfor (const n of NAMES) console.log(process.env[n]);`), { names: ["A", "B"], dynamic: false });
+  assert.deepEqual(envNamesIn(`const KEY = "ONE";\nconst v = process.env[KEY];`), { names: ["ONE"], dynamic: false });
+  assert.deepEqual(envNamesIn(`const NAMES = ["A", "B"] as const;\nconst all = NAMES.map(function (n) { return process.env[n]; });`), { names: ["A", "B"], dynamic: false });
+  // Not a constant list: still dynamic, logged, contributing nothing.
+  for (const text of [
+    `export function read(name: string) { const value = process.env[name]; return value; }`,
+    `let NAMES = ["A"]; NAMES.push(other); NAMES.filter((n) => process.env[n]);`,
+    `const NAMES = ["A", other]; NAMES.filter((n) => process.env[n]);`,
+    `const NAMES = ["A"]; NAMES.filter((n) => { n = x; return process.env[n]; });`,
+  ]) assert.equal(envNamesIn(text).dynamic, true, text);
+});
+
+test("a whole or dynamic environment read contributes nothing and is logged; it never makes the environment unreadable (BUILD-PLAN §10, Fable A2 blocking 2)", () => {
+  const { harnessInputOf } = require("../src/evidence/job") as typeof import("../src/evidence/job");
+  const job = { appStart: null, extraEnv: [], env: { BENCH_URL: "http://x", WHOLE: "1" }, suite: { config: "c.ts", specs: [], globalSetups: [] }, matrix: { leg: "e2e", values: null } };
+  const enriched = { closures: {} as never, traceOnly: [], envNames: ["BENCH_URL"], wholeEnv: ["lib/magic-link-delivery.ts"], harness: { fixtures: [], envNames: [], dynamic: ["bench-tests/fixtures.ts"], unreadable: false }, ms: 1 };
+  const got = harnessInputOf(job, enriched, () => "");
+  assert.deepEqual(got.env, { names: ["BENCH_URL"], values: job.env });
+});
+
+test("a constant list imported from another module names its entries; one that module changes or doesn't export as const stays dynamic (the bench's MAIL_PROVIDER_ENV)", () => {
+  const { harnessSources } = require("../src/evidence/harness-sources") as typeof import("../src/evidence/harness-sources");
+  const repo = new Map<string, string>([
+    ["playwright.config.ts", `import { test } from "./tests/fixtures";\nexport default {};`],
+    ["lib/mail-route.ts", `export const MAIL_PROVIDER_ENV = [\n  "POSTMARK_API_TOKEN",\n  "MAILOSAUR_API_KEY",\n] as const;`],
+    ["lib/mutable.ts", `export const LIST = ["A"];\nLIST.push("B");`],
+    ["tests/fixtures.ts", `import { MAIL_PROVIDER_ENV } from "../lib/mail-route";\nimport { LIST } from "../lib/mutable";\nconst mail = MAIL_PROVIDER_ENV.filter((name) => process.env[name]);\nexport const test = base.extend({});`],
+    ["tests/other.ts", `import { LIST } from "../lib/mutable";\nexport const x = LIST.filter((n) => process.env[n]);`],
+  ]);
+  const read = (file: string) => {
+    const text = repo.get(file);
+    if (text === undefined) throw new Error(`no ${file}`);
+    return text;
+  };
+  const got = harnessSources({ files: [...repo.keys()], read, config: "playwright.config.ts", specs: [], globalSetups: ["tests/other.ts"] });
+  assert.deepEqual(got.envNames, ["MAILOSAUR_API_KEY", "POSTMARK_API_TOKEN"]);
+  assert.deepEqual(got.dynamic, ["tests/other.ts"]);
+});
+
+test("a spec, config or global setup missing from the repository listing makes the suite unreadable, never an empty fixtures list (Fable A2 #6)", () => {
+  const { harnessSources } = require("../src/evidence/harness-sources") as typeof import("../src/evidence/harness-sources");
+  const repo = new Map<string, string>([
+    ["playwright.config.ts", "export default {};"],
+    ["tests/a.spec.ts", `import { test } from "@playwright/test";`],
+    ["untracked.config.ts", "export default {};"],
+  ]);
+  const read = (file: string) => {
+    const text = repo.get(file);
+    if (text === undefined) throw new Error(`no ${file}`);
+    return text;
+  };
+  const files = ["playwright.config.ts", "tests/a.spec.ts"];
+  const ok = harnessSources({ files, read, config: "playwright.config.ts", specs: ["tests/a.spec.ts"], globalSetups: [] });
+  assert.deepEqual([ok.unreadable, ok.fixtures], [false, []]);
+  assert.equal(harnessSources({ files, read, config: "playwright.config.ts", specs: ["../outside/a.spec.ts"], globalSetups: [] }).unreadable, true, "a spec outside the listing");
+  assert.equal(harnessSources({ files, read, config: "untracked.config.ts", specs: [], globalSetups: [] }).unreadable, true, "a config outside the listing");
+  assert.equal(harnessSources({ files, read, config: "playwright.config.ts", specs: [], globalSetups: ["setup.ts"] }).unreadable, true, "a global setup that can't be read");
 });

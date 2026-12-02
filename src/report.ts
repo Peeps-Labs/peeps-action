@@ -216,7 +216,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // PQA-3201 A4: the tests' bounds, read now, from the tracked tree as it is before any test
     // runs (review sol 13), and only when some project reads v3 and this action writes it.
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
-    const bounds = wantsV3 ? boundsOf(env, specFiles) : undefined;
+    const bounds = wantsV3 ? boundsOf(env, specFiles, list) : undefined;
     const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}), ...(bounds ? { bounds } : {}) } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
@@ -460,19 +460,36 @@ export function unionBounds(results: Array<{ file: string; line: number; bound: 
   return out;
 }
 
-async function boundsOf(env: RunnerEnv, specFiles: string[]): Promise<TestBounds | null> {
-  const appRoot = path.relative(env.workspace, env.workingDirectory).split(path.sep).join("/");
+/**
+ * What the scanner reads for the tests' bounds: the specs, the app's root (where the build
+ * lives, as the fingerprint's), the tracked files, every global setup and teardown (their work
+ * is in every bound) and the config (a host header it sends), all workspace-relative.
+ */
+export function boundsRequestOf(env: RunnerEnv, specFiles: string[], list: PlaywrightList, files: string[]) {
+  const rel = (file: string) => path.relative(env.workspace, file).split(path.sep).join("/");
+  const appRoot = rel(env.workingDirectory);
+  const hooks = [...(list.config.globalSetups ?? []), ...(list.config.globalTeardowns ?? [])];
+  return {
+    kind: "testBounds" as const,
+    root: env.workspace,
+    specs: specFiles,
+    appRoots: [appRoot === "" || appRoot === "." ? "" : appRoot],
+    files,
+    globalSetups: hooks.map(rel),
+    // Hooks the --list couldn't list while the config names one: what they do is unknown.
+    ...(list.config.globalSetups === undefined && (list.config.globalSetup || list.config.globalTeardown) ? { hooksUnread: true } : {}),
+    ...(list.config.configFile ? { config: rel(list.config.configFile) } : {}),
+  };
+}
+
+async function boundsOf(env: RunnerEnv, specFiles: string[], list: PlaywrightList): Promise<TestBounds | null> {
   // The tracked files as they are now, before the tests: what the run executes (review sol 13).
   const files = await localRepository(env.workspace)
     .then((repo) => repo.git("ls-files", "-z"))
     .then((out) => out.split("\0").filter(Boolean))
     .catch(() => null);
   if (!files) return null;
-  const answer = await runBundled<{ results: TestBoundResult[]; routes: string[] }>(
-    path.join(__dirname, "reach.js"),
-    { kind: "testBounds", root: env.workspace, specs: specFiles, appRoots: [appRoot === "." ? "" : appRoot], files },
-    BOUNDS_BUDGET_MS,
-  ).catch(() => null);
+  const answer = await runBundled<{ results: TestBoundResult[]; routes: string[] }>(path.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
   if (!answer || answer === "timeout") return null;
   return { byLocation: unionBounds(answer.results), routes: answer.routes };
 }

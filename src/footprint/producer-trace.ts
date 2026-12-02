@@ -26,20 +26,34 @@ export type PValue =
   | { kind: "str"; text: string }
   | { kind: "obj"; node: ts.ObjectLiteralExpression; ctx: Ctx }
   | { kind: "arr"; node: ts.ArrayLiteralExpression; ctx: Ctx }
-  | { kind: "store"; module: string; key: "element" | "holder" }
-  | { kind: "unknown"; parent?: boolean };
+  /** An array the trace built (`A.concat(B)`): its elements, already read. */
+  | { kind: "list"; items: PValue[] }
+  /** A store, by the identity that makes it (`file#name`): a module's `new Map()`, or a function's opaque result (review A6-2). */
+  | { kind: "store"; maker: string; key: "root" | "holder" | "element" }
+  /** `madeBy`: the function whose result it is, a store's identity if it is read like one. */
+  | { kind: "unknown"; parent?: boolean; madeBy?: string };
 
 interface Ctx {
   file: string;
   /** Names bound in this call: parameters to arguments, locals to their initialisers. */
-  names: Map<string, { expr: ts.Expression; ctx: Ctx } | { values: PValue[] }>;
+  names: Map<string, Binding>;
   parent: Ctx | null;
   /** The function being evaluated: an unbound parameter of it reads its callers. */
   fn: ts.FunctionLikeDeclaration | null;
   depth: number;
 }
 
+type Binding = { expr: ts.Expression; ctx: Ctx } | { values: PValue[] } | { exprs: ts.Expression[]; ctx: Ctx };
+
+/**
+ * A proven origin: `${origin}` (a URL's or request's `.origin`), or a scheme and host however
+ * built (`${proto}://${host}`, `${url.protocol}//${host}`, `https://h`). A leading value without `://` is not one: it can
+ * carry a path prefix (`${process.env.PUBLIC_BASE}/a`, review sol 8).
+ */
+export const PROVEN_ORIGIN = /^(?:\$\{origin\}|(?:\$\{x\}:?|[a-zA-Z][\w+.-]*:)\/\/[^/]*)+(?=\/|$)/;
+
 const MAX = 64;
+const MAX_ACTIVE = 200;
 const HOST_HEADERS = /^(?:x-forwarded-host|x-forwarded-proto|forwarded|host)$/i;
 const MAX_DEPTH = 8;
 const UNKNOWN: PValue = { kind: "unknown" };
@@ -137,25 +151,44 @@ export class Producers {
     if (!fn.body) return [UNKNOWN];
     if (!ts.isBlock(fn.body)) return this.evaluate(fn.body, ctx);
     const out: PValue[] = [];
+    // Declarations first, so a return reads locals declared after it in another branch too.
+    declareLocals(fn.body, ctx);
     const visit = (node: ts.Node): void => {
       if (ts.isFunctionLike(node) && node !== fn) return;
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) ctx.names.set(node.name.text, { expr: node.initializer, ctx });
       if (ts.isReturnStatement(node) && node.expression) out.push(...this.evaluate(node.expression, ctx));
       ts.forEachChild(node, visit);
     };
-    // Declarations first, so a return reads locals declared after it in another branch too.
-    const declare = (node: ts.Node): void => {
-      if (ts.isFunctionLike(node) && node !== fn) return;
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) ctx.names.set(node.name.text, { expr: node.initializer, ctx });
-      ts.forEachChild(node, declare);
-    };
-    declare(fn.body);
     visit(fn.body);
     return cap(out);
   }
 
   /** What a function call returns, its parameters bound to the arguments. */
   private call(fn: ts.FunctionLikeDeclaration, file: string, args: readonly ts.Expression[], caller: Ctx): PValue[] {
+    const name = functionName(fn);
+    const made = this.callInner(fn, file, args, caller);
+    if (!name || fn.getSourceFile().fileName !== file) return made;
+    const own = `${file}#${name}`;
+    // An opaque result of a named function: a store by that identity, if it is read like one. A wrapper
+    // over a keyed registry (`inbox() { return processState("fake-inbox", …) }`) is the identity when
+    // no other call of the registry can name the same key.
+    return made.map((v) => (v.kind !== "unknown" || v.parent ? v : !v.madeBy || this.keyedBy(fn, v.madeBy) ? { kind: "unknown", madeBy: own } : v));
+  }
+
+  /** `fn` only returns `registry("<key>", …)`, and no other call of the registry passes that key or a computed one. */
+  private keyedBy(fn: ts.FunctionLikeDeclaration, registry: string): boolean {
+    const [file, name] = registry.split("#") as [string, string];
+    const decl = this.declared(file, name);
+    if (!decl?.fn || !fn.body) return false;
+    const returned = ts.isBlock(fn.body) ? (fn.body.statements.length === 1 && ts.isReturnStatement(fn.body.statements[0]!) ? fn.body.statements[0].expression : undefined) : fn.body;
+    const call = returned ? unwrapExpr(returned) : undefined;
+    if (!call || !ts.isCallExpression(call) || !call.arguments[0] || !ts.isStringLiteralLike(call.arguments[0])) return false;
+    const key = call.arguments[0].text;
+    const sites = this.callSites(decl.fn, file, name);
+    if (sites === null) return false;
+    return sites.every((site) => site === call || (site.arguments[0] !== undefined && ts.isStringLiteralLike(site.arguments[0]) && site.arguments[0].text !== key));
+  }
+
+  private callInner(fn: ts.FunctionLikeDeclaration, file: string, args: readonly ts.Expression[], caller: Ctx): PValue[] {
     if (caller.depth >= MAX_DEPTH) return [UNKNOWN];
     this.touched.add(file);
     const ctx: Ctx = { file, names: new Map(), parent: null, fn, depth: caller.depth + 1 };
@@ -201,7 +234,7 @@ export class Producers {
         }
         // A body without the field gives the test nothing to follow there.
         void found;
-      } else if (v.kind === "store") out.push(...this.storeField(v.module, name));
+      } else if (v.kind === "store") out.push(...this.storeField(v.maker, name));
       else out.push(UNKNOWN);
     }
     return cap(out);
@@ -212,81 +245,275 @@ export class Producers {
     const out: PValue[] = [];
     for (const v of values) {
       if (v.kind === "arr") {
-        for (const e of v.node.elements) {
-          if (ts.isSpreadElement(e)) out.push(...this.elements(this.evaluate(e.expression, v.ctx)));
-          else out.push(...this.evaluate(e, v.ctx));
+        // An array spreading itself (`rows = [...rows]`): its elements are a fixed point the trace doesn't compute.
+        if (this.inElements.has(v.node)) {
+          out.push(UNKNOWN);
+          continue;
         }
-      } else if (v.kind === "store") out.push({ kind: "store", module: v.module, key: "element" });
+        this.inElements.add(v.node);
+        try {
+          for (const e of v.node.elements) {
+            if (ts.isSpreadElement(e)) out.push(...this.elements(this.evaluate(e.expression, v.ctx)));
+            else out.push(...this.evaluate(e, v.ctx));
+          }
+        } finally {
+          this.inElements.delete(v.node);
+        }
+      } else if (v.kind === "list") out.push(...v.items);
+      else if (v.kind === "store") out.push({ kind: "store", maker: v.maker, key: "element" });
       else out.push(UNKNOWN);
     }
     return cap(out);
   }
 
-  /** The two-hop store: a field as every writer in the store's module put it. */
-  private storeField(module: string, name: string): PValue[] {
-    const source = this.source(module);
-    if (!source) return [UNKNOWN];
-    this.touched.add(module);
-    const out: PValue[] = [];
-    const visit = (node: ts.Node, fn: ts.FunctionLikeDeclaration | null): void => {
-      const here = ts.isFunctionLike(node) && (ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node)) ? (node as ts.FunctionLikeDeclaration) : fn;
-      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ["push", "unshift", "set"].includes(node.expression.name.text)) {
-        for (const arg of node.arguments) {
-          if (!ts.isObjectLiteralExpression(arg)) continue;
-          const ctx: Ctx = { file: module, names: new Map(), parent: null, fn: here, depth: 1 };
-          out.push(...this.field([{ kind: "obj", node: arg, ctx }], name));
-        }
-      }
-      ts.forEachChild(node, (child) => visit(child, here));
-    };
-    visit(source, null);
-    return out.length > 0 ? cap(out) : [UNKNOWN];
+  /**
+   * The two-hop store: a field as every writer of the store put it. Writers are found from
+   * the store's identity, along every alias, argument and return it flows through, across
+   * modules; a writer whose value the trace can't read, or a use it can't classify (the store
+   * handed to code it can't read, spliced, reassigned), makes the field unknown (review A6-2).
+   */
+  private storeField(maker: string, name: string): PValue[] {
+    const writers = this.writersOf(maker);
+    if (writers === null) return [UNKNOWN_PARENT];
+    const objects = writers.flatMap((w) => (w.kind === "arr" ? this.elements([w]) : [w]));
+    if (objects.some((v) => v.kind === "unknown")) return [UNKNOWN_PARENT];
+    return cap(this.field(objects.filter((v) => v.kind === "obj"), name));
   }
 
-  /** A parameter nothing bound: the union of what every caller in the app passes it. */
-  private callers(fn: ts.FunctionLikeDeclaration, file: string, index: number, depth: number): PValue[] {
-    const name = functionName(fn);
-    if (!name || depth >= MAX_DEPTH) return [UNKNOWN];
+  private writers = new Map<string, PValue[] | null>();
+
+  /** Every value written into a store, or null when a use can't be classified. */
+  writersOf(maker: string): PValue[] | null {
+    if (this.writers.has(maker)) return this.writers.get(maker)!;
+    this.writers.set(maker, []);
+    const [file, name] = maker.split("#") as [string, string];
     const out: PValue[] = [];
+    let unknown = false;
+    const seen = new Set<ts.Node>();
+    const flows = new Set<ts.FunctionLikeDeclaration>();
+    // Each place the store is: a use of it, classified.
+    const use = (node: ts.Expression, depth: number): void => {
+      if (unknown || seen.has(node)) return;
+      seen.add(node);
+      if (depth > MAX_DEPTH * 2) {
+        unknown = true;
+        return;
+      }
+      const parent = node.parent;
+      const where = node.getSourceFile().fileName;
+      if (ts.isParenthesizedExpression(parent) || ts.isAwaitExpression(parent) || ts.isNonNullExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) return use(parent, depth);
+      // `box.get(k) ?? []`: the value is the store or a fresh one.
+      if (ts.isBinaryExpression(parent) && (parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return use(parent, depth);
+      if (ts.isConditionalExpression(parent) && parent.condition !== node) return use(parent, depth);
+      if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name)) {
+        for (const ref of references(scopeOfDeclaration(parent), parent.name.text, parent.name)) use(ref, depth + 1);
+        return;
+      }
+      if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
+        const method = parent.name.text;
+        const call = parent.parent;
+        if (ts.isCallExpression(call) && call.expression === parent) {
+          if (method === "get") return use(call, depth + 1);
+          // A copy of its elements (`(box.get(k) ?? []).filter(…)`): what is pushed into it may be written back.
+          if (COPIES.has(method)) return use(call, depth + 1);
+          if (method === "set" || method === "push" || method === "unshift") {
+            for (const arg of method === "set" ? call.arguments.slice(1) : call.arguments) {
+              const values = ts.isSpreadElement(arg) ? this.elements(this.evaluate(arg.expression, this.contextIn(where, arg))) : this.evaluate(arg, this.contextIn(where, arg));
+              for (const v of values) {
+                // Its own holder written back (`box.set(k, kept)`) adds nothing: what was pushed into it is seen there.
+                if (v.kind === "store") continue;
+                if (v.kind === "unknown") unknown = true;
+                else out.push(v);
+              }
+            }
+            return;
+          }
+          if (STORE_READS.has(method)) return;
+          unknown = true;
+          return;
+        }
+        // `.length`, `.size`: reads. A write to one of its fields: unclassified.
+        if (ts.isBinaryExpression(call) && call.left === parent && isAssignment(call)) unknown = true;
+        return;
+      }
+      if (ts.isElementAccessExpression(parent) && parent.expression === node) {
+        if (ts.isBinaryExpression(parent.parent) && parent.parent.left === parent && isAssignment(parent.parent)) unknown = true;
+        return;
+      }
+      if (ts.isForOfStatement(parent) && parent.expression === node) return;
+      // Into a response body or another literal: read there (a limit: a module that mutates what it receives in a literal isn't seen).
+      if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isArrayLiteralExpression(parent)) return;
+      if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
+        const callee = parent.expression;
+        if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && PURE_RECEIVERS.has(callee.expression.text)) return;
+        // Handed to a method that only reads or copies its arguments (`A.concat(B)`): read there.
+        if (ts.isPropertyAccessExpression(callee) && (COPIES.has(callee.name.text) || STORE_READS.has(callee.name.text))) return;
+        // Written back into the same store (`box.set(k, kept)`): its contents are what is pushed into it, seen there.
+        if (ts.isPropertyAccessExpression(callee) && ["set", "push", "unshift"].includes(callee.name.text)) {
+          const into = this.evaluate(callee.expression, this.contextIn(where, parent));
+          if (into.length > 0 && into.every((v) => (v.kind === "store" && v.maker === maker) || (v.kind === "unknown" && v.madeBy === maker))) return;
+        }
+        const fn = ts.isIdentifier(callee) ? this.functionAt(where, callee.text) : null;
+        if (!fn) {
+          unknown = true;
+          return;
+        }
+        const param = fn.fn.parameters[parent.arguments.indexOf(node)];
+        if (!param || !ts.isIdentifier(param.name) || !fn.fn.body) {
+          unknown = true;
+          return;
+        }
+        for (const ref of references(fn.fn.body, param.name.text)) use(ref, depth + 1);
+        return;
+      }
+      // Returned: wherever its function is called, the store is.
+      if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === node)) {
+        const fn = ts.isReturnStatement(parent) ? enclosingFunction(parent) : parent;
+        const fnName = fn ? functionName(fn) : null;
+        if (!fn || !fnName) {
+          unknown = true;
+          return;
+        }
+        if (flows.has(fn)) return;
+        flows.add(fn);
+        const sites = this.callSites(fn, fn.getSourceFile().fileName, fnName);
+        if (sites === null) unknown = true;
+        else for (const site of sites) use(site, depth + 1);
+        return;
+      }
+      if (ts.isExpressionStatement(parent)) return;
+      unknown = true;
+    };
+    const decl = this.declared(file, name);
+    if (decl?.fn) {
+      // A function's opaque result: every call of it.
+      const sites = this.callSites(decl.fn, file, name);
+      if (sites === null) unknown = true;
+      else for (const site of sites) use(site, 0);
+    } else {
+      // A module's store: every reference to it, here and in its importers.
+      const refs = this.referencesAcross(file, name);
+      if (refs === null) unknown = true;
+      else for (const ref of refs) use(ref, 0);
+    }
+    const result = unknown ? null : cap(out);
+    this.writers.set(maker, result);
+    return result;
+  }
+
+  /** A function declared at the top of `file` (or imported there) under a local name. */
+  private functionAt(file: string, local: string): { fn: ts.FunctionLikeDeclaration; file: string } | null {
+    const decl = this.declared(file, local);
+    if (decl?.fn) return { fn: decl.fn, file };
+    const from = this.imported(file, local);
+    if (!from) return null;
+    const target = this.declared(from.file, from.name);
+    return target?.fn ? { fn: target.fn, file: from.file } : null;
+  }
+
+  /** Every call of a function across the app; null when one of its references isn't a direct call (review A6-1). */
+  callSites(fn: ts.FunctionLikeDeclaration, file: string, name: string): ts.CallExpression[] | null {
+    const refs = this.referencesAcross(file, name, fn);
+    if (refs === null) return null;
+    const out: ts.CallExpression[] = [];
+    for (const ref of refs) {
+      const parent = ref.parent;
+      if (ts.isCallExpression(parent) && parent.expression === ref) out.push(parent);
+      else return null;
+    }
+    return out;
+  }
+
+  /**
+   * Every reference to a top-level name of `file`, in it and in every module that imports it
+   * directly; null when another module can reach it in a way the trace doesn't read: a barrel,
+   * a namespace import, `require`.
+   */
+  private referencesAcross(file: string, name: string, fn?: ts.FunctionLikeDeclaration): ts.Identifier[] | null {
+    const key = `${file}#${name}`;
+    if (this.refCache.has(key)) return this.refCache.get(key)!;
+    const found = this.referencesAcrossUncached(file, name, fn);
+    this.refCache.set(key, found);
+    return found;
+  }
+
+  private refCache = new Map<string, ts.Identifier[] | null>();
+
+  private referencesAcrossUncached(file: string, name: string, fn?: ts.FunctionLikeDeclaration): ts.Identifier[] | null {
+    const out: ts.Identifier[] = [];
+    const isDefault = !!fn && ts.isFunctionDeclaration(fn) && !!ts.getModifiers(fn)?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
     for (const other of this.files) {
       if (!/\.[cm]?[jt]sx?$/.test(other) || other.includes("node_modules/")) continue;
       const source = this.source(other);
       if (!source || !source.text.includes(name)) continue;
-      const local = other === file ? name : this.localNameOf(other, file, name);
-      if (!local) continue;
-      const visit = (node: ts.Node): void => {
-        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === local) {
-          const arg = node.arguments[index];
-          const enclosing = enclosingFunction(node);
-          const ctx: Ctx = { file: other, names: new Map(), parent: null, fn: enclosing, depth: depth + 1 };
-          if (enclosing?.body) declareLocals(enclosing.body, ctx);
-          else declareLocals(source, ctx);
-          const param = fn.parameters[index];
-          out.push(...(arg ? this.evaluate(arg, ctx) : param?.initializer ? this.evaluate(param.initializer, { file, names: new Map(), parent: null, fn, depth: depth + 1 }) : [UNKNOWN]));
+      if (other === file) {
+        out.push(...references(source, name));
+        continue;
+      }
+      const locals: string[] = [];
+      for (const statement of source.statements) {
+        const spec = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null;
+        if (!spec) continue;
+        const target = this.resolver.resolve(other, spec);
+        if (ts.isExportDeclaration(statement)) {
+          // A barrel re-exporting it: its importers are out of the trace's reach.
+          if (target === file && (!statement.exportClause || (ts.isNamedExports(statement.exportClause) && statement.exportClause.elements.some((el) => (el.propertyName ?? el.name).text === name)))) return null;
+          continue;
         }
-        ts.forEachChild(node, visit);
-      };
-      visit(source);
+        const clause = (statement as ts.ImportDeclaration).importClause;
+        const bindings = clause?.namedBindings;
+        if (target === file) {
+          if (bindings && ts.isNamespaceImport(bindings) && source.text.includes(name)) return null;
+          if (isDefault && clause?.name) locals.push(clause.name.text);
+          if (bindings && ts.isNamedImports(bindings)) for (const el of bindings.elements) if ((el.propertyName ?? el.name).text === name) locals.push(el.name.text);
+        } else if (bindings && ts.isNamedImports(bindings) && bindings.elements.some((el) => (el.propertyName ?? el.name).text === name) && target && !this.declared(target, name)) {
+          // The same name from a module that doesn't declare it: through a barrel, perhaps this one.
+          return null;
+        }
+      }
+      if (new RegExp(`require\\s*\\(|import\\s*\\(`).test(source.text) && source.text.includes(name) && [...source.text.matchAll(/(?:require|import)\s*\(\s*["']([^"']+)["']/g)].some((m) => this.resolver.resolve(other, m[1]!) === file)) return null;
+      for (const local of locals) out.push(...references(source, local));
     }
-    return out.length > 0 ? cap(out) : [UNKNOWN];
+    return out;
   }
 
-  /** The name `other` imports `name` from `file` under, or null. */
-  private localNameOf(other: string, file: string, name: string): string | null {
-    const source = this.source(other);
-    if (!source) return null;
-    for (const statement of source.statements) {
-      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-      if (this.resolver.resolve(other, statement.moduleSpecifier.text) !== file) continue;
-      const bindings = statement.importClause?.namedBindings;
-      if (bindings && ts.isNamedImports(bindings)) for (const el of bindings.elements) if ((el.propertyName ?? el.name).text === name) return el.name.text;
+  /** A parameter nothing bound: the union of what every call in the app passes it; unknown unless every reference is a direct call (review A6-1). */
+  private callers(fn: ts.FunctionLikeDeclaration, file: string, index: number, depth: number): PValue[] {
+    const name = functionName(fn);
+    if (!name || depth >= MAX_DEPTH) return [UNKNOWN];
+    const sites = this.callSites(fn, file, name);
+    if (sites === null || sites.length === 0) return [UNKNOWN];
+    const out: PValue[] = [];
+    for (const call of sites) {
+      const other = call.getSourceFile().fileName;
+      // The caller is evidence for the value: a producer of what the test follows (review sol 9).
+      this.touched.add(other);
+      const arg = call.arguments[index];
+      if (arg && ts.isSpreadElement(arg)) return [UNKNOWN];
+      const enclosing = enclosingFunction(call);
+      const ctx: Ctx = { file: other, names: new Map(), parent: null, fn: enclosing, depth: depth + 1 };
+      declareLocals(enclosing?.body ?? call.getSourceFile(), ctx);
+      const param = fn.parameters[index];
+      out.push(...(arg ? this.evaluate(arg, ctx) : param?.initializer ? this.evaluate(param.initializer, { file, names: new Map(), parent: null, fn, depth: depth + 1 }) : [UNKNOWN]));
     }
-    return null;
+    return cap(out);
   }
 
   /** The possibilities of an expression. */
   evaluate(node: ts.Expression, ctx: Ctx): PValue[] {
-    if (ctx.depth > MAX_DEPTH + 4) return [UNKNOWN];
+    if (ctx.depth > MAX_DEPTH + 4 || this.active > MAX_ACTIVE) return [UNKNOWN];
+    this.active += 1;
+    try {
+      return this.evaluateInner(node, ctx);
+    } finally {
+      this.active -= 1;
+    }
+  }
+
+  /** Evaluations in progress: a store's writers or a caller read in a fresh context can loop back; past the bound, unknown. */
+  private active = 0;
+
+  private evaluateInner(node: ts.Expression, ctx: Ctx): PValue[] {
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node) || ts.isSatisfiesExpression(node)) return this.evaluate(node.expression, ctx);
     if (ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)) return [{ kind: "str", text: node.text }];
     // No value: nothing for a test to follow.
@@ -295,7 +522,9 @@ export class Producers {
       let acc = [node.head.text];
       for (const span of node.templateSpans) {
         const parts = this.evaluate(span.expression, ctx).map((v) => (v.kind === "str" ? v.text : "${x}"));
-        acc = acc.flatMap((a) => [...new Set(parts)].map((p) => a + p + span.literal.text)).slice(0, MAX);
+        acc = acc.flatMap((a) => [...new Set(parts)].map((p) => a + p + span.literal.text));
+        // Past the cap the value is unknown, never its first 64 (review A6-3).
+        if (acc.length > MAX) return [UNKNOWN];
       }
       return acc.map((text) => ({ kind: "str", text }));
     }
@@ -308,13 +537,23 @@ export class Producers {
       if (op === ts.SyntaxKind.PlusToken) {
         const l = this.evaluate(node.left, ctx).map((v) => (v.kind === "str" ? v.text : "${x}"));
         const r = this.evaluate(node.right, ctx).map((v) => (v.kind === "str" ? v.text : "${x}"));
-        return l.flatMap((a) => r.map((b) => ({ kind: "str" as const, text: a + b }))).slice(0, MAX);
+        return cap(l.flatMap((a) => r.map((b) => ({ kind: "str" as const, text: a + b }))));
       }
       return [UNKNOWN];
     }
     if (ts.isIdentifier(node)) return this.name(node.text, ctx);
+    // A URL's or request's origin: proven an origin, and derived from the request's Host (review A6-4, sol 8).
+    if (ts.isPropertyAccessExpression(node) && (node.name.text === "origin" || node.name.text === "host" || node.name.text === "hostname")) {
+      this.hostRead = true;
+      return node.name.text === "origin" ? [{ kind: "str", text: "${origin}" }] : [UNKNOWN];
+    }
     if (ts.isPropertyAccessExpression(node)) return this.field(this.evaluate(node.expression, ctx), node.name.text);
     if (ts.isElementAccessExpression(node)) {
+      // `req.headers["host"]`: the producing request's host (review A6-4).
+      if (ts.isStringLiteralLike(node.argumentExpression) && HOST_HEADERS.test(node.argumentExpression.text)) {
+        this.hostRead = true;
+        return [UNKNOWN];
+      }
       const of = this.evaluate(node.expression, ctx);
       if (ts.isNumericLiteral(node.argumentExpression)) return this.elements(of);
       if (ts.isStringLiteralLike(node.argumentExpression)) return this.field(of, node.argumentExpression.text);
@@ -333,7 +572,7 @@ export class Producers {
       // A JSON response's body.
       if (method === "json" && ts.isIdentifier(object) && (object.text === "NextResponse" || object.text === "Response")) return node.arguments[0] ? this.evaluate(node.arguments[0], ctx) : [UNKNOWN];
       // `req.headers.get("x-forwarded-host")`: the origin is whatever the producing request said.
-      if (method === "get" && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) && HOST_HEADERS.test(node.arguments[0].text)) {
+      if (method === "get" && node.arguments[0] && this.evaluate(node.arguments[0], ctx).some((v) => v.kind === "str" && HOST_HEADERS.test(v.text))) {
         this.hostRead = true;
         return [UNKNOWN];
       }
@@ -345,11 +584,20 @@ export class Producers {
         const seed = node.arguments[1]!;
         return cap([...this.elements(this.evaluate(object, ctx)), ...this.evaluate(seed, ctx)]);
       }
-      if (["filter", "slice", "sort", "reverse", "concat", "toSorted"].includes(method)) return this.evaluate(object, ctx);
-      // A store read back: `box.get(k)` holds whatever the module's writers put there.
-      if (method === "get" && ts.isIdentifier(object)) {
+      if (["filter", "slice", "sort", "reverse", "toSorted"].includes(method)) return this.evaluate(object, ctx);
+      // `A.concat(B, c)`: A's elements and every argument's (review A6-3).
+      if (method === "concat") {
+        const parts = [...this.elements(this.evaluate(object, ctx)), ...node.arguments.flatMap((a) => {
+          const v = this.evaluate(a, ctx);
+          return v.every((x) => x.kind === "arr" || x.kind === "list" || x.kind === "store") ? this.elements(v) : v;
+        })];
+        return parts.some((v) => v.kind === "unknown") || parts.length > MAX ? [UNKNOWN] : [{ kind: "list", items: parts }];
+      }
+      // A store read back: `box.get(k)` holds whatever its writers put there. Only a store by its identity, never any unknown (review A6-2).
+      if (method === "get") {
         const values = this.evaluate(object, ctx);
-        if (values.some((v) => v.kind === "unknown")) return [{ kind: "store", module: ctx.file, key: "holder" }];
+        const makers = new Set(values.map((v) => (v.kind === "store" ? v.maker : v.kind === "unknown" && v.madeBy ? v.madeBy : "")));
+        if (values.length > 0 && !makers.has("") && makers.size === 1) return [{ kind: "store", maker: [...makers][0]!, key: "holder" }];
       }
       return [UNKNOWN];
     }
@@ -363,12 +611,17 @@ export class Producers {
         const target = this.declared(from.file, from.name);
         if (target?.fn) return this.call(target.fn, from.file, node.arguments, ctx);
       }
-      if (callee.text === "encodeURIComponent" || callee.text === "String") return node.arguments[0] ? this.evaluate(node.arguments[0], ctx) : [UNKNOWN];
+      if (callee.text === "String") return node.arguments[0] ? this.evaluate(node.arguments[0], ctx) : [UNKNOWN];
+      // Encoding keeps a value one segment: one that can hold `/` is another path (review A6-3).
+      if (callee.text === "encodeURIComponent") {
+        const values = node.arguments[0] ? this.evaluate(node.arguments[0], ctx) : [UNKNOWN];
+        return values.some((v) => v.kind !== "str" || /[/?#]/.test(v.text)) ? [UNKNOWN] : values;
+      }
     }
     return [UNKNOWN];
   }
 
-  private lookup(name: string, ctx: Ctx): { expr: ts.Expression; ctx: Ctx } | { values: PValue[] } | undefined {
+  private lookup(name: string, ctx: Ctx): Binding | undefined {
     for (let c: Ctx | null = ctx; c; c = c.parent) {
       const b = c.names.get(name);
       if (b) return b;
@@ -378,7 +631,7 @@ export class Producers {
 
   private name(name: string, ctx: Ctx): PValue[] {
     const b = this.lookup(name, ctx);
-    if (b) return "values" in b ? b.values : this.evaluate(b.expr, b.ctx);
+    if (b) return "values" in b ? b.values : "exprs" in b ? this.unionOf(b) : this.evaluate(b.expr, b.ctx);
     // An unbound parameter of the function being read: what its callers pass.
     const index = ctx.fn?.parameters.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === name) ?? -1;
     // A callback's element: `LIST.map((a) => …)` reads `a` as each element of LIST.
@@ -388,14 +641,46 @@ export class Producers {
     }
     if (ctx.fn && index >= 0) return this.callers(ctx.fn, ctx.file, index, ctx.depth);
     const decl = this.declared(ctx.file, name);
-    if (decl?.init) return this.evaluate(decl.init, { file: ctx.file, names: new Map(), parent: null, fn: null, depth: ctx.depth + 1 });
+    if (decl?.init) return this.moduleValue(ctx.file, name, decl.init, ctx.depth);
     const from = this.imported(ctx.file, name);
     if (from) {
       this.touched.add(from.file);
       const target = this.declared(from.file, from.name);
-      if (target?.init) return this.evaluate(target.init, { file: from.file, names: new Map(), parent: null, fn: null, depth: ctx.depth + 1 });
+      if (target?.init) return this.moduleValue(from.file, from.name, target.init, ctx.depth);
     }
     return [UNKNOWN];
+  }
+
+  /** A module's top-level value: a store when it is a collection something writes into, else its initialiser (review A6-2). */
+  private moduleValue(file: string, name: string, init: ts.Expression, depth: number): PValue[] {
+    const e = unwrapExpr(init);
+    const collection = ts.isArrayLiteralExpression(e) || (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && ["Map", "Set", "WeakMap", "Array"].includes(e.expression.text));
+    const ctx: Ctx = { file, names: new Map(), parent: null, fn: null, depth: depth + 1 };
+    if (!collection) return this.evaluate(init, ctx);
+    const maker = `${file}#${name}`;
+    const writers = this.writersOf(maker);
+    if (writers !== null && writers.length === 0) return ts.isArrayLiteralExpression(e) ? this.evaluate(init, ctx) : [];
+    this.touched.add(file);
+    return [{ kind: "store", maker, key: "root" }];
+  }
+
+  private unions = new WeakMap<object, PValue[]>();
+  private inElements = new Set<ts.Node>();
+  private inUnion = new WeakSet<object>();
+
+  /**
+   * A name's every value, once. A value it is built from itself (`rows = rows.filter(…)`) is
+   * read as unknown, never as nothing: a fixed point the trace doesn't compute.
+   */
+  private unionOf(b: { exprs: ts.Expression[]; ctx: Ctx }): PValue[] {
+    const done = this.unions.get(b);
+    if (done) return done;
+    if (this.inUnion.has(b)) return [UNKNOWN];
+    this.inUnion.add(b);
+    const values = cap(b.exprs.flatMap((e) => this.evaluate(e, b.ctx)));
+    this.inUnion.delete(b);
+    this.unions.set(b, values);
+    return values;
   }
 
   /** A fresh context in `file`, for evaluating an expression found there. */
@@ -434,12 +719,92 @@ function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | null {
   return null;
 }
 
+/**
+ * A body's locals: each name as every value it can hold, its declarations (a shadowed name's
+ * included) and later `name = …` unioned; a compound update, `++` or a write into one of its
+ * fields makes it unknown (review A6-3, A5-3 on the producer side). Wider, never narrower.
+ */
 function declareLocals(body: ts.Node, ctx: Ctx): void {
+  const values = new Map<string, ts.Expression[]>();
+  const unknown = new Set<string>();
+  const assignedOnly = new Set<string>();
+  const add = (name: string, e: ts.Expression) => {
+    let list = values.get(name);
+    if (!list) values.set(name, (list = []));
+    list.push(e);
+  };
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && !ctx.names.has(node.name.text)) ctx.names.set(node.name.text, { expr: node.initializer, ctx });
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) add(node.name.text, node.initializer);
+    if (ts.isBinaryExpression(node) && isAssignment(node)) {
+      if (ts.isIdentifier(node.left)) {
+        if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+          add(node.left.text, node.right);
+          assignedOnly.add(node.left.text);
+        } else unknown.add(node.left.text);
+      } else {
+        const root = rootName(node.left);
+        if (root) unknown.add(root);
+      }
+    }
+    if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+      const root = rootName(node.operand);
+      if (root) unknown.add(root);
+    }
     ts.forEachChild(node, visit);
   };
   visit(body);
+  for (const name of new Set([...values.keys(), ...unknown])) {
+    const bound = ctx.names.has(name);
+    // A parameter reassigned in the body: what the caller passed, or another value. Unknown.
+    if (unknown.has(name) || (bound && assignedOnly.has(name))) ctx.names.set(name, { values: [UNKNOWN] });
+    else if (bound) continue;
+    else {
+      const exprs = values.get(name)!;
+      ctx.names.set(name, exprs.length === 1 ? { expr: exprs[0]!, ctx } : { exprs, ctx });
+    }
+  }
+}
+
+function rootName(node: ts.Expression): string | null {
+  let e = node;
+  while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
+  return ts.isIdentifier(e) ? e.text : null;
+}
+
+const isAssignment = (node: ts.BinaryExpression) => node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+
+const unwrapExpr = (n: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n) ? unwrapExpr(n.expression) : n);
+
+/** Methods that return a copy of a store's elements. */
+const COPIES = new Set(["filter", "slice", "toSorted", "toReversed", "concat", "sort", "reverse"]);
+
+/** Methods that read a store, or remove from it: none adds a value. */
+const STORE_READS = new Set(["concat", "sort", "toSorted", "reverse", "toReversed", "findLastIndex", "lastIndexOf", "get", "has", "find", "findLast", "findIndex", "filter", "at", "slice", "values", "entries", "keys", "forEach", "map", "flatMap", "some", "every", "includes", "indexOf", "reduce", "delete", "clear", "toString", "join"]);
+/** Receivers whose methods read what they're handed and keep nothing. */
+const PURE_RECEIVERS = new Set(["JSON", "NextResponse", "Response", "console", "Object", "Array", "String", "Number", "Math"]);
+
+/** The block, function or file a declaration's name is scoped to. */
+function scopeOfDeclaration(d: ts.VariableDeclaration): ts.Node {
+  for (let n: ts.Node | undefined = d.parent; n; n = n.parent) if (ts.isBlock(n) || ts.isSourceFile(n) || ts.isFunctionLike(n)) return n;
+  return d.getSourceFile();
+}
+
+/** Every identifier in `within` that reads `name`: not a declaration, a property name or an import or export specifier. */
+function references(within: ts.Node, name: string, except?: ts.Node): ts.Identifier[] {
+  const out: ts.Identifier[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === name && node !== except) {
+      const p = node.parent;
+      const declares =
+        (ts.isVariableDeclaration(p) && p.name === node) || (ts.isFunctionDeclaration(p) && p.name === node) || (ts.isParameter(p) && p.name === node) ||
+        (ts.isPropertyAccessExpression(p) && p.name === node) || (ts.isPropertyAssignment(p) && p.name === node) || ts.isImportSpecifier(p) || ts.isImportClause(p) ||
+        ts.isExportSpecifier(p) || ts.isNamespaceImport(p) || (ts.isBindingElement(p) && p.propertyName === node);
+      if (!declares) out.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(within);
+  return out;
 }
 
 /** A reduce callback that only ever returns one of its own parameters: it picks, never builds. */
