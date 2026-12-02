@@ -189,6 +189,24 @@ test("with the writer at 3 and every route's state, the fingerprint goes up as v
   assert.ok(lines.some((line) => /^route evidence: 1 route\(s\), \d+ closure set\(s\), \d+ reference\(s\), \d+ ms/.test(line)), lines.join("\n"));
 });
 
+test("the v3 fingerprint says whether Next itself serves the app: the app-start, else Playwright's one webServer command (all_routes precision, v)", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const { decodePayload } = await import("../src/evidence/codec");
+  const world = async (harness: import("../src/evidence/job").HarnessJob) => {
+    const sink = transport();
+    const lines: string[] = [];
+    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness, states: everyState, writer: 3 }, (line) => lines.push(line));
+    const blob = decodePayload(gunzipSync(sink.sent[0]!.bytes));
+    assert.ok(blob.kind === "fingerprint" && "routes" in blob, lines.join("\n"));
+    return blob.kind === "fingerprint" ? blob.closedWorld : undefined;
+  };
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npx next start -p 3200", readyUrl: "http://localhost:3200" } }), true);
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "next start" }), true, "the action doesn't own the app: Playwright's webServer serves it");
+  assert.equal(await world({ ...HARNESS, appStart: { start: "node server.js", readyUrl: "http://localhost:3000" }, webServer: "next start" }), false, "the app-start is what serves it");
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: null }), false, "nothing known");
+});
+
 test("a route evidence scan that throws or runs out of time still uploads today's fingerprint (review opus #1e)", async (t) => {
   const { app, sha } = await repository(t);
   for (const enrich of [async () => { throw new Error("boom"); }, async () => null]) {

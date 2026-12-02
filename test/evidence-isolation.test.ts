@@ -277,7 +277,7 @@ test("through the live path: a late-registering route's state from the enrichmen
   const { BENCH, sourceTree } = await import("./support/store-tree");
   const page = `import { resolveVariant } from "@/lib/variant";\nexport default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {\n  const sp = await searchParams;\n  return <p>{await resolveVariant(sp, ["a"])}</p>;\n}\n`;
   const states = routeStatesUnder(
-    { routes: [{ id: "route:/c/forms/signup", closure: ["file:app/c/forms/signup/page.tsx"], outputs: [], consumers: [], flags: [] }], admission: [], closureBudgetExceeded: false, unplaced: [] },
+    { routes: [{ id: "route:/c/forms/signup", closure: ["file:app/c/forms/signup/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] }], admission: [], closureBudgetExceeded: false, unplaced: [] },
     sourceTree({ ...BENCH, "app/c/forms/signup/page.tsx": page }),
     () => false,
   );
@@ -317,8 +317,8 @@ test("B4: resetIsTotal needs the route's totalReset fact, and confinedBy accepts
   const states = routeStatesUnder(
     {
       routes: [
-        { id: "route:/api/bench/test-reset", closure: ["file:app/api/bench/test-reset/route.ts"], outputs: [], consumers: [], flags: [] },
-        { id: "route:/api/login", closure: ["file:app/api/login/route.ts"], outputs: [], consumers: [], flags: [] },
+        { id: "route:/api/bench/test-reset", closure: ["file:app/api/bench/test-reset/route.ts"], outputs: [], consumers: [], navigates: [], flags: [] },
+        { id: "route:/api/login", closure: ["file:app/api/login/route.ts"], outputs: [], consumers: [], navigates: [], flags: [] },
       ],
       admission: [],
       closureBudgetExceeded: false,
@@ -332,7 +332,7 @@ test("B4: resetIsTotal needs the route's totalReset fact, and confinedBy accepts
   assert.equal(resetIsTotal(states, RESET), false);
   assert.match(resetNotTotalWhy(states, RESET) ?? "", /outside the registry/);
   assert.equal(resetIsTotal(states, "/api/login"), false, "a globalThis write is no reset");
-  const bench = routeStatesUnder({ routes: [{ id: "route:/api/bench/test-reset", closure: ["file:app/api/bench/test-reset/route.ts"], outputs: [], consumers: [], flags: [] }], admission: [], closureBudgetExceeded: false, unplaced: [] }, sourceTree(BENCH), () => false);
+  const bench = routeStatesUnder({ routes: [{ id: "route:/api/bench/test-reset", closure: ["file:app/api/bench/test-reset/route.ts"], outputs: [], consumers: [], navigates: [], flags: [] }], admission: [], closureBudgetExceeded: false, unplaced: [] }, sourceTree(BENCH), () => false);
   assert.equal(resetIsTotal(bench, RESET), true, "the bench alone");
   assert.equal(resetNotTotalWhy(bench, RESET), null);
   assert.equal(confinedBy(states)(line("/api/login", 100, 300)), false, "store:process:* is never confined");

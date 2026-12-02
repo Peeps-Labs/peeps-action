@@ -225,16 +225,32 @@ test("functions-config-manifest's /_middleware alone says a Node handler runs be
   assert.deepEqual([all.routes, all.admission], [[], ["middleware"]]);
 });
 
-test("Next's own error pages are no route and not unplaced; a routable _ folder (app/%5Fbench) is its literal route", () => {
+// All_routes precision (ii): the handlers any request can end on (not-found, global-error, the
+// Pages error page) are route records, so their stores can be read; the Pages wrappers and a
+// static 404/500 run no handler of the app's own and stay out.
+test("Next's handlers are route records (/_not-found, /_global-error, /_error), its wrappers and static error pages aren't; a routable _ folder (app/%5Fbench) is its literal route", () => {
+  const handler = (f: Map<string, string>, file: string, source: string) => {
+    const built = chunk([{ source, code: "function Handler() {\n  return 1;\n}" }], "h.js.map");
+    f.set(`server/${file}`, built.code);
+    f.set(`server/${file}.map`, built.map);
+    f.set(`server/${file}.nft.json`, JSON.stringify({ version: 1, files: [] }));
+  };
   const all = closures(
     build((f) => {
       f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/_not-found/page": "app/_not-found/page.js", "/_global-error/page": "app/_global-error/page.js", "/_bench/page": "app/_bench/page.js" }));
       f.set("server/pages-manifest.json", JSON.stringify({ "/_app": "pages/_app.js", "/_error": "pages/_error.js", "/_document": "pages/_document.js", "/404": "pages/404.html", "/500": "pages/500.html" }));
+      handler(f, "app/_not-found/page.js", `${P}src/app/not-found.tsx`);
+      handler(f, "app/_global-error/page.js", `${P}src/app/global-error.tsx`);
+      handler(f, "pages/_error.js", `${P}src/pages/_error.tsx`);
+      handler(f, "app/_bench/page.js", `${P}src/app/%5Fbench/page.tsx`);
     }),
   );
   assert.deepEqual(all.unplaced, []);
-  assert.deepEqual(all.routes.map((r) => r.id), ["route:/_bench", "route:/sso"]);
+  assert.deepEqual(all.admission, []);
+  assert.deepEqual(all.routes.map((r) => r.id), ["route:/_bench", "route:/_error", "route:/_global-error", "route:/_not-found", "route:/sso"]);
+  assert.ok(route(all, "route:/_not-found").closure.includes("file:src/app/not-found.tsx"), route(all, "route:/_not-found").closure.join(", "));
 });
+
 
 test("under a proxy no closure is read at all: a route's unreadable trace isn't even opened (fingerprint budget)", () => {
   let traces = 0;
