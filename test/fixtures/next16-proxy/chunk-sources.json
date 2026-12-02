@@ -1,0 +1,7 @@
+[
+ "../../../src/proxy.ts",
+ "../../../src/lib/routes/route-map.ts",
+ "../../../src/lib/routes/route-builders.ts",
+ "../../../src/lib/storage/report-document-policy.ts",
+ "../../../src/lib/report-content-host.ts"
+]

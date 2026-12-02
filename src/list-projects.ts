@@ -20,6 +20,15 @@ export default class ListProjects implements Reporter {
       use: { baseURL: project.use?.baseURL, extraHTTPHeaders: project.use?.extraHTTPHeaders },
     }));
     writeFileSync(file, JSON.stringify(projects), { mode: 0o600 });
+    // PQA-3201 A2: every global setup and teardown. The public config holds only the first of each;
+    // Playwright runs the whole list it keeps internally. Absent there: unreadable, never the first alone.
+    const internal = Object.getOwnPropertySymbols(config)
+      .filter((symbol) => symbol.description === "configInternalSymbol")
+      .map((symbol) => (config as unknown as Record<symbol, { globalSetups?: unknown; globalTeardowns?: unknown }>)[symbol])[0];
+    const strings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null);
+    const setups = strings(internal?.globalSetups);
+    const teardowns = strings(internal?.globalTeardowns);
+    writeFileSync(`${file}.hooks.json`, JSON.stringify(setups && teardowns ? { setups, teardowns } : { unreadable: true }), { mode: 0o600 });
   }
 
   printsToStdio(): boolean {
