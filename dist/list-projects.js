@@ -23,7 +23,12 @@ __export(list_projects_exports, {
   default: () => ListProjects
 });
 module.exports = __toCommonJS(list_projects_exports);
+var import_node_crypto = require("node:crypto");
 var import_node_fs = require("node:fs");
+function hashedHeaders(headers) {
+  if (!headers) return void 0;
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, `sha256:${(0, import_node_crypto.createHash)("sha256").update(String(value)).digest("hex")}`]));
+}
 var ListProjects = class {
   onBegin(config) {
     const file = process.env.PEEPS_PROJECTS_FILE;
@@ -32,7 +37,7 @@ var ListProjects = class {
       name: project.name,
       dependencies: project.dependencies,
       teardown: project.teardown,
-      use: { baseURL: project.use?.baseURL, extraHTTPHeaders: project.use?.extraHTTPHeaders }
+      use: { baseURL: project.use?.baseURL, extraHTTPHeaders: hashedHeaders(project.use?.extraHTTPHeaders) }
     }));
     (0, import_node_fs.writeFileSync)(file, JSON.stringify(projects), { mode: 384 });
     const internal = Object.getOwnPropertySymbols(config).filter((symbol) => symbol.description === "configInternalSymbol").map((symbol) => config[symbol])[0];
