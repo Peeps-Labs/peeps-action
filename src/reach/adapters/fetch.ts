@@ -87,7 +87,7 @@ export function requestsIn(
     if (address === null) {
       // The producer trace's paths, when it proves what the target can only be.
       const traced = target && resolve ? resolve(target) : null;
-      if (traced) for (const path of traced) paths.add(path);
+      if (traced) for (const path of traced) navigations.add(path);
       else opaque = true;
       return;
     }

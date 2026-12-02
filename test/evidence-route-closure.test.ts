@@ -579,3 +579,11 @@ test("requestsIn with navigation off reads the code's own requests only, as a te
   assert.deepEqual(requestsIn("p.tsx", text, new Set(), undefined, { navigation: false }), { paths: ["/api/a"], navigations: [], opaque: false });
   assert.deepEqual(requestsIn("p.tsx", text), { paths: ["/api/a"], navigations: ["/y"], opaque: true });
 });
+
+test("a navigation target the producer trace reads is a navigation, not a request (ruling 1 on A6's trace)", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  const text = `import { redirect } from "next/navigation";\nexport function GET() { fetch(ownHost("/api/a")); redirect(ownHost("/y")); }`;
+  const resolve = (address: import("typescript").Expression) => (address.getText().includes("/api/a") ? ["/api/a"] : ["/y"]);
+  assert.deepEqual(requestsIn("r.ts", text, new Set(), resolve), { paths: ["/api/a"], navigations: ["/y"], opaque: false });
+  assert.deepEqual(requestsIn("r.ts", text, new Set(), resolve, { navigation: false }), { paths: ["/api/a"], navigations: [], opaque: false });
+});
