@@ -50,6 +50,8 @@ import { composeV3Parts } from "./evidence/compose-v3";
 import {
   announceSetsOf,
   bounded,
+  capForLeg,
+  matrixLegOf,
   testedTreeSha,
   boundedIsolation,
   completionFields,
@@ -178,7 +180,10 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
   const files = await specFilePayload(env, list);
   const specFiles = specFilesOf(list).map((file) => path.relative(env.workspace, path.join(rootDirAbs, file)).split(path.sep).join("/"));
   const started = Date.now();
-  const negotiated = await negotiateTargetedRuns(env, peeps);
+  // A13: which matrix entry this job is; one the action can't tell apart runs as version 2.
+  const matrixLeg = matrixLegOf(process.env);
+  if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
+  const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : undefined;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   // The negotiated codec (the highest a project's Peeps reads and this action writes): version 3
@@ -208,7 +213,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
           repository: await localRepository(env.workspace),
           transport: peepsTransport(env.peepsUrl, () => peeps.token()),
           harness: harnessJobOf(env, list, rootDirAbs, specFiles),
-          legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard },
+          legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard, ...matrixLeg.parts },
         })
       : null;
     fingerprinted();

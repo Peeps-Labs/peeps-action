@@ -283,6 +283,10 @@ export interface LegInput {
   shard?: { current: number; total: number } | null;
   /** Each recorded project's harness digests; null (or a project's null) when the scan couldn't read them. */
   harness: ReadonlyArray<{ projectId: string; digests: readonly HarnessDigest[] | null }> | null;
+  /** The matrix entry, as a hash of `toJSON(matrix)` (`matrixLegOf`); absent for a job without one. */
+  matrix?: string;
+  /** The customer's own `leg-key`, hashed; absent when not given. */
+  key?: string;
 }
 
 /**
@@ -301,7 +305,45 @@ export function legOf(input: LegInput): string | null {
   const major = input.node.replace(/^v/, "").split(".")[0] ?? "";
   // A job that doesn't shard hashes as it always did: only a real shard is a part.
   const shard = input.shard && input.shard.total > 1 ? [[input.shard.current, input.shard.total]] : [];
-  return createHash("sha256").update(JSON.stringify(["leg", 1, input.job, input.platform, input.arch, major, digests, ...shard])).digest("hex");
+  // A job without a matrix or a key hashes as it always did: only a real one is a part (A13).
+  const entry = [...(input.matrix ? [["matrix", input.matrix]] : []), ...(input.key ? [["key", input.key]] : [])];
+  return createHash("sha256").update(JSON.stringify(["leg", 1, input.job, input.platform, input.arch, major, digests, ...shard, ...entry])).digest("hex");
+}
+
+/**
+ * Which matrix entry this job is (PQA-3201 A13, S4a review): `GITHUB_JOB`, the platform and the
+ * harness are the same for every entry of a matrix, so two entries would share a leg and one's
+ * retry would supersede the other's batch. The runner evaluates action.yml's hidden input
+ * defaults (`leg-matrix: ${{ toJSON(matrix) }}`, `leg-job-total: ${{ strategy.job-total }}`,
+ * `leg-workflow-ref: ${{ job.workflow_ref }}`); a customer's `leg-key` wins over all of them.
+ * Hashed here, so no matrix value leaves the job. The entry's own values, not its index: a re-run
+ * is the same leg, and an entry added to the matrix moves no other.
+ *
+ * Ambiguous, so version 3 is refused for the job (`capForLeg`), never a leg the server would guess:
+ * - a matrix job (`job-total` above 1) whose matrix didn't arrive;
+ * - a job in a called workflow (`job.workflow_ref` isn't the run's `GITHUB_WORKFLOW_REF`): the
+ *   caller's matrix is out of its sight. GitHub Enterprise Server gives no `job.workflow_ref`,
+ *   so there only the first test applies.
+ */
+export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): { parts: { matrix?: string; key?: string }; ambiguous: string | null } {
+  const read = (name: string) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const key = read("leg-key");
+  if (key) return { parts: { key: hash(key) }, ambiguous: null };
+  const matrix = read("leg-matrix");
+  const parts = matrix && matrix !== "null" ? { matrix: hash(matrix) } : {};
+  const total = Number(read("leg-job-total"));
+  if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
+  const ref = read("leg-workflow-ref");
+  const runRef = (env.GITHUB_WORKFLOW_REF ?? "").trim();
+  if (ref && runRef && ref !== runRef) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
+  return { parts, ambiguous: null };
+}
+
+/** A job whose leg is ambiguous runs as version 2: every project's codec capped, so no leg, no sets and no v3 recording go up. */
+export function capForLeg<T extends { collect?: ReadonlyArray<{ codecVersion: number }> }>(negotiated: T, ambiguous: string | null): T {
+  if (!ambiguous || !negotiated.collect) return negotiated;
+  return { ...negotiated, collect: negotiated.collect.map((c) => ({ ...c, codecVersion: Math.min(c.codecVersion, 2) })) };
 }
 
 

@@ -1,0 +1,69 @@
+/**
+ * A matrix job's leg (PQA-3201 A13, S4a review): two matrix entries with the same harness used to share
+ * a leg, so one's retry superseded the other's batch. The action reads the entry through hidden inputs
+ * whose defaults the runner evaluates (`leg-matrix: ${{ toJSON(matrix) }}`, `leg-job-total:
+ * ${{ strategy.job-total }}`, `leg-workflow-ref: ${{ job.workflow_ref }}`), or the customer's own
+ * `leg-key`. A leg it can't tell apart refuses version 3, never a null leg the server would guess.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { legOf, matrixLegOf, capForLeg } from "../src/three-sets";
+
+const base = { job: "e2e", platform: "linux", arch: "x64", node: "24.1.0", shard: null, harness: [{ projectId: "p1", digests: [{ component: "config", digest: "abc" }] }] } as unknown as Parameters<typeof legOf>[0];
+const env = (over: Record<string, string | undefined>) => ({ GITHUB_WORKFLOW_REF: "o/r/.github/workflows/ci.yml@refs/heads/main", ...over });
+
+test("a job without a matrix keeps its leg byte for byte", () => {
+  assert.equal(legOf(base), "7dbbb3cd921561942bb6aef140c116d0433d1e519a00728b6cc485d17e3f31f5");
+  for (const matrix of ["", "null"]) {
+    const leg = matrixLegOf(env({ "INPUT_LEG-MATRIX": matrix, "INPUT_LEG-JOB-TOTAL": "1", "INPUT_LEG-WORKFLOW-REF": "o/r/.github/workflows/ci.yml@refs/heads/main" }));
+    assert.deepEqual(leg, { parts: {}, ambiguous: null }, matrix);
+    assert.equal(legOf({ ...base, ...leg.parts }), legOf(base));
+  }
+  // No inputs at all (an old action.yml, GitLab): as today.
+  assert.deepEqual(matrixLegOf({}), { parts: {}, ambiguous: null });
+});
+
+test("two matrix entries with the same harness are two legs; a re-run of one is the same leg", () => {
+  const one = matrixLegOf(env({ "INPUT_LEG-MATRIX": '{\n  "browser": "chromium"\n}', "INPUT_LEG-JOB-TOTAL": "2" }));
+  const two = matrixLegOf(env({ "INPUT_LEG-MATRIX": '{\n  "browser": "firefox"\n}', "INPUT_LEG-JOB-TOTAL": "2" }));
+  const rerun = matrixLegOf(env({ "INPUT_LEG-MATRIX": '{\n  "browser": "chromium"\n}', "INPUT_LEG-JOB-TOTAL": "2" }));
+  assert.equal(one.ambiguous, null);
+  assert.notEqual(legOf({ ...base, ...one.parts }), legOf({ ...base, ...two.parts }));
+  assert.equal(legOf({ ...base, ...one.parts }), legOf({ ...base, ...rerun.parts }));
+  assert.notEqual(legOf({ ...base, ...one.parts }), legOf(base));
+  // The matrix values never leave as they are: only their hash.
+  assert.ok(!JSON.stringify(one.parts).includes("chromium"));
+});
+
+test("a leg the action can't tell apart is refused: a matrix job whose matrix didn't arrive, or a called workflow with no leg-key; a leg-key settles both", () => {
+  const noMatrix = matrixLegOf(env({ "INPUT_LEG-MATRIX": "", "INPUT_LEG-JOB-TOTAL": "3" }));
+  assert.match(noMatrix.ambiguous ?? "", /matrix/);
+  const called = matrixLegOf(env({ "INPUT_LEG-MATRIX": "", "INPUT_LEG-JOB-TOTAL": "1", "INPUT_LEG-WORKFLOW-REF": "o/shared/.github/workflows/e2e.yml@refs/heads/main" }));
+  assert.match(called.ambiguous ?? "", /called workflow/);
+  for (const over of [{ "INPUT_LEG-JOB-TOTAL": "3" }, { "INPUT_LEG-WORKFLOW-REF": "o/shared/.github/workflows/e2e.yml@refs/heads/main" }]) {
+    const keyed = matrixLegOf(env({ ...over, "INPUT_LEG-KEY": '{"browser":"webkit"}' }));
+    assert.equal(keyed.ambiguous, null);
+    assert.notEqual(legOf({ ...base, ...keyed.parts }), legOf(base));
+    assert.ok(!JSON.stringify(keyed.parts).includes("webkit"));
+  }
+  // No workflow ref to compare (GitHub Enterprise Server has no job.workflow_ref): not a called workflow by that test.
+  assert.equal(matrixLegOf(env({ "INPUT_LEG-WORKFLOW-REF": "" })).ambiguous, null);
+});
+
+test("an ambiguous leg refuses version 3 for the whole job: every project's codec capped at 2, so no leg, no sets and no v3 recording are sent", () => {
+  const negotiated = { scan: true, collect: [{ projectId: "p1", codecVersion: 3 }, { projectId: "p2", codecVersion: 2 }] };
+  assert.equal(capForLeg(negotiated as never, null), negotiated);
+  assert.deepEqual((capForLeg(negotiated as never, "a called workflow") as typeof negotiated).collect.map((c) => c.codecVersion), [2, 2]);
+  assert.equal(capForLeg({ scan: true } as { scan: boolean; collect?: Array<{ codecVersion: number }> }, "x").collect, undefined);
+});
+
+test("action.yml declares the hidden inputs with the runner-evaluated defaults, and the public leg-key", () => {
+  const yml = readFileSync(path.join(__dirname, "..", "action.yml"), "utf8");
+  assert.match(yml, /leg-matrix:[\s\S]*?default: "\$\{\{ toJSON\(matrix\) \}\}"/);
+  assert.match(yml, /leg-job-total:[\s\S]*?default: "\$\{\{ strategy\.job-total \}\}"/);
+  assert.match(yml, /leg-workflow-ref:[\s\S]*?default: "\$\{\{ job\.workflow_ref \}\}"/);
+  assert.match(yml, /leg-key:/);
+});
