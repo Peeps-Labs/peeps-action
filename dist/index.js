@@ -1253,7 +1253,26 @@ function legOf(input2) {
   const digests = [...harness].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0).map((p) => [p.projectId, [...p.digests].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
   const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
   const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
-  return (0, import_node_crypto3.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard])).digest("hex");
+  const entry = [...input2.matrix ? [["matrix", input2.matrix]] : [], ...input2.key ? [["key", input2.key]] : []];
+  return (0, import_node_crypto3.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard, ...entry])).digest("hex");
+}
+function matrixLegOf(env) {
+  const read = (name) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
+  const hash = (value) => (0, import_node_crypto3.createHash)("sha256").update(value).digest("hex");
+  const key = read("leg-key");
+  if (key) return { parts: { key: hash(key) }, ambiguous: null };
+  const matrix = read("leg-matrix");
+  const parts = matrix && matrix !== "null" ? { matrix: hash(matrix) } : {};
+  const total = Number(read("leg-job-total"));
+  if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
+  const ref = read("leg-workflow-ref");
+  const runRef = (env.GITHUB_WORKFLOW_REF ?? "").trim();
+  if (ref && runRef && ref !== runRef) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
+  return { parts, ambiguous: null };
+}
+function capForLeg(negotiated, ambiguous) {
+  if (!ambiguous || !negotiated.collect) return negotiated;
+  return { ...negotiated, collect: negotiated.collect.map((c) => ({ ...c, codecVersion: Math.min(c.codecVersion, 2) })) };
 }
 function announceSetsOf(input2) {
   if (input2.codecVersion < 3 || !input2.whole) return {};
@@ -3513,7 +3532,9 @@ async function runReport(env, peeps) {
   const files = await specFilePayload(env, list);
   const specFiles = specFilesOf(list).map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.join(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
   const started = Date.now();
-  const negotiated = await negotiateTargetedRuns(env, peeps);
+  const matrixLeg = matrixLegOf(process.env);
+  if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
+  const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
@@ -3534,7 +3555,7 @@ async function runReport(env, peeps) {
       repository: await localRepository(env.workspace),
       transport: peepsTransport(env.peepsUrl, () => peeps.token()),
       harness: harnessJobOf(env, list, rootDirAbs, specFiles),
-      legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard }
+      legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard, ...matrixLeg.parts }
     }) : null;
     fingerprinted();
     const leg = impact?.leg ?? null;

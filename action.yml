@@ -55,6 +55,21 @@ inputs:
     description: "Token for reading the pull request's deployments with preview (default: the job's GITHUB_TOKEN). The action removes it from its environment before anything runs, so test processes don't inherit it"
     required: false
     default: "${{ github.token }}"
+  leg-key:
+    description: "Names this job's leg when the action can't see it: set it in a reusable workflow called from a matrix (for example toJSON of the workflow's inputs), so each caller entry is its own leg. Hashed; never sent as given"
+    required: false
+  leg-matrix:
+    description: "Internal: the job's matrix entry, read by the runner. Leave it unset"
+    required: false
+    default: "${{ toJSON(matrix) }}"
+  leg-job-total:
+    description: "Internal: the matrix's job count, read by the runner. Leave it unset"
+    required: false
+    default: "${{ strategy.job-total }}"
+  leg-workflow-ref:
+    description: "Internal: the workflow file that defines this job, read by the runner. Leave it unset"
+    required: false
+    default: "${{ job.workflow_ref }}"
 runs:
   using: "node24"
   main: "dist/index.js"
