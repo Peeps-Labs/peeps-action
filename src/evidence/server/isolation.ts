@@ -159,6 +159,15 @@ export function resetIsTotal(states: ReadonlyArray<{ route: string } & RouteStat
   return serving.length > 0 && serving.every((state) => state.totalReset === true);
 }
 
+/** Why the reset route isn't a total reset, for the log (S4b review); null when it is. */
+export function resetNotTotalWhy(states: ReadonlyArray<{ route: string } & RouteState & { totalReset?: boolean; notTotal?: string }> | null | undefined, resetPath: string | null): string | null {
+  if (resetIsTotal(states, resetPath)) return null;
+  const serving = (states ?? []).filter((state) => resetPath !== null && routeMeetsPath(state.route, resetPath));
+  if (serving.length === 0) return "no route state for it";
+  const reason = serving.find((state) => state.totalReset !== true && state.notTotal)?.notTotal;
+  return reason ?? "no proven reset in its code";
+}
+
 /**
  * Late work confined to the store the reset dropped (FINAL §3.3 point 3): every route that can
  * serve the request touches only process stores, trips no guard and registers no key after an

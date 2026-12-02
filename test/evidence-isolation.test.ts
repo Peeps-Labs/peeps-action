@@ -333,3 +333,15 @@ test("B4: resetIsTotal needs the route's totalReset fact, and confinedBy accepts
   // Hand-built: a wildcard writer without the fact.
   assert.equal(resetIsTotal([{ route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" }], guards: [] }], RESET), false);
 });
+
+// S4b review (sol blocker 5): when the reset isn't total, the log says why.
+test("resetNotTotalWhy names why the reset route isn't a total reset: its state's own reason, no state, or none at all when it is", async () => {
+  const { resetNotTotalWhy } = await import("../src/evidence/server/isolation");
+  const reset = "/api/bench/test-reset";
+  const state = (over: object) => ({ route: `route:${reset}`, stores: [{ id: "store:process:*", access: "writer" as const }], guards: [], ...over });
+  assert.equal(resetNotTotalWhy([state({ totalReset: true })], reset), null);
+  assert.match(resetNotTotalWhy([state({ notTotal: 'route.ts:4 reset() (it clears "a." and leaves the "b." stores)' })], reset) ?? "", /leaves the "b\." stores/);
+  assert.match(resetNotTotalWhy([state({})], reset) ?? "", /no proven/);
+  assert.match(resetNotTotalWhy([], reset) ?? "", /no route state/);
+  assert.match(resetNotTotalWhy(null, reset) ?? "", /no route state/);
+});
