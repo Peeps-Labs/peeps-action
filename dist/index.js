@@ -3050,7 +3050,7 @@ function attemptIsolation(attempts, log, options) {
     const flags = /* @__PURE__ */ new Set(["non_overlapping"]);
     if (openingReset(own)) flags.add("reset_first");
     if (options.teardownProven === true && !clipped.has(a) && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
-    const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
+    const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary || l.handlerEndMs !== void 0 && l.handlerEndMs <= boundary;
     const confined = (l) => nextReset !== void 0 && l.pid === nextReset.pid && options.confined?.(l) === true;
     if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };

@@ -373,3 +373,12 @@ test("a window that ends at its last step recovers the attempt's own late reques
   assert.deepEqual(clipped["a#0"], ["reset_first", "work_drained", "non_overlapping"]);
   assert.deepEqual(clipped["b#0"], ALL);
 });
+
+// Group A (A12 replay #1–#5): the client closed the connection; whether the app's work finished is the handler's end.
+test("an aborted request whose handler ended its response before the next reset is drained; one with no handler end, or one ended after the reset, isn't", () => {
+  const { attempts, lines } = clean();
+  const aborted = (handlerEndMs?: number) => ({ ...line("/c/log", 150, 160, null), ...(handlerEndMs !== undefined ? { handlerEndMs } : {}) });
+  assert.deepEqual(flags(attemptIsolation(attempts, log([...lines, aborted(280)]), OPTS))["a#0"], ALL);
+  assert.equal(flags(attemptIsolation(attempts, log([...lines, aborted()]), OPTS))["a#0"]!.includes("work_drained"), false, "no handler end: not drained");
+  assert.equal(flags(attemptIsolation(attempts, log([...lines, aborted(310)]), OPTS))["a#0"]!.includes("work_drained"), false, "ended after the next reset began");
+});

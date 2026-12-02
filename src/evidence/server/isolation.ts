@@ -115,7 +115,8 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
     // A build static asset the browser loaded late runs no app code (A12 replay #6): left out, by attribution's own predicate.
     if (options.teardownProven === true && !clipped.has(a) && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
     // Everything the attempt started had answered by the next reset, or wrote only into the store that reset dropped, in its process.
-    const finished = (l: RequestLine) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
+    // Or, its connection closed first, the app's handler still ended the response by then: the work finished (A12 replay group A).
+    const finished = (l: RequestLine) => (l.status !== null && l.endMs !== null && l.endMs <= boundary) || (l.handlerEndMs !== undefined && l.handlerEndMs <= boundary);
     const confined = (l: RequestLine) => nextReset !== undefined && l.pid === nextReset.pid && options.confined?.(l) === true;
     if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
