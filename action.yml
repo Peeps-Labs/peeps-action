@@ -56,7 +56,7 @@ inputs:
     required: false
     default: "${{ github.token }}"
   leg-key:
-    description: "Names this job's leg when the action can't see it: set it in a reusable workflow called from a matrix (for example toJSON of the workflow's inputs), so each caller entry is its own leg. Only a hash of it goes to Peeps"
+    description: "Names this job's leg where the action can't: any job in a reusable (called) workflow, and any job on GitHub Enterprise Server. Without it those jobs record at version 2 for verified selection. Use a value that differs for every caller entry, for example toJSON of the workflow's inputs; it adds to the job's own matrix, never replaces it. Only a hash of it goes to Peeps"
     required: false
   leg-matrix:
     description: "Internal: the job's matrix entry, read by the runner. Leave it unset"
