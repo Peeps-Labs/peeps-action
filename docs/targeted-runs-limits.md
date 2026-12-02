@@ -99,8 +99,14 @@ the test in, or runs everything.
 - **The harness** binds the app start, the environment names the config, fixtures and server
   code read by name, the fixture files, the projects' `baseURL` and extra headers, and the
   resolved workers and retries.
-  - A job can't see its matrix values, only its leg (`GITHUB_JOB`). Two legs of one job that
-    differ only in a matrix value read as the same harness.
+  - A job's harness doesn't include its matrix values: two legs of one job that differ only
+    in a matrix value read as the same harness. They are still two legs: the action reads the
+    job's matrix entry (a hash of it, never its values) into the leg, so one entry's retry never
+    stands in for another's.
+  - A job in a reusable workflow can't see its caller's matrix. Without a `leg-key` it runs
+    as version 2 (no verified selection for it); set `leg-key` in the called workflow, for
+    example to `toJSON(inputs)`, so each caller entry is its own leg. A matrix job whose
+    matrix doesn't reach the action (an older runner) runs as version 2 the same way.
   - Code that reads the environment whole or by a computed name (`parse(process.env)`, a
     spread, `process.env[name]`) is logged and binds nothing: a difference visible only
     through such a read isn't bound. A name read over a constant list (`NAMES.filter((n) =>
