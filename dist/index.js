@@ -3091,6 +3091,13 @@ function resetIsTotal(states, resetPath) {
   const serving = states.filter((state) => routeMeetsPath(state.route, resetPath));
   return serving.length > 0 && serving.every((state) => state.totalReset === true);
 }
+function resetNotTotalWhy(states, resetPath) {
+  if (resetIsTotal(states, resetPath)) return null;
+  const serving = (states ?? []).filter((state) => resetPath !== null && routeMeetsPath(state.route, resetPath));
+  if (serving.length === 0) return "no route state for it";
+  const reason = serving.find((state) => state.totalReset !== true && state.notTotal)?.notTotal;
+  return reason ?? "no proven reset in its code";
+}
 function confinedBy(states) {
   if (!states) return () => false;
   return (line) => {
@@ -3751,7 +3758,7 @@ async function executeAndReport(env, peeps, input2) {
         return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
       });
       const whole2 = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? resetIsTotal(isolating.states, facts.resetPath) ? "" : ", not proven a total reset" : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? resetIsTotal(isolating.states, facts.resetPath) ? "" : `, not proven a total reset: ${resetNotTotalWhy(isolating.states, facts.resetPath)}` : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
       exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? void 0 : input2.selection, input2.extraEnv, narrowed, input2.footprints?.record === true, coverage, void 0, false, physical);
     }

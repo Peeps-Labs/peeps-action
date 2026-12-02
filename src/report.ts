@@ -43,7 +43,7 @@ import { collectTables } from "./evidence/pg/collector";
 import { openScratch } from "./evidence/scratch";
 import { FILES_PER_RUN, recordServer, runAmbient, specFilter, type AmbientRun } from "./evidence/server/record";
 import { runInvocation } from "./evidence/server/lifecycle";
-import { attemptIsolation, confinedBy, isolationNeeded, ownedCleanly, resetIsTotal, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
+import { attemptIsolation, confinedBy, isolationNeeded, ownedCleanly, resetIsTotal, resetNotTotalWhy, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
 import type { RouteState } from "./evidence/server/bound-types";
 import { workspaceContracts, workspaceFixtureFacts } from "./evidence/server/reset-route";
 import { composeV3Parts } from "./evidence/compose-v3";
@@ -523,7 +523,7 @@ export async function executeAndReport(
         return identity ? [{ ...identity, retry: a.retry, flags: [...a.flags] }] : [];
       });
       const whole = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? (resetIsTotal(isolating.states, facts.resetPath) ? "" : ", not proven a total reset") : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? (resetIsTotal(isolating.states, facts.resetPath) ? "" : `, not proven a total reset: ${resetNotTotalWhy(isolating.states, facts.resetPath)}`) : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
       // An app the action couldn't own runs everything (`notOwned`).
       exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? undefined : input.selection, input.extraEnv, narrowed, input.footprints?.record === true, coverage, undefined, false, physical);
