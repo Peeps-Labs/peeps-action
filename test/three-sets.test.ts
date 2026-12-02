@@ -53,7 +53,7 @@ test("a test's terminal: its last attempt's status, its expected status and the 
   assert.deepEqual(terminalOf(identity, { status: "skipped", retry: 0 }, "skipped"), { ...identity, status: "skipped", expectedStatus: "skipped", retries: 0 });
 });
 
-test("each batch gets the identities of its own tests, by the announce's identity; one no batch planned goes to every batch", () => {
+test("each batch gets the identities of its own tests, by the announce's identity; one no batch planned goes to the job's first batch only, so the run names it once", () => {
   const a: TestIdentity = { path: "a.spec.ts", titlePath: ["d", "t"], project: "chromium", repeat: 0 };
   const b: TestIdentity = { path: "b.spec.ts", titlePath: ["t"], project: "chromium", repeat: 1 };
   const stray: TestIdentity = { path: "c.spec.ts", titlePath: ["made at run time"], project: "chromium", repeat: 0 };
@@ -63,7 +63,7 @@ test("each batch gets the identities of its own tests, by the announce's identit
   ];
   const scoped = forBatch([a, b, stray], batches);
   assert.deepEqual(scoped.get("one"), [a, stray]);
-  assert.deepEqual(scoped.get("two"), [b, stray]);
+  assert.deepEqual(scoped.get("two"), [b]);
 });
 
 test("a run's set from each Playwright process's file: their union; one process past the bounds, or none at all, is no set", () => {

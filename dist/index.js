@@ -2606,7 +2606,7 @@ function forBatch(identities, batches) {
   }
   const out = new Map(batches.map((b) => [b.batchId, []]));
   for (const identity2 of identities) {
-    const owners = owner.get(JSON.stringify([identity2.path, identity2.titlePath.join(TITLE_SEPARATOR), identity2.project])) ?? batches.map((b) => b.batchId);
+    const owners = owner.get(JSON.stringify([identity2.path, identity2.titlePath.join(TITLE_SEPARATOR), identity2.project])) ?? batches.slice(0, 1).map((b) => b.batchId);
     for (const id of owners) out.get(id).push(identity2);
   }
   return out;

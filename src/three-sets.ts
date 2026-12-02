@@ -103,7 +103,7 @@ export function terminalOf(identity: TestIdentity, last: { status: string; retry
 /**
  * Each batch's share of a list: the identities of the tests the announce gave it (its runs and
  * its unmatched tests). An identity no batch was given, a test Playwright made at run time,
- * goes to every batch: each must see what ran unplanned.
+ * goes to the job's first batch only, so the run fails once with that test named.
  */
 export function forBatch<T extends TestIdentity>(
   identities: readonly T[],
@@ -118,7 +118,8 @@ export function forBatch<T extends TestIdentity>(
   }
   const out = new Map<string, T[]>(batches.map((b) => [b.batchId, []]));
   for (const identity of identities) {
-    const owners = owner.get(JSON.stringify([identity.path, identity.titlePath.join(TITLE_SEPARATOR), identity.project])) ?? batches.map((b) => b.batchId);
+    // An identity no batch was given goes to the job's first batch: the run names it once, not once per batch.
+    const owners = owner.get(JSON.stringify([identity.path, identity.titlePath.join(TITLE_SEPARATOR), identity.project])) ?? batches.slice(0, 1).map((b) => b.batchId);
     for (const id of owners) out.get(id)!.push(identity);
   }
   return out;
