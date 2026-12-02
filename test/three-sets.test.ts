@@ -171,3 +171,15 @@ test("a project Peeps asked to record whose upload got no receipt reads as unrea
   assert.equal(legHarnessOf(asked, null), null);
   assert.equal(legOf({ ...legInput, harness: legHarnessOf(asked, [{ projectId: "p1", harness: digests("a") }, { projectId: "p2", harness: digests("b") }]) }), legOf(legInput));
 });
+
+test("two shards of one job are two legs: the config's shard is part of the leg; no shard and 1/1 are the same leg (PQA-3201 A7, BUILD-PLAN §10)", async () => {
+  const { legOf } = await import("../src/three-sets");
+  const one = legOf({ ...legInput, shard: { current: 1, total: 2 } });
+  const two = legOf({ ...legInput, shard: { current: 2, total: 2 } });
+  assert.ok(one && two && /^[A-Za-z0-9_-]{16,128}$/.test(one));
+  assert.notEqual(one, two);
+  assert.notEqual(one, legOf(legInput));
+  assert.notEqual(legOf({ ...legInput, shard: { current: 1, total: 3 } }), one);
+  assert.equal(legOf({ ...legInput, shard: null }), legOf(legInput));
+  assert.equal(legOf({ ...legInput, shard: { current: 1, total: 1 } }), legOf(legInput));
+});

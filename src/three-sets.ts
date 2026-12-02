@@ -194,13 +194,15 @@ export interface LegInput {
   arch: string;
   /** `process.versions.node`: its major counts. */
   node: string;
+  /** The config's shard (`--list`'s `config.shard`): two shards of one job are two legs. Absent, null and 1/1 are none. */
+  shard?: { current: number; total: number } | null;
   /** Each recorded project's harness digests; null (or a project's null) when the scan couldn't read them. */
   harness: ReadonlyArray<{ projectId: string; digests: readonly HarnessDigest[] | null }> | null;
 }
 
 /**
  * The announce's `leg` (BUILD-PLAN §10): a hash of the job name, the runner's OS and
- * architecture, Node's major and the harness digest set, in an order that doesn't depend on
+ * architecture, Node's major, the config's shard and the harness digest set, in an order that doesn't depend on
  * how they came. Peeps groups a run's attempts by it. Without every project's digests there is
  * none: an attempt whose scan failed would read as another leg, and Peeps infers the leg then.
  * The digests are HMACs under each project's key, so the hash shows nothing of the harness.
@@ -212,7 +214,9 @@ export function legOf(input: LegInput): string | null {
     .sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0))
     .map((p) => [p.projectId, [...p.digests!].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
   const major = input.node.replace(/^v/, "").split(".")[0] ?? "";
-  return createHash("sha256").update(JSON.stringify(["leg", 1, input.job, input.platform, input.arch, major, digests])).digest("hex");
+  // A job that doesn't shard hashes as it always did: only a real shard is a part.
+  const shard = input.shard && input.shard.total > 1 ? [[input.shard.current, input.shard.total]] : [];
+  return createHash("sha256").update(JSON.stringify(["leg", 1, input.job, input.platform, input.arch, major, digests, ...shard])).digest("hex");
 }
 
 /**

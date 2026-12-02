@@ -2726,7 +2726,8 @@ function legOf(input2) {
   if (!harness || harness.length === 0 || harness.some((p) => p.digests === null)) return null;
   const digests = [...harness].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0).map((p) => [p.projectId, [...p.digests].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
   const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
-  return (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests])).digest("hex");
+  const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
+  return (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard])).digest("hex");
 }
 function legHarnessOf(asked, prepared) {
   if (!prepared) return null;
@@ -3025,7 +3026,7 @@ async function runReport(env, peeps) {
       harness: harnessJobOf(env, list, rootDirAbs, specFiles)
     }) : null;
     fingerprinted();
-    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, harness: legHarnessOf(negotiated.collect ?? [], impact?.projects ?? null) });
+    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard, harness: legHarnessOf(negotiated.collect ?? [], impact?.projects ?? null) });
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
