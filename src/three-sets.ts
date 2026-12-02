@@ -381,6 +381,16 @@ export function legGate<T extends { collect?: ReadonlyArray<{ codecVersion: numb
   return capForLeg(negotiated, ambiguous);
 }
 
+/**
+ * The codec a job announces with (A13 review, sol 5): version 3's fields (the inventory, the
+ * filter, the tree, the leg) go up only with a leg the job names. With none (a project's harness
+ * unread, no fingerprint uploaded), it announces as version 2, never leaving Peeps to infer one.
+ */
+export function namedLegCodec(codecVersion: number, leg: string | null): { codecVersion: number; log: string | null } {
+  if (codecVersion < 3 || leg) return { codecVersion, log: null };
+  return { codecVersion: 2, log: "recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read, or no fingerprint went up)" };
+}
+
 /** A job whose leg is ambiguous runs as version 2: every project's codec capped, so no leg, no sets and no v3 recording go up. */
 export function capForLeg<T extends { collect?: ReadonlyArray<{ codecVersion: number }> }>(negotiated: T, ambiguous: string | null): T {
   if (!ambiguous || !negotiated.collect) return negotiated;

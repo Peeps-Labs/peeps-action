@@ -1395,6 +1395,10 @@ function legGate(negotiated, ambiguous, log) {
   if (ambiguous && negotiated.collect?.some((c) => c.codecVersion >= 3)) log(`recording at version 2 for verified selection because this job's leg can't be told apart: ${ambiguous}`);
   return capForLeg(negotiated, ambiguous);
 }
+function namedLegCodec(codecVersion, leg) {
+  if (codecVersion < 3 || leg) return { codecVersion, log: null };
+  return { codecVersion: 2, log: "recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read, or no fingerprint went up)" };
+}
 function capForLeg(negotiated, ambiguous) {
   if (!ambiguous || !negotiated.collect) return negotiated;
   return { ...negotiated, collect: negotiated.collect.map((c) => ({ ...c, codecVersion: Math.min(c.codecVersion, 2) })) };
@@ -1768,8 +1772,11 @@ async function prepareImpact(input2, log = say2) {
   const closures = enriched ? unfactor(enriched.closures) : null;
   const digests = new Map(asked.map((collect) => [collect.projectId, harnessInput ? harnessDigests(collect.key, harnessInput) : null]));
   const leg = input2.legParts ? legOf({ ...input2.legParts, harness: asked.map((collect) => ({ projectId: collect.projectId, digests: digests.get(collect.projectId) ?? null })) }) : null;
+  const unnamed = leg === null && asked.some((c) => Math.min(c.codecVersion, writer) >= 3);
+  if (unnamed) log("recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read)");
   const projects = [];
-  for (const collect of asked) {
+  for (const asks of asked) {
+    const collect = unnamed ? { ...asks, codecVersion: Math.min(asks.codecVersion, 2) } : asks;
     let blob = fingerprintRecording(fingerprint, collect.key);
     const harness = digests.get(collect.projectId) ?? null;
     const codecVersion = Math.min(collect.codecVersion, writer);
@@ -3558,10 +3565,10 @@ async function runReport(env, peeps, options = {}) {
   const negotiated = legGate(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
-  const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
+  let codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
   const sharded = filterOf(list.config).length > 0;
   const whole2 = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
-  const setsFields = announceSetsOf({ codecVersion, list, whole: whole2, rootDir, leg: null });
+  let setsFields = announceSetsOf({ codecVersion, list, whole: whole2, rootDir, leg: null });
   if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
   let fingerprinted;
   const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
@@ -3580,8 +3587,13 @@ async function runReport(env, peeps, options = {}) {
     }) : null;
     fingerprinted();
     const leg = impact?.leg ?? null;
+    const named2 = namedLegCodec(codecVersion, leg);
+    if (named2.log) console.log(`[peeps] ${named2.log}`);
+    if (named2.codecVersion !== codecVersion) {
+      codecVersion = named2.codecVersion;
+      setsFields = announceSetsOf({ codecVersion, list, whole: whole2, rootDir, leg: null });
+    }
     const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
-    if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
       jobUrl,

@@ -140,3 +140,15 @@ test("the leg gate logs only when a project negotiated version 3, and says the j
   assert.equal(legGate({ collect: [{ codecVersion: 3 }] }, null, log).collect![0]!.codecVersion, 3);
   assert.equal(lines.length, 1);
 });
+
+test("a job announces version 3's fields only with a leg it names; without one it announces as version 2 and says why (A13 review, sol 5)", async () => {
+  const { namedLegCodec, announceSetsOf } = await import("../src/three-sets");
+  assert.deepEqual(namedLegCodec(3, "a".repeat(64)), { codecVersion: 3, log: null });
+  assert.deepEqual(namedLegCodec(2, null), { codecVersion: 2, log: null });
+  const capped = namedLegCodec(3, null);
+  assert.equal(capped.codecVersion, 2);
+  assert.match(capped.log ?? "", /recording at version 2 for verified selection because this job's leg couldn't be named/);
+  // At version 2 the announce carries none of the three sets' fields.
+  const list = { config: { projects: [{ name: "chromium" }] }, suites: [{ file: "a.spec.ts", title: "a.spec.ts", specs: [{ file: "a.spec.ts", title: "a", tests: [{ projectName: "chromium" }] }], suites: [] }] };
+  assert.deepEqual(announceSetsOf({ codecVersion: 2, list: list as never, whole: list as never, rootDir: ".", leg: null }), {});
+});
