@@ -10,7 +10,7 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { prepareCaptureConfig } from "./capture-config";
 import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -116,22 +116,24 @@ export interface Executed {
  * the `--list` resolved. A job can't see its matrix values, only its leg (`GITHUB_JOB`).
  */
 export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: string, specFiles: string[]): HarnessJob {
-  const rel = (file: string) => path.relative(env.workspace, path.resolve(rootDirAbs, file)).split(path.sep).join("/");
+  const abs = (file: string) => path.resolve(rootDirAbs, file);
   const projects = list.config.projects ?? [];
+  const hooks = list.config.globalSetups && list.config.globalTeardowns ? [...list.config.globalSetups, ...list.config.globalTeardowns] : null;
   return {
     appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
     extraEnv: [],
     env: { ...process.env, CI: "1" },
+    // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
     suite: {
-      config: list.config.configFile ? rel(list.config.configFile) : null,
-      specs: specFiles,
-      globalSetups: [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat().map(rel),
+      config: list.config.configFile ? abs(list.config.configFile) : null,
+      specs: specFiles.map((file) => path.resolve(env.workspace, file)),
+      globalSetups: (hooks ?? [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat()).map(abs),
     },
+    hooksUnreadable: hooks === null,
     projects: projects.length > 0 ? projects.map((p) => ({ name: p.name, dependencies: p.dependencies, use: p.use })) : undefined,
     workers: list.config.workers,
     retries: projects.every((p) => typeof p.retries === "number") && projects.length > 0 ? projects.map((p) => ({ project: p.name, retries: p.retries! })) : undefined,
     matrix: { leg: process.env.GITHUB_JOB ?? "", values: null },
-    read: (file) => readFileSync(path.join(env.workspace, file), "utf8"),
   };
 }
 

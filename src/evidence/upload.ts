@@ -59,11 +59,11 @@ const say = (message: string) => console.log(`[peeps] ${message}`);
 
 export async function uploadFingerprint(
   transport: EvidenceTransport,
-  input: { blob: RecordingBlob; projectId: string; base: string; leg: string; keyVersion: string; binding: string; codecVersion?: number },
+  input: { blob: RecordingBlob; projectId: string; base: string; leg: string; keyVersion: string; binding: string; codecVersion?: number; writer?: number },
   log: (message: string) => void = say,
 ): Promise<Receipt | null> {
   try {
-    const payload = encodePayload(input.blob, input.codecVersion);
+    const payload = encodePayload(input.blob, input.codecVersion, input.writer);
     const digest = createHash("sha256").update(payload).digest("hex");
     const bytes = gzipSync(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the fingerprint is ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
