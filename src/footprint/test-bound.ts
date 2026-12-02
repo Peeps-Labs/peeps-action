@@ -29,7 +29,7 @@
  */
 import path from "node:path/posix";
 import ts from "typescript";
-import { addressOf, fetchedPath, requestsIn } from "../reach/adapters/fetch";
+import { addressOf, fetchedPath, foreignHost, requestsIn } from "../reach/adapters/fetch";
 import { nextEntry } from "../reach/adapters/next";
 import { surfaceMeetsFetched } from "../reach/match";
 import { Resolver } from "../reach/text-graph";
@@ -209,6 +209,8 @@ function appPaths(node: ts.Expression | undefined): string[] | null {
 
 
 function pathsOfAddress(address: string): string[] | null {
+  // A literal URL on another host is no request to this app (I6: the bench's Postmark `/email`).
+  if (foreignHost(address)) return [];
   const proven = address.replace(PROVEN_ORIGIN, "");
   // A scheme and host that isn't a proven origin (`https://${host}${prefix}`) can carry a path (review Fable B6).
   if (/^(?:[a-zA-Z][\w+.-]*:|\$\{x\}:?)?\/\//.test(proven)) return null;
@@ -379,7 +381,7 @@ export function appEdges(file: string, text: string, producers?: Producers): App
   visit(source);
   // Clients made by a factory or imported (`api.get`): the reach's own reading of requests.
   try {
-    // Its own requests only: links and redirects are read above, each by the rule a test follows it with (A2 navigation edges are for consumers).
+    // Its own requests only: links and redirects are read above, each by the rule a test follows it with (A2 records navigation edges as navigates).
     const more = requestsIn(file, text, new Set(), undefined, { navigation: false });
     out.requests.push(...more.paths);
     if (more.opaque) out.unresolvedRequests = true;
@@ -449,7 +451,8 @@ export function appGraph(input: TestBoundInput, producers?: Producers): RouteEdg
   for (const file of input.files) {
     // App Router entries by name; every Pages Router module that is a route (review A5-9).
     if (!ENTRY.test(path.basename(file)) && !(pagesDir(file) && /\.[cm]?[jt]sx?$/.test(file))) continue;
-    const pattern = nextEntry(file, input.appRoots);
+    // Bound by the URL a `%5F` folder serves (`/_bench`), the form its route record has (I6).
+    const pattern = nextEntry(file, input.appRoots)?.replace(/%5F/gi, "_") ?? null;
     if (pattern === null) continue;
     const route: RouteEdges = { pattern, file, links: [], requests: [], redirects: [], unresolvedLinks: false, unresolvedRequests: false, unresolvedRedirects: false };
     const links = new Set<string>();

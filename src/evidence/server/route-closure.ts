@@ -314,7 +314,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const staticRoutes: string[] = [];
   for (const { path: served, file } of input.publicFiles ?? []) {
     const id = `route:${served}`;
-    if (closures.has(id) || appPatterns.some((pattern) => surfaceMeetsPath(pattern, served))) continue;
+    if (closures.has(id) || appPatterns.some((pattern) => surfaceMeetsFetched(pattern, served))) continue;
     closures.set(id, new Set([`file:${file}`]));
     staticRoutes.push(id);
   }
