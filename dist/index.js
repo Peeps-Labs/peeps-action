@@ -3316,7 +3316,7 @@ function composeV3Parts(input2) {
     const blindReset = input2.isolation?.resetBlind === true && resetPath !== null && resetIsTotal(input2.states, resetPath) ? new Set(input2.states.filter((st) => routeMeetsPath(st.route, resetPath)).map((st) => st.route)) : /* @__PURE__ */ new Set();
     const contractSpecs = new Set(input2.contractFiles ?? []);
     for (const [run2, bound] of bounds) {
-      if (!input2.direct) {
+      if (!input2.direct || bound.state === "unqualified") {
         if (bound.state !== "verified") effects.set(run2, EVERY_STORE);
         continue;
       }
