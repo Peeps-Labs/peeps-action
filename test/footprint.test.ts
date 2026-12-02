@@ -504,3 +504,19 @@ test("Fable B11: the physical capture is whole when every trace was read in full
   assert.equal((footprintFromText([], origins) as { captured?: boolean }).captured, false);
   assert.ok(!Object.keys(networkFree).includes("captured"), "not enumerable: test_end bytes unchanged");
 });
+
+test("a trace Peeps recorded with snapshots the customer turned off is read, then deleted, whatever their mode would keep (security review on Fable re-check B11-R)", async (t) => {
+  const { takeFootprint } = await import("../src/footprint/trace-file");
+  const { existsSync } = await import("node:fs");
+  const file = await traceFile(t, { "trace.network": { text: network(["https://app.example.com/a", "text/html"]) } });
+  const attempt = { attachments: [{ name: "trace", path: file, contentType: "application/zip" }], status: "failed", retry: 0, expectedStatus: "passed" };
+  const footprint = takeFootprint(attempt, { baseURL: "https://app.example.com", peepsCustomerTrace: "retain-on-failure", peepsCustomerSnapshots: false }, [], () => {});
+  assert.deepEqual(footprint.paths, ["/a"], "Peeps still reads the HAR");
+  assert.deepEqual(attempt.attachments, [], "the customer's report keeps no trace with snapshots they turned off");
+  assert.equal(existsSync(file), false);
+  // Their own policy with snapshots left as they set them: kept as today.
+  const kept = await traceFile(t, { "trace.network": { text: network(["https://app.example.com/a", "text/html"]) } });
+  const attempt2 = { attachments: [{ name: "trace", path: kept, contentType: "application/zip" }], status: "failed", retry: 0, expectedStatus: "passed" };
+  takeFootprint(attempt2, { baseURL: "https://app.example.com", peepsCustomerTrace: "retain-on-failure" }, [], () => {});
+  assert.equal(attempt2.attachments.length, 1);
+});

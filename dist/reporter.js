@@ -312,7 +312,7 @@ function footprintFromText(traces, origins) {
     const parsed = new URL(snapshot.request.url, origins.baseUrls.find((base) => hostnameOf(base)));
     if (!APP_PROTOCOLS.has(parsed.protocol) || !appHosts.has(parsed.host)) return;
     let p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    const image = p === "/_next/image" ? parsed.searchParams.get("url") : null;
+    const image = p.endsWith("/_next/image") ? parsed.searchParams.get("url") : null;
     if (image && image.startsWith("/") && !image.startsWith("//")) p = `${p}?url=${image}`;
     const method = (snapshot.request.method ?? "GET").toUpperCase();
     const cached = snapshot.response?._transferSize === 0;
@@ -450,7 +450,7 @@ function takeFootprint(attempt, use, origins, log = console.log) {
   const baseUrls = [process.env.BASE_URL, use.baseURL].filter((url) => typeof url === "string" && url !== "");
   const footprint = footprintFromTrace(traces.map((a) => a.path), { baseUrls, origins });
   const policy = typeof use.peepsCustomerTrace === "string" ? use.peepsCustomerTrace : void 0;
-  if (!keepsTrace(policy, attempt)) {
+  if (use.peepsCustomerSnapshots === false || !keepsTrace(policy, attempt)) {
     for (const trace of traces) {
       attempt.attachments.splice(attempt.attachments.indexOf(trace), 1);
       try {
@@ -819,10 +819,10 @@ var PeepsCiReporter = class {
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
   testEnded(test, result, now) {
-    const footprint = this.plan.footprints ? takeFootprint(
-      { attachments: result.attachments, status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
+    const footprint = this.plan.footprints || this.plan.evidence?.physical ? takeFootprint(
+      { attachments: result.attachments ?? [], status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
       test.parent.project()?.use ?? {},
-      this.plan.footprints.origins
+      this.plan.footprints?.origins ?? []
     ) : void 0;
     const entry = this.entryFor(test);
     if (!entry && this.plan.evidence?.physical) {

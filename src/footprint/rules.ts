@@ -214,7 +214,8 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
     if (!APP_PROTOCOLS.has(parsed.protocol) || !appHosts.has(parsed.host)) return;
     let p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
     // `next/image` of an own-host path is a request to that route (BUILD-PLAN §10).
-    const image = p === "/_next/image" ? parsed.searchParams.get("url") : null;
+    // At the end of the path: a basePath app's is `/base/_next/image` (review Fable re-check B10-R).
+    const image = p.endsWith("/_next/image") ? parsed.searchParams.get("url") : null;
     if (image && image.startsWith("/") && !image.startsWith("//")) p = `${p}?url=${image}`;
     const method = (snapshot.request.method ?? "GET").toUpperCase();
     // A cache hit transfers nothing: Playwright 1.63 records its transfer size as 0.
