@@ -168,7 +168,16 @@ export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: s
   };
 }
 
-export async function runReport(env: RunnerEnv, peeps: PeepsClient, options: { matrixLeg?: ReturnType<typeof matrixLegOf> } = {}): Promise<void> {
+export async function runReport(
+  env: RunnerEnv,
+  peeps: PeepsClient,
+  options: {
+    matrixLeg?: ReturnType<typeof matrixLegOf>;
+    /** Seams for the A13 wiring test: the negotiation and the fingerprint (`prepareImpact`). */
+    negotiate?: typeof negotiateTargetedRuns;
+    prepareImpact?: typeof prepareImpact;
+  } = {},
+): Promise<void> {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
@@ -184,7 +193,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient, options: { m
   const started = Date.now();
   // A13: which matrix entry this job is; one the action can't tell apart runs as version 2.
   const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
-  const negotiated = legGate(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
+  const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : undefined;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   // The negotiated codec (the highest a project's Peeps reads and this action writes): version 3
@@ -205,7 +214,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient, options: { m
   const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list, fingerprintRead) : undefined;
   try {
     let impact = negotiated.collect
-      ? await prepareImpact({
+      ? await (options.prepareImpact ?? prepareImpact)({
           appDir: env.workingDirectory,
           sha: env.sha,
           eventName: env.eventName,

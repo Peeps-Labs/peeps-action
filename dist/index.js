@@ -3562,7 +3562,7 @@ async function runReport(env, peeps, options = {}) {
   const specFiles = specFilesOf(list).map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.join(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
   const started = Date.now();
   const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
-  const negotiated = legGate(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
+  const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   let codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
@@ -3574,7 +3574,7 @@ async function runReport(env, peeps, options = {}) {
   const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
   const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list, fingerprintRead) : void 0;
   try {
-    let impact = negotiated.collect ? await prepareImpact({
+    let impact = negotiated.collect ? await (options.prepareImpact ?? prepareImpact)({
       appDir: env.workingDirectory,
       sha: env.sha,
       eventName: env.eventName,
