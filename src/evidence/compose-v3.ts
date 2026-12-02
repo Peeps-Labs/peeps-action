@@ -107,8 +107,9 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
     const contractSpecs = new Set(input.contractFiles ?? []);
     for (const [run, bound] of bounds) {
       // What its spec touches directly could be anything when it wasn't read: no effects part (v2)
-      // for a verified member; an all-routes member stays every store, as before.
-      if (!input.direct) {
+      // for a verified member; an all-routes member stays every store, as before. An unqualified
+      // member is every store too: Peeps refuses its recording before it reads any effects.
+      if (!input.direct || bound.state === "unqualified") {
         if (bound.state !== "verified") effects.set(run, EVERY_STORE);
         continue;
       }

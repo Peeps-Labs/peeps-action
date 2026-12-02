@@ -423,6 +423,9 @@ test("an all-routes member composes its spec's direct effects and the reset fixt
     assert.ok(effects!.writes.includes("store:*") && effects!.reads.includes("store:*"), `${why}: ${JSON.stringify(effects)}`);
   }
   assert.deepEqual(at({ direct: null }).get("r1"), { writes: ["store:*"], reads: ["store:*"] }, "none read at all");
+  // An unqualified member is every store: Peeps refuses its recording before it reads any effects.
+  bounds.set("e2e/a.spec.ts:3", { bound: { state: "unqualified", cause: "app_lost" } as never, producers: [] });
+  assert.deepEqual(at({ direct }).get("r1"), { writes: ["store:*"], reads: ["store:*"] }, "unqualified");
 });
 
 // I6 item 3: a v3 member keeps the legacy tokens the v2 path writes, so today's rules still read it.
