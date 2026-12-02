@@ -695,6 +695,16 @@ function selectionDifference(selected, listed) {
     extra: listed.filter((test) => !wanted.has(identity(test)))
   };
 }
+function unshardedRepeats(selected, own, found) {
+  const counted = (list) => {
+    const n = /* @__PURE__ */ new Map();
+    for (const test of list) n.set(identity(test), (n.get(identity(test)) ?? 0) + 1);
+    return n;
+  };
+  const here = counted(own);
+  const there = counted(found);
+  return selected.filter((test) => (here.get(identity(test)) ?? 0) > 1 || (there.get(identity(test)) ?? 0) > (here.get(identity(test)) ?? 0));
+}
 function identity(test) {
   return JSON.stringify([test.pwProject ?? "", test.path, test.titlePath]);
 }
@@ -1113,6 +1123,140 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
   return new Uint8Array(bytes);
 }
 
+// src/three-sets.ts
+var import_node_crypto3 = require("node:crypto");
+var THREE_SETS_LIMITS = {
+  identities: 2e4,
+  path: 600,
+  titlePath: 2e3,
+  /** Segments in one title path. */
+  titleSegments: 50,
+  /** One list, serialized, in UTF-8 bytes. */
+  listBytes: 4 * 1024 * 1024,
+  project: 200,
+  repeat: 1e3,
+  retries: 100
+};
+var MAX_BODY_BYTES = 8 * 1024 * 1024;
+var TITLE_SEPARATOR = " \u203A ";
+var identityKey = (identity2) => JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]);
+var repoPath = (rootDir, file) => {
+  const trimmed = rootDir.trim();
+  const root = trimmed === "" || trimmed === "." || trimmed === "./" ? "" : trimmed.replace(/^\.\//, "").replace(/\/+$/, "");
+  const rel = file.replace(/^\.\//, "");
+  return root === "" ? rel : `${root}/${rel}`;
+};
+function inventoryOf(list, rootDir) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Map();
+  const walk3 = (suite, titles, isFile) => {
+    const here = isFile ? titles : [...titles, suite.title];
+    for (const spec of suite.specs ?? []) {
+      for (const t of spec.tests ?? []) {
+        const identity2 = { path: repoPath(rootDir, spec.file), titlePath: [...here, spec.title], project: t.projectName ?? "" };
+        const key = JSON.stringify([identity2.path, identity2.titlePath, identity2.project]);
+        const repeat = seen.get(key) ?? 0;
+        seen.set(key, repeat + 1);
+        out.push({ ...identity2, repeat });
+      }
+    }
+    for (const child of suite.suites ?? []) walk3(child, here, false);
+  };
+  for (const suite of list.suites) walk3(suite, [], true);
+  return out;
+}
+var TERMINAL_STATUSES = ["passed", "failed", "timedOut", "skipped", "interrupted"];
+var EXPECTED_STATUSES = ["passed", "failed", "skipped"];
+var FLAGS = ISOLATION_FLAGS;
+var whole = (n, max) => Number.isInteger(n) && n >= 0 && n <= max;
+var fits = (identity2) => typeof identity2 === "object" && identity2 !== null && typeof identity2.path === "string" && identity2.path.length >= 1 && identity2.path.length <= THREE_SETS_LIMITS.path && Array.isArray(identity2.titlePath) && identity2.titlePath.length <= THREE_SETS_LIMITS.titleSegments && identity2.titlePath.every((title) => typeof title === "string") && identity2.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && typeof identity2.project === "string" && identity2.project.length <= THREE_SETS_LIMITS.project && whole(identity2.repeat, THREE_SETS_LIMITS.repeat) && (!("retries" in identity2) || TERMINAL_STATUSES.includes(identity2.status) && EXPECTED_STATUSES.includes(identity2.expectedStatus) && whole(identity2.retries, THREE_SETS_LIMITS.retries));
+function bounded(identities, keyOf = identityKey, fit = fits) {
+  const why = identities.length > THREE_SETS_LIMITS.identities ? `${identities.length} identities, past ${THREE_SETS_LIMITS.identities}` : !identities.every(fit) ? "an identity past Peeps' bounds" : new Set(identities.map(keyOf)).size !== identities.length ? "an identity twice" : Buffer.byteLength(JSON.stringify(identities)) > THREE_SETS_LIMITS.listBytes ? `past ${THREE_SETS_LIMITS.listBytes} bytes` : null;
+  if (why === null) return [...identities];
+  console.log(`[peeps] not sending a list of ${identities.length} test(s): ${why}, so Peeps would read it as none`);
+  return null;
+}
+function forBatch(identities, batches) {
+  const owner = /* @__PURE__ */ new Map();
+  for (const batch of batches) {
+    for (const t of batch.tests) {
+      const key = JSON.stringify([t.path, t.titlePath, t.pwProject]);
+      if (!owner.get(key)?.includes(batch.batchId)) owner.set(key, [...owner.get(key) ?? [], batch.batchId]);
+    }
+  }
+  const out = new Map(batches.map((b) => [b.batchId, []]));
+  for (const identity2 of identities) {
+    const owners = owner.get(JSON.stringify([identity2.path, identity2.titlePath.join(TITLE_SEPARATOR), identity2.project])) ?? batches.slice(0, 1).map((b) => b.batchId);
+    for (const id of owners) out.get(id).push(identity2);
+  }
+  return out;
+}
+var asExpected = (identity2) => {
+  const { status, expectedStatus } = identity2;
+  return status === void 0 || status === (expectedStatus ?? "passed");
+};
+function mergeSets(parts) {
+  if (parts.length === 0 || parts.some((part) => !Array.isArray(part))) return null;
+  if (parts.some((part) => bounded(part) === null)) return null;
+  const byKey = /* @__PURE__ */ new Map();
+  for (const part of parts) {
+    for (const identity2 of part) {
+      const earlier = byKey.get(identityKey(identity2));
+      if (!earlier || !asExpected(identity2) || asExpected(earlier)) byKey.set(identityKey(identity2), identity2);
+    }
+  }
+  return bounded([...byKey.values()]);
+}
+var isolationFits = (entry) => fits(entry) && whole(entry.retry, THREE_SETS_LIMITS.retries) && Array.isArray(entry.flags) && entry.flags.every((flag2, at) => FLAGS.includes(flag2) && (at === 0 || FLAGS.indexOf(entry.flags[at - 1]) < FLAGS.indexOf(flag2)));
+function boundedIsolation(entries) {
+  return bounded(entries, (entry) => JSON.stringify([identityKey(entry), entry.retry]), isolationFits);
+}
+function withinWireCap(body, optional) {
+  const out = { ...body };
+  const dropped = [];
+  for (const group of optional) {
+    if (Buffer.byteLength(JSON.stringify(out)) <= MAX_BODY_BYTES) break;
+    for (const key of group) {
+      if (!(key in out)) continue;
+      delete out[key];
+      dropped.push(key);
+    }
+  }
+  return { body: out, dropped };
+}
+function completionFields(batches, sets) {
+  const effective = sets.effective ? forBatch(sets.effective, batches) : null;
+  const terminals = sets.terminals ? forBatch(sets.terminals, batches) : null;
+  const isolation = sets.isolation ? forBatch(sets.isolation, batches) : null;
+  return new Map(
+    batches.map((b) => [
+      b.batchId,
+      {
+        ...effective ? { effective: effective.get(b.batchId) } : {},
+        ...terminals ? { terminals: terminals.get(b.batchId) } : {},
+        ...isolation ? { isolation: isolation.get(b.batchId) } : {}
+      }
+    ])
+  );
+}
+function filterOf(config) {
+  return config.shard && config.shard.total > 1 ? ["shard"] : [];
+}
+function legOf(input2) {
+  const harness = input2.harness;
+  if (!harness || harness.length === 0 || harness.some((p) => p.digests === null)) return null;
+  const digests = [...harness].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0).map((p) => [p.projectId, [...p.digests].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
+  const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
+  const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
+  return (0, import_node_crypto3.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard])).digest("hex");
+}
+function announceSetsOf(input2) {
+  if (input2.codecVersion < 3 || !input2.whole) return {};
+  const inventory = bounded(inventoryOf(input2.whole, input2.rootDir));
+  if (!inventory) return {};
+  return { inventory, filter: filterOf(input2.list.config), ...input2.leg ? { leg: input2.leg } : {} };
+}
+
 // src/evidence/server/closure-sets.ts
 function closureSetsOf(closures) {
   const groups = [];
@@ -1163,7 +1307,7 @@ function unfactor(factored) {
 var referencesOf = (factored) => factored.routes.reduce((n, r) => n + r.closure.length, 0);
 
 // src/evidence/hash.ts
-var import_node_crypto3 = require("node:crypto");
+var import_node_crypto4 = require("node:crypto");
 var ROUTE_ENCODER_VERSION = 1;
 var KEY_BYTES = 32;
 var ID_HEX = 32;
@@ -1177,10 +1321,10 @@ function parseProjectKey(text2) {
   return key.length === KEY_BYTES && key.toString("base64url") === text2 ? key : null;
 }
 function keyedId(key, kind, value) {
-  return (0, import_node_crypto3.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
+  return (0, import_node_crypto4.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
 }
 function segmentId(key, segment) {
-  return (0, import_node_crypto3.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
+  return (0, import_node_crypto4.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
 }
 function tokenOf(key, plain) {
   const table = /^(table:[rw]):(.+)$/s.exec(plain);
@@ -1388,7 +1532,7 @@ function footprintsRecording(key, input2) {
 }
 
 // src/evidence/upload.ts
-var import_node_crypto4 = require("node:crypto");
+var import_node_crypto5 = require("node:crypto");
 var import_node_zlib = require("node:zlib");
 var FINGERPRINT_PATH = "/api/v1/ci/impact/fingerprint";
 var evidencePath = (batchId) => `/api/v1/ci/batches/${encodeURIComponent(batchId)}/evidence`;
@@ -1417,7 +1561,7 @@ var say = (message) => console.log(`[peeps] ${message}`);
 async function uploadFingerprint(transport, input2, log = say) {
   try {
     const payload = encodePayload(input2.blob, input2.codecVersion, input2.writer);
-    const digest = (0, import_node_crypto4.createHash)("sha256").update(payload).digest("hex");
+    const digest = (0, import_node_crypto5.createHash)("sha256").update(payload).digest("hex");
     const bytes = (0, import_node_zlib.gzipSync)(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the fingerprint is ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     const query = new URLSearchParams({ projectId: input2.projectId, protocolVersion: String(PROTOCOL_VERSION), binding: input2.binding, keyVersion: input2.keyVersion, digest });
@@ -1558,10 +1702,12 @@ async function prepareImpact(input2, log = say2) {
     if (omitted.length > 0) log(`the harness leaves out what the --list didn't say: ${omitted.join(", ")}`);
   }
   const closures = enriched ? unfactor(enriched.closures) : null;
+  const digests = new Map(asked.map((collect) => [collect.projectId, harnessInput ? harnessDigests(collect.key, harnessInput) : null]));
+  const leg = input2.legParts ? legOf({ ...input2.legParts, harness: asked.map((collect) => ({ projectId: collect.projectId, digests: digests.get(collect.projectId) ?? null })) }) : null;
   const projects = [];
   for (const collect of asked) {
     let blob = fingerprintRecording(fingerprint, collect.key);
-    const harness = harnessInput ? harnessDigests(collect.key, harnessInput) : null;
+    const harness = digests.get(collect.projectId) ?? null;
     const codecVersion = Math.min(collect.codecVersion, writer);
     const states = input2.states ?? (enriched?.states ? () => statesOf(enriched) : void 0);
     if (closures && enriched && harness && states && codecVersion >= 3) {
@@ -1574,10 +1720,11 @@ async function prepareImpact(input2, log = say2) {
         log(`route evidence: the version 3 fingerprint couldn't be encoded (${String(error).slice(0, 200)}), so it goes up as version 1`);
       }
     }
-    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
+    const label = codecVersion >= 3 && leg ? leg : input2.leg;
+    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: label, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt, harness });
   }
-  return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null } : null;
+  return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null, leg } : null;
 }
 
 // src/reach/match.ts
@@ -2398,7 +2545,7 @@ function settleBuildDir(dir, snapshot) {
 
 // src/evidence/server/lifecycle.ts
 var import_node_child_process3 = require("node:child_process");
-var import_node_crypto5 = require("node:crypto");
+var import_node_crypto6 = require("node:crypto");
 var import_node_fs6 = require("node:fs");
 var import_node_path12 = __toESM(require("node:path"));
 
@@ -2511,7 +2658,7 @@ async function runInvocation(app, options, tests) {
   (0, import_node_fs6.mkdirSync)(options.dir, { recursive: true, mode: 448 });
   let probe = {};
   if (options.probe) {
-    const nonce = (0, import_node_crypto5.randomBytes)(16).toString("hex");
+    const nonce = (0, import_node_crypto6.randomBytes)(16).toString("hex");
     (0, import_node_fs6.writeFileSync)(import_node_path12.default.join(options.dir, "probe"), nonce, { mode: 384 });
     probe = { [PROBE_HEADER]: nonce };
   }
@@ -2830,34 +2977,43 @@ async function recordServer(input2) {
 var ordered = (set) => ISOLATION_FLAGS.filter((flag2) => set.has(flag2));
 function attemptIsolation(attempts, log, options) {
   const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
-  const usable = options.workers === 1 && log.state === "ok" && options.resetPath !== null;
-  if (!usable) return ran.map(({ testId, retry, repeatEachIndex }) => ({ testId, retry, repeatEachIndex, flags: [] }));
-  ran.forEach((a, i) => {
-    const next = ran[i + 1];
-    if (next && a.endMs > next.beginMs) ran[i] = { ...a, endMs: next.beginMs };
-  });
+  const slots = new Set(ran.map((a) => a.parallelIndex));
+  const oneSlot = slots.size <= 1 && !slots.has(void 0);
+  const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
+  const none = (a) => ({ testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: [] });
+  if (!usable) return ran.map(none);
   const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
-  const inWindow = (a) => lines.filter((l) => l.startMs >= a.beginMs && l.startMs <= a.endMs);
-  const isReset = (l) => l !== void 0 && l.method === "POST" && l.path === options.resetPath && l.status === 200;
+  const within = (a, l) => l.startMs >= a.beginMs && l.startMs < a.endMs;
+  const inWindow = (a) => lines.filter((l) => within(a, l));
+  const overlaps = (a) => ran.some((b) => b !== a && b.beginMs < a.endMs && a.beginMs < b.endMs);
+  const isReset = (l) => options.resetIsTotal === true && l !== void 0 && l.method === "POST" && l.path === options.resetPath && l.status === 200 && l.endMs !== null;
   const first = (own) => {
     const head = own.find((l) => !own.some((m) => m.startMs < l.startMs || m.startMs === l.startMs && m.pid === l.pid && m.seq < l.seq));
     if (!head) return void 0;
     return own.some((m) => m !== head && m.startMs === head.startMs && m.pid !== head.pid) ? void 0 : head;
   };
+  const openingReset = (own) => {
+    const head = first(own);
+    if (!isReset(head)) return void 0;
+    return own.every((l) => l === head || l.pid === head.pid && l.startMs >= head.endMs) ? head : void 0;
+  };
   return ran.map((a, index) => {
+    if (overlaps(a)) return none(a);
     const own = inWindow(a);
     const next = ran[index + 1];
-    const nextOwn = next ? inWindow(next) : [];
-    const nextFirst = first(nextOwn);
-    const boundary = next ? isReset(nextFirst) ? nextFirst.startMs : next.beginMs : Number.POSITIVE_INFINITY;
-    const flags = /* @__PURE__ */ new Set();
-    if (isReset(first(own))) flags.add("reset_first");
-    if (!lines.some((l) => l.startMs > a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
-    const drained = own.every((l) => l.endMs !== null && l.endMs <= boundary || options.confined?.(l) === true);
-    if (drained) flags.add("work_drained");
-    if (!ran.some((b) => b !== a && b.beginMs < a.endMs && a.beginMs < b.endMs)) flags.add("non_overlapping");
+    const nextReset = next ? openingReset(inWindow(next)) : void 0;
+    const boundary = next ? nextReset ? nextReset.startMs : next.beginMs : Number.POSITIVE_INFINITY;
+    const flags = /* @__PURE__ */ new Set(["non_overlapping"]);
+    if (openingReset(own)) flags.add("reset_first");
+    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
+    const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
+    const confined = (l) => nextReset !== void 0 && l.pid === nextReset.pid && options.confined?.(l) === true;
+    if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
+}
+function ownedCleanly(problems) {
+  return problems.length === 0;
 }
 function isolationNeeded(run) {
   return run.codecVersion >= 3 && run.appGiven && run.targeted && !run.ranFullSuite;
@@ -2865,14 +3021,18 @@ function isolationNeeded(run) {
 function windowsOf(records) {
   const out = [];
   for (const r of records) {
-    const begin = typeof r.workerStartMs === "number" ? r.workerStartMs : r.beginMs;
-    if (typeof begin !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: begin, endMs: r.endMs, status: r.status });
+    if (typeof r.workerStartMs !== "number" || typeof r.workerEndMs !== "number" || typeof r.status !== "string") continue;
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {} });
   }
   return out;
 }
 function routeMeetsPath(route, path26) {
   return surfaceMeetsPath(route.replace(/^route:/, ""), path26);
+}
+function resetIsTotal(states, resetPath) {
+  if (!states || resetPath === null) return false;
+  const serving = states.filter((state) => routeMeetsPath(state.route, resetPath));
+  return serving.length > 0 && serving.every((state) => state.stores.some((store) => store.id === "store:process:*" && store.access === "writer"));
 }
 function confinedBy(states) {
   if (!states) return () => false;
@@ -2885,13 +3045,14 @@ function confinedBy(states) {
 // src/evidence/server/reset-route.ts
 var import_node_path15 = __toESM(require("node:path"));
 var BUDGET_MS2 = 1e4;
-async function workspaceResetPath(workspace, specs, options = {}) {
+async function workspaceFixtureFacts(workspace, specs, options = {}) {
   const answer = await runBundled(
     options.scanner ?? import_node_path15.default.join(__dirname, "reach.js"),
     { kind: "resetRoute", root: workspace, specs },
     options.budgetMs ?? BUDGET_MS2
   ).catch(() => null);
-  return answer && answer !== "timeout" && typeof answer.resetPath === "string" ? answer.resetPath : null;
+  if (!answer || answer === "timeout" || typeof answer.resetPath !== "string") return { resetPath: null, teardownProven: false };
+  return { resetPath: answer.resetPath, teardownProven: answer.teardownProven === true };
 }
 async function workspaceContracts(workspace, specs, options = {}) {
   const answer = await runBundled(
@@ -2900,109 +3061,8 @@ async function workspaceContracts(workspace, specs, options = {}) {
     options.budgetMs ?? BUDGET_MS2
   ).catch(() => null);
   if (!answer || answer === "timeout") return null;
-  return { resetPath: typeof answer.resetPath === "string" ? answer.resetPath : null, contracts: Array.isArray(answer.contracts) ? answer.contracts : null };
-}
-
-// src/three-sets.ts
-var import_node_crypto6 = require("node:crypto");
-var THREE_SETS_LIMITS = {
-  identities: 2e4,
-  path: 600,
-  titlePath: 2e3,
-  project: 200,
-  repeat: 1e3,
-  retries: 100
-};
-var TITLE_SEPARATOR = " \u203A ";
-var identityKey = (identity2) => JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]);
-var repoPath = (rootDir, file) => {
-  const trimmed = rootDir.trim();
-  const root = trimmed === "" || trimmed === "." || trimmed === "./" ? "" : trimmed.replace(/^\.\//, "").replace(/\/+$/, "");
-  const rel = file.replace(/^\.\//, "");
-  return root === "" ? rel : `${root}/${rel}`;
-};
-function inventoryOf(list, rootDir) {
-  const out = [];
-  const walk3 = (suite, titles, isFile) => {
-    const here = isFile ? titles : [...titles, suite.title];
-    for (const spec of suite.specs ?? []) {
-      const seen = /* @__PURE__ */ new Map();
-      for (const t of spec.tests ?? []) {
-        const project = t.projectName ?? "";
-        const repeat = seen.get(project) ?? 0;
-        seen.set(project, repeat + 1);
-        out.push({ path: repoPath(rootDir, spec.file), titlePath: [...here, spec.title], project, repeat });
-      }
-    }
-    for (const child of suite.suites ?? []) walk3(child, here, false);
-  };
-  for (const suite of list.suites) walk3(suite, [], true);
-  return out;
-}
-var fits = (identity2) => identity2.path.length >= 1 && identity2.path.length <= THREE_SETS_LIMITS.path && identity2.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && identity2.project.length <= THREE_SETS_LIMITS.project && Number.isInteger(identity2.repeat) && identity2.repeat >= 0 && identity2.repeat <= THREE_SETS_LIMITS.repeat && (!("retries" in identity2) || identity2.retries >= 0 && identity2.retries <= THREE_SETS_LIMITS.retries);
-function bounded(identities) {
-  const byKey = /* @__PURE__ */ new Map();
-  for (const identity2 of identities) if (!byKey.has(identityKey(identity2))) byKey.set(identityKey(identity2), identity2);
-  const unique = [...byKey.values()];
-  if (unique.length > THREE_SETS_LIMITS.identities || !unique.every(fits)) return null;
-  return unique;
-}
-function forBatch(identities, batches) {
-  const owner = /* @__PURE__ */ new Map();
-  for (const batch of batches) {
-    for (const t of batch.tests) {
-      const key = JSON.stringify([t.path, t.titlePath, t.pwProject]);
-      owner.set(key, [...owner.get(key) ?? [], batch.batchId]);
-    }
-  }
-  const out = new Map(batches.map((b) => [b.batchId, []]));
-  for (const identity2 of identities) {
-    const owners = owner.get(JSON.stringify([identity2.path, identity2.titlePath.join(TITLE_SEPARATOR), identity2.project])) ?? batches.slice(0, 1).map((b) => b.batchId);
-    for (const id of owners) out.get(id).push(identity2);
-  }
-  return out;
-}
-function mergeSets(parts) {
-  if (parts.length === 0 || parts.some((part) => !Array.isArray(part))) return null;
-  const byKey = /* @__PURE__ */ new Map();
-  for (const part of parts) for (const identity2 of part) byKey.set(identityKey(identity2), identity2);
-  return bounded([...byKey.values()]);
-}
-function completionFields(batches, sets) {
-  const effective = sets.effective ? forBatch(sets.effective, batches) : null;
-  const terminals = sets.terminals ? forBatch(sets.terminals, batches) : null;
-  const isolation = sets.isolation ? forBatch(sets.isolation, batches) : null;
-  return new Map(
-    batches.map((b) => [
-      b.batchId,
-      {
-        ...effective ? { effective: effective.get(b.batchId) } : {},
-        ...terminals ? { terminals: terminals.get(b.batchId) } : {},
-        ...isolation ? { isolation: isolation.get(b.batchId) } : {}
-      }
-    ])
-  );
-}
-function filterOf(config) {
-  return config.shard && config.shard.total > 1 ? ["shard"] : [];
-}
-function legOf(input2) {
-  const harness = input2.harness;
-  if (!harness || harness.length === 0 || harness.some((p) => p.digests === null)) return null;
-  const digests = [...harness].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0).map((p) => [p.projectId, [...p.digests].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
-  const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
-  const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
-  return (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard])).digest("hex");
-}
-function legHarnessOf(asked, prepared) {
-  if (!prepared) return null;
-  return asked.map(({ projectId }) => ({ projectId, digests: prepared.find((p) => p.projectId === projectId)?.harness ?? null }));
-}
-function announceSetsOf(input2) {
-  if (input2.codecVersion < 3 || !input2.whole) return {};
-  const inventory = bounded(inventoryOf(input2.whole, input2.rootDir));
-  if (!inventory) return {};
-  return { inventory, filter: filterOf(input2.list.config), ...input2.leg ? { leg: input2.leg } : {} };
+  const resetPath = typeof answer.resetPath === "string" ? answer.resetPath : null;
+  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null };
 }
 
 // src/evidence/server/test-effects.ts
@@ -3060,7 +3120,8 @@ function composeV3Parts(input2) {
       const tests = new Set(invocation.tests);
       const windows = windowsOf(planned.filter((r) => tests.has(r.testId)));
       for (const r of planned) if (tests.has(r.testId) && r.status === "skipped" && !isolation.has(r.runId)) isolation.set(r.runId, []);
-      for (const attempt of attemptIsolation(windows, invocation.log, { ...input2.isolation, confined: confinedBy(input2.states) })) {
+      const options = { ...input2.isolation, resetIsTotal: resetIsTotal(input2.states, input2.isolation.resetPath), teardownProven: input2.isolation.teardownProven === true, confined: confinedBy(input2.states) };
+      for (const attempt of attemptIsolation(windows, invocation.log, options)) {
         const run2 = runOf.get(attempt.testId);
         if (!run2) continue;
         const list = isolation.get(run2) ?? [];
@@ -3357,8 +3418,8 @@ async function runReport(env, peeps) {
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
   const sharded = filterOf(list.config).length > 0;
-  const whole = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
-  const setsFields = announceSetsOf({ codecVersion, list, whole, rootDir, leg: null });
+  const whole2 = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
+  const setsFields = announceSetsOf({ codecVersion, list, whole: whole2, rootDir, leg: null });
   if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
   let fingerprinted;
   const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
@@ -3372,10 +3433,11 @@ async function runReport(env, peeps) {
       collect: negotiated.collect,
       repository: await localRepository(env.workspace),
       transport: peepsTransport(env.peepsUrl, () => peeps.token()),
-      harness: harnessJobOf(env, list, rootDirAbs, specFiles)
+      harness: harnessJobOf(env, list, rootDirAbs, specFiles),
+      legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard }
     }) : null;
     fingerprinted();
-    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard, harness: legHarnessOf(negotiated.collect ?? [], impact?.projects ?? null) });
+    const leg = impact?.leg ?? null;
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
@@ -3389,15 +3451,22 @@ async function runReport(env, peeps) {
       ...setsFields.inventory && leg ? { leg } : {}
     };
     let reach = computed;
+    let saidTooLarge = false;
+    const sized = (body) => {
+      const fit = withinWireCap(body, [["inventory", "filter", "leg"]]);
+      if (fit.dropped.length > 0 && !saidTooLarge) console.log("[peeps] not sending the test inventory: the announce would be past what Peeps takes in one request");
+      saidTooLarge ||= fit.dropped.length > 0;
+      return fit.body;
+    };
     let response;
     try {
-      response = await peeps.post("/api/v1/ci/batches", { ...announce, ...reach ? { reach } : {}, ...impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {} });
+      response = await peeps.post("/api/v1/ci/batches", sized({ ...announce, ...reach ? { reach } : {}, ...impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {} }));
     } catch (error) {
       if (!reach && !impact || !(error instanceof PeepsHttpError) || error.status >= 500 || error.status === 401 || error.status === 403) throw error;
       console.log(`[peeps] Peeps refused what this ${reach ? "pull request reaches" : "job recorded"} (${error.status}), so everything runs and nothing is recorded`);
       reach = void 0;
       impact = null;
-      response = await peeps.post("/api/v1/ci/batches", announce);
+      response = await peeps.post("/api/v1/ci/batches", sized(announce));
     }
     const recorded = impact?.projects.slice(0, MAX_RECEIPTS).map((project) => ({ project, batch: response.batches.find((b) => b.projectId === project.projectId) })).filter((p) => p.batch !== void 0).map(({ project, batch }) => ({ ...project, batchId: batch.batchId, runIds: batch.runs.map((run) => run.runId) }));
     const conflict = recorded?.some((p) => p.collect.coverage) ? await coverageConflictIn([rootDirAbs, env.workingDirectory]) : null;
@@ -3408,7 +3477,7 @@ async function runReport(env, peeps) {
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
     const read = await boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list));
     const bounds = read ? Promise.resolve(read.bounds) : void 0;
-    const v3 = bounds ? { inventory: whole ? bounded(inventoryOf(whole, rootDir)) : null, states: impact?.states ?? null, workers: list.config.workers ?? null, specFiles } : void 0;
+    const v3 = bounds ? { inventory: whole2 ? bounded(inventoryOf(whole2, rootDir)) : null, states: impact?.states ?? null, workers: list.config.workers ?? null, specFiles } : void 0;
     const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {}, ...v3 ? { v3 } : {} } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
@@ -3443,7 +3512,7 @@ async function runReport(env, peeps) {
       await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
       return;
     }
-    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded);
+    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded ? list : null);
     if (grep === null) {
       await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
@@ -3457,7 +3526,8 @@ async function runReport(env, peeps) {
   }
 }
 var named = (tests) => tests.slice(0, 10).map((test) => `${test.path} \u203A ${test.titlePath}`).join("; ");
-async function verifiedGrep(env, selected, listed, rootDir, unshard = false) {
+var instancesOf = (list, rootDir) => inventoryOf(list, rootDir).map((test) => ({ path: test.path, titlePath: test.titlePath.join(" \u203A "), pwProject: test.project }));
+async function verifiedGrep(env, selected, listed, rootDir, own = null) {
   const fallBack = (why) => {
     console.log(`[peeps] not narrowing, running the full suite: ${why}`);
     return null;
@@ -3469,16 +3539,18 @@ async function verifiedGrep(env, selected, listed, rootDir, unshard = false) {
   const grep = exactGrepFor(selected, listed);
   const bytes = Buffer.byteLength(grep);
   if (bytes > MAX_GREP_BYTES) return fallBack(`its grep is ${bytes} bytes, over the limit of ${MAX_GREP_BYTES}`);
-  let found;
+  let foundList;
   try {
-    found = listedTestsOf(await listTests(env, [...unshard ? [UNSHARD] : [], "--grep", grep, "--no-deps"]), rootDir);
+    foundList = await listTests(env, [...own ? [UNSHARD] : [], "--grep", grep, "--no-deps"]);
   } catch (error) {
     const why = error.stderr || String(error);
     return fallBack(`Playwright could not list the grep's tests: ${why.slice(0, 500)}`);
   }
-  const { missing, extra } = selectionDifference(selected, found);
+  const { missing, extra } = selectionDifference(selected, listedTestsOf(foundList, rootDir));
   if (missing.length > 0) return fallBack(`${missing.length} test(s) not selected by its grep: ${named(missing)}`);
   if (extra.length > 0) return fallBack(`${extra.length} other test(s) also selected by its grep: ${named(extra)}`);
+  const repeated = own ? unshardedRepeats(selected, instancesOf(own, rootDir), instancesOf(foundList, rootDir)) : [];
+  if (repeated.length > 0) return fallBack(`${repeated.length} selected test(s) repeat, and the config's shards may split their repeats: ${named(repeated)}`);
   return grep;
 }
 async function completeBatches(peeps, batches, executed, sets) {
@@ -3507,8 +3579,10 @@ async function executeAndReport(env, peeps, input2) {
     plan.sets = { dir: setsDir };
   }
   let isolationEntries = null;
+  let invocations = 1;
   await (0, import_promises10.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
+  let ranFullSuite = input2.ranFullSuite === true;
   try {
     const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path17.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
     const plan2 = input2.impact?.server;
@@ -3517,6 +3591,7 @@ async function executeAndReport(env, peeps, input2) {
     const ambientFailed = plan2?.ambient !== void 0 && ambient === null;
     if (evidence && plan2 && !input2.selection && coverage !== void 0 && !ambientFailed) {
       const blobDir = import_node_path17.default.join(scratch, "blobs");
+      invocations = 0;
       const recorded = await recordServer({
         app: { ...plan2.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
         specs: plan2.specs,
@@ -3527,31 +3602,47 @@ async function executeAndReport(env, peeps, input2) {
         tracked: plan2.tracked,
         nextDir: plan2.nextDir,
         ...ambient ? { ambient: Promise.resolve(ambient) } : {},
-        runTests: (files, index) => runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`) }, false, physical),
+        runTests: (files, index) => {
+          if (files !== null) invocations += 1;
+          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`) }, false, physical);
+        },
         attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null }))
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
+    } else if (isolating && evidence && !await ownable(env)) {
+      console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+      ranFullSuite = true;
+      exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
     } else if (isolating && evidence) {
-      const run = await runInvocation(
-        { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
-        { dir: import_node_path17.default.join(scratch, "requests"), preload: realOr(import_node_path17.default.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
-        () => runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, true)
-      );
-      exitCode = run.exitCode;
-      const requests = run.coverage?.requests;
-      const resetPath = await workspaceResetPath(env.workspace, isolating.specFiles);
+      let run = null;
+      try {
+        run = await runInvocation(
+          { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
+          { dir: import_node_path17.default.join(scratch, "requests"), preload: realOr(import_node_path17.default.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
+          () => runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, true)
+        );
+      } catch (error) {
+        if (!(error instanceof AppNotOwned)) throw error;
+        console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+        ranFullSuite = true;
+      }
+      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
+      else exitCode = run.exitCode;
+      const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
+      const requests = run && ownedCleanly(problems) ? run.coverage?.requests : void 0;
+      const facts = await workspaceFixtureFacts(env.workspace, isolating.specFiles);
       const attempts = windowsOf(evidence.read("att-"));
       const records = evidence.read("att-");
-      const isolation = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers, confined: confinedBy(isolating.states) }) : [];
+      const isolation = requests ? attemptIsolation(attempts, requests, { resetPath: facts.resetPath, workers: isolating.workers, resetIsTotal: resetIsTotal(isolating.states, facts.resetPath), teardownProven: facts.teardownProven, confined: confinedBy(isolating.states) }) : [];
       const identityOf = new Map(records.flatMap((r) => r.identity ? [[r.testId, r.identity]] : []));
       isolationEntries = isolation.flatMap((a) => {
         const identity2 = identityOf.get(a.testId);
         return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
       });
-      const whole = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${resetPath ? ` (reset ${resetPath})` : ", no reset route found"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}`);
+      const whole2 = isolation.filter((a) => a.flags.length === 4).length;
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
       exitCode = await runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, false, physical);
     }
@@ -3563,7 +3654,8 @@ async function executeAndReport(env, peeps, input2) {
   } finally {
     await evidence?.dispose().catch((error) => console.log(`[peeps] could not remove the evidence scratch directory: ${String(error).slice(0, 300)}`));
   }
-  const completion = input2.sets ? completionFields(input2.sets, { ...await readSets(setsDir), isolation: isolationEntries }) : null;
+  const read = input2.sets ? await readSets(setsDir, invocations).catch(() => ({ effective: null, terminals: null })) : null;
+  const completion = input2.sets ? completionFields(input2.sets, { ...read, isolation: isolationEntries && boundedIsolation(isolationEntries) }) : null;
   let reportUploaded = false;
   for (const b of input2.batches) {
     try {
@@ -3574,12 +3666,17 @@ async function executeAndReport(env, peeps, input2) {
       console.log(`[peeps] report upload failed for batch ${b.batchId}: ${String(error)}`);
     }
     try {
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, {
-        reportUploaded,
-        ...input2.ranFullSuite ? { ranFullSuite: true } : {},
-        ...input2.executed ? { executed: input2.executed } : {},
-        ...completion?.get(b.batchId) ?? {}
-      });
+      const fit = withinWireCap(
+        {
+          reportUploaded,
+          ...ranFullSuite ? { ranFullSuite: true } : {},
+          ...input2.executed ? { executed: input2.executed } : {},
+          ...completion?.get(b.batchId) ?? {}
+        },
+        [["isolation"], ["effective", "terminals"]]
+      );
+      if (fit.dropped.length > 0) console.log(`[peeps] not sending ${fit.dropped.join(", ")} for batch ${b.batchNumber}: past what Peeps takes in one request`);
+      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, fit.body);
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
     }
@@ -3711,7 +3808,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
           inventory: impact.v3?.inventory ?? null,
           contractFiles: contracts?.contracts ?? null,
           invocations: server?.invocations ?? [],
-          isolation: contracts ? { resetPath: contracts.resetPath, workers: impact.v3?.workers ?? null } : null,
+          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null } : null,
           states: impact.v3?.states ?? null
         })
       } : {}
@@ -3731,6 +3828,21 @@ async function wholeList(env) {
     return null;
   }
 }
+var AppNotOwned = class extends Error {
+  constructor() {
+    super("the action couldn't take Playwright's webServer over");
+  }
+};
+async function ownable(env) {
+  try {
+    const capture = await prepareCaptureConfig(env, { ownsApp: true });
+    await capture.cleanup();
+    return true;
+  } catch (error) {
+    console.warn(`[peeps] the wrapper config that lifts Playwright's webServer couldn't be built: ${String(error).slice(0, 300)}`);
+    return false;
+  }
+}
 async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, ownsApp = false, physical = false) {
   const reporterPath = import_node_path17.default.join(__dirname, "reporter.js");
   const reporters = invocation ? invocation.files === null ? "list" : `${reporterPath},list${invocation.blobFile ? ",blob" : ""}` : `${reporterPath},list,html`;
@@ -3747,6 +3859,7 @@ async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {},
   } catch (error) {
     console.warn(`[peeps] screenshot/video defaults could not be applied; using the original config: ${String(error)}`);
   }
+  if (ownsApp && !capture) throw new AppNotOwned();
   const configPath = capture?.configPath ?? env.configPath;
   if (configPath) args.push("--config", configPath);
   if (selection) args.push(...selectionArgs(selection));
@@ -3845,10 +3958,21 @@ function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard) {
   const tracked = trackedFiles(env.workingDirectory);
   return { app: env.app, specs, nextDir, tracked: (file) => tracked.has(file) };
 }
-async function readSets(dir) {
-  const names = (await (0, import_promises10.readdir)(dir).catch(() => [])).sort();
-  const parts = async (prefix) => Promise.all(names.filter((n) => n.startsWith(`${prefix}-`)).map((n) => (0, import_promises10.readFile)(import_node_path17.default.join(dir, n), "utf8").then((text2) => JSON.parse(text2), () => null)));
-  return { effective: mergeSets(await parts("effective")), terminals: mergeSets(await parts("terminals")) };
+async function readSets(dir, expected) {
+  const names = await (0, import_promises10.readdir)(dir).catch(() => []);
+  const read = async (set) => {
+    const files = names.flatMap((name) => {
+      const at = new RegExp(`^${set}-(\\d+)-(\\d+)\\.json$`).exec(name);
+      return at ? [{ name, pid: Number(at[1]), ms: Number(at[2]) }] : [];
+    }).sort((a, b) => a.ms - b.ms || a.pid - b.pid);
+    if (files.length !== expected) {
+      console.log(`[peeps] not sending the ${set} set: ${files.length} of ${expected} Playwright process(es) wrote it`);
+      return null;
+    }
+    const parts = await Promise.all(files.map(({ name }) => (0, import_promises10.readFile)(import_node_path17.default.join(dir, name), "utf8").then((text2) => JSON.parse(text2)).catch(() => void 0)));
+    return mergeSets(parts);
+  };
+  return { effective: await read("effective"), terminals: await read("terminals") };
 }
 async function mergeReports(env, blobDir, reportDir) {
   if (!(0, import_node_fs7.existsSync)(blobDir)) return;
@@ -5993,10 +6117,10 @@ function pendingMarkerNote(output) {
 }
 var ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 function decodeEntities(text2) {
-  return text2.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, code) => {
+  return text2.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole2, code) => {
     if (code.startsWith("#x") || code.startsWith("#X")) return String.fromCodePoint(parseInt(code.slice(2), 16));
     if (code.startsWith("#")) return String.fromCodePoint(parseInt(code.slice(1), 10));
-    return ENTITIES[code.toLowerCase()] ?? whole;
+    return ENTITIES[code.toLowerCase()] ?? whole2;
   });
 }
 function attributes(tag) {
@@ -6156,8 +6280,8 @@ async function runPytestTool(env, input2, deps = defaultDeps) {
       }
     }
     const firstBreak = ran.output.indexOf("\n");
-    const whole = ran.output.length < OUTPUT_TAIL_CHARS ? ran.output : firstBreak < 0 ? "" : ran.output.slice(firstBreak + 1);
-    const note = hook && xml === null && ran.code === 0 ? pendingMarkerNote(whole) : null;
+    const whole2 = ran.output.length < OUTPUT_TAIL_CHARS ? ran.output : firstBreak < 0 ? "" : ran.output.slice(firstBreak + 1);
+    const note = hook && xml === null && ran.code === 0 ? pendingMarkerNote(whole2) : null;
     return {
       exitCode: ran.code,
       durationMs: Date.now() - started,

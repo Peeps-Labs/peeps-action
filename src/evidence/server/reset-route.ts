@@ -9,12 +9,18 @@ import { runBundled } from "../../reach/process";
 const BUDGET_MS = 10_000;
 
 export async function workspaceResetPath(workspace: string, specs: string[], options: { budgetMs?: number; scanner?: string } = {}): Promise<string | null> {
-  const answer = await runBundled<{ resetPath: string | null }>(
+  return (await workspaceFixtureFacts(workspace, specs, options)).resetPath;
+}
+
+/** The project's reset route and whether its fixture's teardown is proven (`contract.ts`); unread, neither. */
+export async function workspaceFixtureFacts(workspace: string, specs: string[], options: { budgetMs?: number; scanner?: string } = {}): Promise<{ resetPath: string | null; teardownProven: boolean }> {
+  const answer = await runBundled<{ resetPath: string | null; teardownProven?: boolean }>(
     options.scanner ?? path.join(__dirname, "reach.js"),
     { kind: "resetRoute", root: workspace, specs },
     options.budgetMs ?? BUDGET_MS,
   ).catch(() => null);
-  return answer && answer !== "timeout" && typeof answer.resetPath === "string" ? answer.resetPath : null;
+  if (!answer || answer === "timeout" || typeof answer.resetPath !== "string") return { resetPath: null, teardownProven: false };
+  return { resetPath: answer.resetPath, teardownProven: answer.teardownProven === true };
 }
 
 /**
@@ -22,12 +28,13 @@ export async function workspaceResetPath(workspace: string, specs: string[], opt
  * recording's v3 footprints, A12); null when the scanner couldn't answer, and `contracts` null
  * when a spec couldn't be read.
  */
-export async function workspaceContracts(workspace: string, specs: string[], options: { budgetMs?: number; scanner?: string } = {}): Promise<{ resetPath: string | null; contracts: string[] | null } | null> {
-  const answer = await runBundled<{ resetPath: string | null; contracts?: string[] | null }>(
+export async function workspaceContracts(workspace: string, specs: string[], options: { budgetMs?: number; scanner?: string } = {}): Promise<{ resetPath: string | null; teardownProven: boolean; contracts: string[] | null } | null> {
+  const answer = await runBundled<{ resetPath: string | null; teardownProven?: boolean; contracts?: string[] | null }>(
     options.scanner ?? path.join(__dirname, "reach.js"),
     { kind: "resetRoute", root: workspace, specs },
     options.budgetMs ?? BUDGET_MS,
   ).catch(() => null);
   if (!answer || answer === "timeout") return null;
-  return { resetPath: typeof answer.resetPath === "string" ? answer.resetPath : null, contracts: Array.isArray(answer.contracts) ? answer.contracts : null };
+  const resetPath = typeof answer.resetPath === "string" ? answer.resetPath : null;
+  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null };
 }

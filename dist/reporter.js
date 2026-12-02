@@ -40,6 +40,7 @@ __export(reporter_exports, {
   narrowedOutcome: () => narrowedOutcome,
   physicalOf: () => physicalOf,
   planKey: () => planKey,
+  setIdentityOf: () => setIdentityOf,
   testFileOf: () => testFileOf
 });
 module.exports = __toCommonJS(reporter_exports);
@@ -248,8 +249,8 @@ function isPrivate(raw) {
   return mixed && /^[A-Za-z]{16,}$/.test(segment);
 }
 function foldPath(path4) {
-  return path4.split("/").map((whole) => {
-    const segment = whole.split(";")[0];
+  return path4.split("/").map((whole2) => {
+    const segment = whole2.split(";")[0];
     return segment !== "" && isPrivate(segment) ? ":id" : segment;
   }).join("/");
 }
@@ -651,18 +652,25 @@ var THREE_SETS_LIMITS = {
   identities: 2e4,
   path: 600,
   titlePath: 2e3,
+  /** Segments in one title path. */
+  titleSegments: 50,
+  /** One list, serialized, in UTF-8 bytes. */
+  listBytes: 4 * 1024 * 1024,
   project: 200,
   repeat: 1e3,
   retries: 100
 };
+var MAX_BODY_BYTES = 8 * 1024 * 1024;
 var identityKey = (identity) => JSON.stringify([identity.path, identity.titlePath, identity.project, identity.repeat]);
-var fits = (identity) => identity.path.length >= 1 && identity.path.length <= THREE_SETS_LIMITS.path && identity.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && identity.project.length <= THREE_SETS_LIMITS.project && Number.isInteger(identity.repeat) && identity.repeat >= 0 && identity.repeat <= THREE_SETS_LIMITS.repeat && (!("retries" in identity) || identity.retries >= 0 && identity.retries <= THREE_SETS_LIMITS.retries);
-function bounded(identities) {
-  const byKey = /* @__PURE__ */ new Map();
-  for (const identity of identities) if (!byKey.has(identityKey(identity))) byKey.set(identityKey(identity), identity);
-  const unique = [...byKey.values()];
-  if (unique.length > THREE_SETS_LIMITS.identities || !unique.every(fits)) return null;
-  return unique;
+var TERMINAL_STATUSES = ["passed", "failed", "timedOut", "skipped", "interrupted"];
+var EXPECTED_STATUSES = ["passed", "failed", "skipped"];
+var whole = (n, max) => Number.isInteger(n) && n >= 0 && n <= max;
+var fits = (identity) => typeof identity === "object" && identity !== null && typeof identity.path === "string" && identity.path.length >= 1 && identity.path.length <= THREE_SETS_LIMITS.path && Array.isArray(identity.titlePath) && identity.titlePath.length <= THREE_SETS_LIMITS.titleSegments && identity.titlePath.every((title) => typeof title === "string") && identity.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && typeof identity.project === "string" && identity.project.length <= THREE_SETS_LIMITS.project && whole(identity.repeat, THREE_SETS_LIMITS.repeat) && (!("retries" in identity) || TERMINAL_STATUSES.includes(identity.status) && EXPECTED_STATUSES.includes(identity.expectedStatus) && whole(identity.retries, THREE_SETS_LIMITS.retries));
+function bounded(identities, keyOf = identityKey, fit = fits) {
+  const why = identities.length > THREE_SETS_LIMITS.identities ? `${identities.length} identities, past ${THREE_SETS_LIMITS.identities}` : !identities.every(fit) ? "an identity past Peeps' bounds" : new Set(identities.map(keyOf)).size !== identities.length ? "an identity twice" : Buffer.byteLength(JSON.stringify(identities)) > THREE_SETS_LIMITS.listBytes ? `past ${THREE_SETS_LIMITS.listBytes} bytes` : null;
+  if (why === null) return [...identities];
+  console.log(`[peeps] not sending a list of ${identities.length} test(s): ${why}, so Peeps would read it as none`);
+  return null;
 }
 function terminalOf(identity, last, expectedStatus) {
   return { ...identity, status: last.status, expectedStatus, retries: last.retry };
@@ -687,6 +695,12 @@ function identityOf(test, rootDirAbs, rootDirRepo) {
     titlePath: withoutFileAndProject.join(TITLE_PATH_SEPARATOR),
     pwProject: projectName
   };
+}
+function setIdentityOf(test, rootDirAbs, rootDirRepo) {
+  const id = identityOf(test, rootDirAbs, rootDirRepo);
+  const titles = [test.title];
+  for (let suite = test.parent; suite?.type === "describe"; suite = suite.parent) titles.unshift(suite.title);
+  return { path: id.path, titlePath: titles, project: id.pwProject, repeat: test.repeatEachIndex ?? 0 };
 }
 function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
@@ -846,11 +860,9 @@ var PeepsCiReporter = class {
     }
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
-  /** A test's identity as the three sets name it: titles apart, its repeat. */
+  /** A test's identity as the three sets name it (`setIdentityOf`). */
   setIdentity(test) {
-    const id = identityOf(test, this.rootDirAbs, this.plan.rootDir);
-    const titles = test.titlePath().filter((t) => t !== "");
-    return { path: id.path, titlePath: titles.slice(id.pwProject ? 2 : 1), project: id.pwProject, repeat: test.repeatEachIndex ?? 0 };
+    return setIdentityOf(test, this.rootDirAbs, this.plan.rootDir);
   }
   /** A set, once per identity, within Peeps' bounds; past them, none is written, and the action sends none. */
   writeSet(name, identities) {
@@ -910,6 +922,9 @@ var PeepsCiReporter = class {
         // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
         workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
         identity: this.setIdentity(test),
+        // And its end on the same clock, with the worker slot that ran it: the windows A11 joins on.
+        workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+        parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
         endMs: now
       };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
@@ -1043,5 +1058,6 @@ function htmlReportDir(config) {
   narrowedOutcome,
   physicalOf,
   planKey,
+  setIdentityOf,
   testFileOf
 });

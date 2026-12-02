@@ -17,8 +17,8 @@ const line = (seq: number, p: string, at: number) => ({ pid: 1, seq, method: "GE
 
 function input(overrides: Partial<ComposeInput> = {}): ComposeInput {
   const records = [
-    { testId: "t1", runId: "r1", retry: 0, passed: true, har: null, file: "/repo/e2e/a.spec.ts", line: 3, repeatEachIndex: 0, status: "passed", beginMs: 99, workerStartMs: 99, endMs: 120, identity: { path: "e2e/a.spec.ts", titlePath: ["a"], project: "chromium", repeat: 0 } },
-    { testId: "t2", runId: "r2", retry: 0, passed: true, har: null, file: "/repo/e2e/contract.spec.ts", line: 5, repeatEachIndex: 0, status: "passed", beginMs: 130, workerStartMs: 130, endMs: 150, identity: { path: "e2e/contract.spec.ts", titlePath: ["reset"], project: "chromium", repeat: 0 } },
+    { testId: "t1", runId: "r1", retry: 0, passed: true, har: null, file: "/repo/e2e/a.spec.ts", line: 3, repeatEachIndex: 0, status: "passed", beginMs: 99, workerStartMs: 99, workerEndMs: 120, parallelIndex: 0, endMs: 120, identity: { path: "e2e/a.spec.ts", titlePath: ["a"], project: "chromium", repeat: 0 } },
+    { testId: "t2", runId: "r2", retry: 0, passed: true, har: null, file: "/repo/e2e/contract.spec.ts", line: 5, repeatEachIndex: 0, status: "passed", beginMs: 130, workerStartMs: 130, workerEndMs: 150, parallelIndex: 0, endMs: 150, identity: { path: "e2e/contract.spec.ts", titlePath: ["reset"], project: "chromium", repeat: 0 } },
   ];
   const bounds = new Map([
     ["e2e/a.spec.ts:3", { bound: { state: "verified" as const, routes: ["/a"] }, producers: ["lib/x.ts"] }],
@@ -72,7 +72,7 @@ test("any part missing keeps version 2: no inventory, no contracts read, no requ
 
 test("a member whose attempts have no window has no isolation evidence: version 2, never an empty list read as none", () => {
   const base = input();
-  const records = base.records.map((r) => (r.runId === "r2" ? { ...r, beginMs: null, workerStartMs: null } : r));
+  const records = base.records.map((r) => (r.runId === "r2" ? { ...r, beginMs: null, workerStartMs: null, workerEndMs: null } : r));
   const parts = composeV3Parts({ ...base, records });
   assert.equal(parts.isolation.has("r2"), false);
   assert.ok(!("inventory" in compose(parts)));
@@ -102,7 +102,7 @@ test("end to end: the upload a v3 recording sends is version 3 with all four par
 
 test("a member whose only attempt Playwright skipped ran nothing: its isolation is the empty list, read from a log, not a part missing (A12 acceptance: lab.spec.ts:443)", () => {
   const base = input();
-  const records = base.records.map((r) => (r.runId === "r2" ? { ...r, status: "skipped", beginMs: 130, workerStartMs: 130, endMs: 130 } : r));
+  const records = base.records.map((r) => (r.runId === "r2" ? { ...r, status: "skipped", beginMs: 130, workerStartMs: 130, workerEndMs: 130, endMs: 130 } : r));
   const parts = composeV3Parts({ ...base, records });
   assert.deepEqual(parts.isolation.get("r2"), []);
   assert.ok("inventory" in compose(parts));

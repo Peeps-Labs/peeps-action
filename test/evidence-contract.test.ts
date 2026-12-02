@@ -90,5 +90,42 @@ test("the scanner answers the reset route and the contract files together, so th
     writeFileSync(nodePath.join(repo, file), text);
   }
   const got = await workspaceContracts(repo, ["e2e/a.spec.ts", "e2e/contract.spec.ts"], { scanner: nodePath.join(__dirname, "../dist/reach.js") });
-  assert.deepEqual(got, { resetPath: "/api/bench/test-reset", contracts: ["e2e/contract.spec.ts"] });
+  assert.deepEqual(got, { resetPath: "/api/bench/test-reset", teardownProven: false, contracts: ["e2e/contract.spec.ts"] });
+});
+
+// Review (sol 4, Opus A11-3): the reset is a POST; any other verb the fixture sends first isn't it.
+test("the total-reset route is the auto fixture's first POST, never a GET it makes first", async () => {
+  const fixture = { file: "f.ts", text: `import { test as base } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request }, use) => { await request.get("/api/health"); await request.post("${RESET}"); await use(); }, { auto: true }] });\n` };
+  assert.equal(totalResetPath(fixture), RESET);
+  const getOnly = { file: "g.ts", text: `import { test as base } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request }, use) => { await request.get("${RESET}"); await use(); }, { auto: true }] });\n` };
+  assert.equal(totalResetPath(getOnly), null);
+});
+
+// Review (sol 5, Opus A11-1): teardown is proven only by the fixture closing what a test left open.
+test("the fixture's teardown is proven when, after use(), it closes open contexts and disposes request contexts", async () => {
+  const { teardownProven } = await import("../src/evidence/server/contract");
+  assert.equal(teardownProven(source("fixtures.ts")), true);
+  const noClose = { file: "f.ts", text: `import { test as base } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request }, use) => { await request.post("${RESET}"); await use(); }, { auto: true }] });\n` };
+  assert.equal(teardownProven(noClose), false);
+  const beforeUse = { file: "f.ts", text: `import { test as base } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request, context }, use) => { await context.close(); await request.dispose(); await use(); }, { auto: true }] });\n` };
+  assert.equal(teardownProven(beforeUse), false, "closing before use() closes nothing the test opened");
+});
+
+// Review (Opus A11-6): a missed contract drops a reset observer's edges; a path Peeps can't read counts.
+test("a spec's reset call is found through a URL, a template, fetch with POST; a request path Peeps can't read makes the file a contract", () => {
+  const spec = (name: string, body: string) => ({ file: name, text: `import { test } from "./fixtures";\nconst BASE = process.env.BASE ?? "";\ntest("x", async ({ request }) => { ${body} });\n` });
+  assert.deepEqual(contractFiles([spec("url.spec.ts", `await request.post("http://localhost:3000${RESET}?x=1");`)], RESET), ["url.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("tpl.spec.ts", "await request.post(`${BASE}" + RESET + "`);")], RESET), ["tpl.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("fetch.spec.ts", `await fetch("${RESET}", { method: "POST" });`)], RESET), ["fetch.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("dyn.spec.ts", `await request.post(process.env.WHERE!);`)], RESET), ["dyn.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("other.spec.ts", `await request.post("/api/orders");`)], RESET), []);
+});
+
+test("the project's fixture facts: its reset route, and teardown proven only when every fixture module proves it", async () => {
+  const { projectFixtureFacts } = await import("../src/evidence/server/contract");
+  const files: Record<string, string> = { "bench-tests/fixtures.ts": readFileSync(path.join(BENCH, "fixtures.ts"), "utf8"), "bench-tests/fresh-state.spec.ts": readFileSync(path.join(BENCH, "fresh-state.spec.ts"), "utf8") };
+  assert.deepEqual(projectFixtureFacts(["bench-tests/fresh-state.spec.ts"], (f) => files[f] ?? null), { resetPath: RESET, teardownProven: true });
+  const bare: Record<string, string> = { ...files, "bench-tests/fixtures.ts": `import { test as base } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request }, use) => { await request.post("${RESET}"); await use(); }, { auto: true }] });\n` };
+  assert.deepEqual(projectFixtureFacts(["bench-tests/fresh-state.spec.ts"], (f) => bare[f] ?? null), { resetPath: RESET, teardownProven: false });
+  assert.deepEqual(projectFixtureFacts([], () => null), { resetPath: null, teardownProven: false });
 });

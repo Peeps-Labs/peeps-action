@@ -13,6 +13,7 @@ import type { Repository } from "../reach/checkout";
 import type { Collect } from "../reach/preflight";
 import { ACTION_VERSION } from "../version";
 import { encodePayload, RECORDING_CODEC_VERSION } from "./codec";
+import { legOf, type LegInput } from "../three-sets";
 import { referencesOf, unfactor, type Enrichment } from "./enrich-wire";
 import { harnessDigests, harnessEnvNames, type HarnessInput, type HarnessProject } from "./harness";
 import { runBundled } from "../reach/process";
@@ -41,6 +42,8 @@ export interface PreparedImpact {
   projects: PreparedProject[];
   /** Each route's stores and guards, as the scan read them (A9, A10): a targeted run's confinement reads them (A11, A7). */
   states?: Array<{ route: string } & RouteState> | null;
+  /** The job's hashed leg, from every project's digests before any upload; null when any wasn't read. */
+  leg?: string | null;
 }
 
 export interface PrepareInput {
@@ -64,6 +67,12 @@ export interface PrepareInput {
   states?: (closures: RouteClosures) => ReadonlyMap<string, RouteState>;
   /** The newest codec this action writes: `RECORDING_CODEC_VERSION`, set only by tests. */
   writer?: number;
+  /**
+   * What makes this job one leg (BUILD-PLAN §10, A7): at version 3 the fingerprint goes up
+   * under the hashed leg (`legOf`, every project's harness digests included), the same one the
+   * announce sends, so two shards of one job keep their own exact bases (review sol 12).
+   */
+  legParts?: Omit<LegInput, "harness">;
 }
 
 export interface ScanExtras {
@@ -220,11 +229,14 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
     if (omitted.length > 0) log(`the harness leaves out what the --list didn't say: ${omitted.join(", ")}`);
   }
   const closures = enriched ? unfactor(enriched.closures) : null;
+  // Every project's digests before any upload: the leg is the same whichever upload fails.
+  const digests = new Map(asked.map((collect) => [collect.projectId, harnessInput ? harnessDigests(collect.key, harnessInput) : null]));
+  const leg = input.legParts ? legOf({ ...input.legParts, harness: asked.map((collect) => ({ projectId: collect.projectId, digests: digests.get(collect.projectId) ?? null })) }) : null;
   const projects: PreparedProject[] = [];
   for (const collect of asked) {
     // Version 3 needs Peeps to read it and this action to write it, and every route's state (A9, A10).
     let blob = fingerprintRecording(fingerprint, collect.key);
-    const harness = harnessInput ? harnessDigests(collect.key, harnessInput) : null;
+    const harness = digests.get(collect.projectId) ?? null;
     const codecVersion = Math.min(collect.codecVersion, writer);
     // Each route's state: the caller's, or the scanner's from the same enrichment (A9, A10).
     const states = input.states ?? (enriched?.states ? () => statesOf(enriched!) : undefined);
@@ -239,8 +251,10 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
         log(`route evidence: the version 3 fingerprint couldn't be encoded (${String(error).slice(0, 200)}), so it goes up as version 1`);
       }
     }
-    const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
+    // Version 3 goes up under the hashed leg the announce sends; older versions keep the job's name.
+    const label = codecVersion >= 3 && leg ? leg : input.leg;
+    const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: label, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt, harness });
   }
-  return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null } : null;
+  return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null, leg } : null;
 }

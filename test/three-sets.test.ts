@@ -2,7 +2,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { THREE_SETS_LIMITS, bounded, forBatch, inventoryOf, mergeSets, terminalOf, type TestIdentity } from "../src/three-sets";
+import {
+  THREE_SETS_LIMITS,
+  bounded,
+  boundedIsolation,
+  forBatch,
+  inventoryOf,
+  mergeSets,
+  terminalOf,
+  withinWireCap,
+  type IsolationEntry,
+  type TerminalIdentity,
+  type TestIdentity,
+} from "../src/three-sets";
 import type { PlaywrightList } from "../src/inventory";
 
 const list: PlaywrightList = {
@@ -43,8 +55,87 @@ test("a list past Peeps' bounds isn't sent: Peeps would read it as none", () => 
   assert.equal(bounded([{ ...one, titlePath: ["x".repeat(THREE_SETS_LIMITS.titlePath + 1)] }]), null);
   assert.equal(bounded([{ ...one, path: "" }]), null);
   assert.equal(bounded([{ ...one, repeat: THREE_SETS_LIMITS.repeat + 1 }]), null);
-  // The same identity twice is one.
-  assert.deepEqual(bounded([one, { ...one }]), [one]);
+  // The same identity twice: Peeps reads the list as none, so none is sent (never a silent dedupe).
+  assert.equal(bounded([one, { ...one }]), null);
+});
+
+test("bounds as Peeps' readList: title segments, serialized UTF-8 bytes, terminal enums and retries (PQA-3201 A7, review sol 11)", () => {
+  const one: TestIdentity = { path: "a.spec.ts", titlePath: ["t"], project: "", repeat: 0 };
+  assert.equal(bounded([{ ...one, titlePath: Array.from({ length: THREE_SETS_LIMITS.titleSegments + 1 }, () => "d") }]), null);
+  assert.ok(bounded([{ ...one, titlePath: Array.from({ length: THREE_SETS_LIMITS.titleSegments }, () => "d") }]));
+  // 2,000 three-byte characters a title path: under the length bound, and 6,000 bytes each in UTF-8.
+  const wide = (n: number) => Array.from({ length: n }, (_, i) => ({ ...one, repeat: i % 1000, path: `p${Math.floor(i / 1000)}.spec.ts`, titlePath: ["€".repeat(2_000)] }));
+  assert.ok(bounded(wide(600)), "about 3.6 MB: within the list's bytes");
+  assert.equal(bounded(wide(800)), null, "about 4.8 MB of UTF-8, under 4 MiB of characters: past the list's bytes");
+  const terminal: TerminalIdentity = { ...one, status: "passed", expectedStatus: "passed", retries: 0 };
+  assert.ok(bounded([terminal]));
+  assert.equal(bounded([{ ...terminal, retries: THREE_SETS_LIMITS.retries + 1 }]), null);
+  assert.equal(bounded([{ ...terminal, retries: 0.5 }]), null);
+  assert.equal(bounded([{ ...terminal, status: "flaky" as never }]), null);
+  assert.equal(bounded([{ ...terminal, expectedStatus: "timedOut" as never }]), null);
+});
+
+test("isolation entries go through the same bounds, keyed by identity and retry: retry bounds, flags in ISOLATION_FLAGS order each once (PQA-3201 A7, review sol 11)", () => {
+  const one: IsolationEntry = { path: "a.spec.ts", titlePath: ["t"], project: "", repeat: 0, retry: 0, flags: ["reset_first", "work_drained"] };
+  assert.deepEqual(boundedIsolation([one, { ...one, retry: 1 }]), [one, { ...one, retry: 1 }], "two attempts of one test are two entries");
+  assert.equal(boundedIsolation([one, { ...one }]), null, "one attempt twice");
+  assert.equal(boundedIsolation([{ ...one, retry: THREE_SETS_LIMITS.retries + 1 }]), null);
+  assert.equal(boundedIsolation([{ ...one, retry: -1 }]), null);
+  assert.equal(boundedIsolation([{ ...one, flags: ["work_drained", "reset_first"] }]), null, "out of order");
+  assert.equal(boundedIsolation([{ ...one, flags: ["reset_first", "reset_first"] }]), null, "twice");
+  assert.equal(boundedIsolation([{ ...one, flags: ["clean"] }]), null, "not a flag");
+  assert.ok(boundedIsolation([{ ...one, flags: [] }]));
+  assert.equal(boundedIsolation([{ ...one, titlePath: Array.from({ length: THREE_SETS_LIMITS.titleSegments + 1 }, () => "d") }]), null);
+  const many = Array.from({ length: THREE_SETS_LIMITS.identities + 1 }, (_, i) => ({ ...one, repeat: i % 1000, path: `p${Math.floor(i / 1000)}.spec.ts` }));
+  assert.equal(boundedIsolation(many), null, "past the identities' count");
+});
+
+test("a request body within the 8 MiB wire cap: the optional lists go first, isolation before the sets, the completion itself never (PQA-3201 A7, review sol 11)", () => {
+  const list = (mib: number) => ["x".repeat(mib * 1024 * 1024)];
+  const body = { reportUploaded: true, executed: { mode: "targeted", tests: 1 }, effective: list(3), terminals: list(3), isolation: list(3) };
+  const fit = withinWireCap(body, [["isolation"], ["effective", "terminals"]]);
+  assert.deepEqual(fit.dropped, ["isolation"]);
+  assert.deepEqual(Object.keys(fit.body), ["reportUploaded", "executed", "effective", "terminals"]);
+  const big = withinWireCap({ ...body, effective: list(4), terminals: list(4) }, [["isolation"], ["effective", "terminals"]]);
+  assert.deepEqual(big.dropped, ["isolation", "effective", "terminals"]);
+  assert.deepEqual(big.body, { reportUploaded: true, executed: { mode: "targeted", tests: 1 } });
+  // Multibyte: 3 Mi three-byte characters are 9 MiB on the wire.
+  assert.deepEqual(withinWireCap({ sha: "x", inventory: ["€".repeat(3 * 1024 * 1024)], filter: [], leg: "l" }, [["inventory", "filter", "leg"]]), { body: { sha: "x" }, dropped: ["inventory", "filter", "leg"] });
+  assert.deepEqual(withinWireCap({ sha: "x", inventory: [] }, [["inventory"]]), { body: { sha: "x", inventory: [] }, dropped: [] });
+});
+
+test("an anonymous describe keeps its empty title: one identity in the inventory, the reporter's sets and its batch (PQA-3201 A7, review sol 13)", () => {
+  const anonymous: PlaywrightList = {
+    config: {},
+    suites: [{ title: "a.spec.ts", file: "a.spec.ts", suites: [{ title: "", file: "a.spec.ts", specs: [{ title: "works", file: "a.spec.ts", line: 2, tests: [{ projectName: "chromium" }] } as never] }] }],
+  };
+  const [identity] = inventoryOf(anonymous, ".");
+  assert.deepEqual(identity, { path: "a.spec.ts", titlePath: ["", "works"], project: "chromium", repeat: 0 });
+  // The announce names it ` › works` (`listedTestsOf`): its batch is the one that planned it, not the job's first.
+  const scoped = forBatch([identity!], [
+    { batchId: "one", tests: [{ path: "b.spec.ts", titlePath: "x", pwProject: "chromium" }] },
+    { batchId: "two", tests: [{ path: "a.spec.ts", titlePath: " › works", pwProject: "chromium" }] },
+  ]);
+  assert.deepEqual(scoped.get("one"), []);
+  assert.deepEqual(scoped.get("two"), [identity]);
+});
+
+test("Playwright 1.63 lists each repeat as its own spec: the inventory still counts repeats per identity, never two repeat 0s (PQA-3201 A7)", () => {
+  const repeated: PlaywrightList = {
+    config: {},
+    suites: [{
+      title: "a.spec.ts",
+      file: "a.spec.ts",
+      specs: (["a", "a", "b", "b"] as const).map((projectName) => ({ title: "top", file: "a.spec.ts", line: 2, tests: [{ projectName }] }) as never),
+    }],
+  };
+  assert.deepEqual(inventoryOf(repeated, ".").map((i) => [i.project, i.repeat]), [["a", 0], ["a", 1], ["b", 0], ["b", 1]]);
+});
+
+test("a batch named twice for one test gets its identity once: a duplicate would make Peeps read the batch's list as none (PQA-3201 A7)", () => {
+  const a: TestIdentity = { path: "a.spec.ts", titlePath: ["t"], project: "chromium", repeat: 0 };
+  const scoped = forBatch([a], [{ batchId: "one", tests: [{ path: "a.spec.ts", titlePath: "t", pwProject: "chromium" }, { path: "a.spec.ts", titlePath: "t", pwProject: "chromium" }] }]);
+  assert.deepEqual(scoped.get("one"), [a]);
 });
 
 test("a test's terminal: its last attempt's status, its expected status and the retries it took", () => {
@@ -162,15 +253,6 @@ test("leg and filter go only with the inventory: not below version 3, nor when t
   assert.deepEqual(announceSetsOf({ codecVersion: 3, list: huge, whole: huge, rootDir: ".", leg: "0123456789abcdef0123" }), {});
 });
 
-test("a project Peeps asked to record whose upload got no receipt reads as unread: no leg, never a leg over fewer projects (PQA-3201 A7)", async () => {
-  const { legOf, legHarnessOf } = await import("../src/three-sets");
-  const asked = [{ projectId: "p1" }, { projectId: "p2" }];
-  const harness = legHarnessOf(asked, [{ projectId: "p1", harness: digests("a") }]);
-  assert.deepEqual(harness, [{ projectId: "p1", digests: digests("a") }, { projectId: "p2", digests: null }]);
-  assert.equal(legOf({ ...legInput, harness }), null);
-  assert.equal(legHarnessOf(asked, null), null);
-  assert.equal(legOf({ ...legInput, harness: legHarnessOf(asked, [{ projectId: "p1", harness: digests("a") }, { projectId: "p2", harness: digests("b") }]) }), legOf(legInput));
-});
 
 test("two shards of one job are two legs: the config's shard is part of the leg; no shard and 1/1 are the same leg (PQA-3201 A7, BUILD-PLAN §10)", async () => {
   const { legOf } = await import("../src/three-sets");
@@ -182,4 +264,43 @@ test("two shards of one job are two legs: the config's shard is part of the leg;
   assert.notEqual(legOf({ ...legInput, shard: { current: 1, total: 3 } }), one);
   assert.equal(legOf({ ...legInput, shard: null }), legOf(legInput));
   assert.equal(legOf({ ...legInput, shard: { current: 1, total: 1 } }), legOf(legInput));
+});
+
+test("a test several invocations ended: an unexpected outcome stands, else the latest; a part that is missing, unreadable or past the bounds is no set (PQA-3201 A7, review sol 14)", () => {
+  const setup: TestIdentity = { path: "auth.setup.ts", titlePath: ["logs in"], project: "setup", repeat: 0 };
+  const ended = (status: TerminalIdentity["status"], retries = 0): TerminalIdentity => ({ ...setup, status, expectedStatus: "passed", retries });
+  assert.deepEqual(mergeSets([[ended("failed")], [ended("passed")]]), [ended("failed")], "a failure isn't hidden by a later pass");
+  assert.deepEqual(mergeSets([[ended("passed")], [ended("timedOut")]]), [ended("timedOut")]);
+  assert.deepEqual(mergeSets([[ended("failed")], [ended("timedOut")]]), [ended("timedOut")], "of two, the latest");
+  assert.deepEqual(mergeSets([[ended("passed", 0)], [ended("passed", 2)]]), [ended("passed", 2)], "all passed: the latest");
+  assert.equal(mergeSets([[ended("passed")], undefined]), null);
+  // test.fail(): the expected failure is the healthy outcome; an unexpected pass stands over it.
+  const failing = (status: TerminalIdentity["status"]): TerminalIdentity => ({ ...setup, status, expectedStatus: "failed", retries: 0 });
+  assert.deepEqual(mergeSets([[failing("passed")], [failing("failed")]]), [failing("passed")]);
+});
+
+test("readSets: invocation files in the order they were written, not by pid; one missing or unreadable is no set, and nothing throws out of completion (PQA-3201 A7, review sol 14)", async (t) => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { readSets } = await import("../src/report");
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-sets-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const a: TestIdentity = { path: "a.spec.ts", titlePath: ["t"], project: "", repeat: 0 };
+  const ended = (status: TerminalIdentity["status"]): TerminalIdentity => ({ ...a, status, expectedStatus: "passed", retries: 0 });
+  // pid 1000 wrote first and pid 900 last: by name, pid 900's file sorts last.
+  await writeFile(path.join(dir, "effective-1000-1700000000000.json"), JSON.stringify([a]));
+  await writeFile(path.join(dir, "terminals-1000-1700000000500.json"), JSON.stringify([ended("failed")]));
+  await writeFile(path.join(dir, "effective-900-1700000001000.json"), JSON.stringify([a]));
+  await writeFile(path.join(dir, "terminals-900-1700000001500.json"), JSON.stringify([ended("timedOut")]));
+  assert.deepEqual(await readSets(dir, 2), { effective: [a], terminals: [ended("timedOut")] });
+  // A third invocation ran and wrote its plan, but never its terminals.
+  await writeFile(path.join(dir, "effective-1100-1700000002000.json"), JSON.stringify([a]));
+  assert.deepEqual(await readSets(dir, 3), { effective: [a], terminals: null });
+  // An invocation that wrote nothing at all.
+  assert.deepEqual(await readSets(dir, 4), { effective: null, terminals: null });
+  // Unreadable JSON: that set is none, and readSets still answers.
+  await writeFile(path.join(dir, "terminals-1100-1700000002500.json"), "{not json");
+  assert.deepEqual(await readSets(dir, 3), { effective: [a], terminals: null });
+  assert.deepEqual(await readSets(path.join(dir, "missing"), 1), { effective: null, terminals: null });
 });

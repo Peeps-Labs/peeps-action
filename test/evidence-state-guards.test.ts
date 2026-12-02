@@ -372,3 +372,66 @@ test("membership: a route whose fresh registration may come after an await says 
   assert.equal(out[0]!.lateRegistration, true);
   assert.equal(out[1]!.lateRegistration, undefined, "the save route takes its store before its await");
 });
+
+// Review of A9/A10 (review-state-sol.md 1-2, review-state-opus.md A9-1, A9-2, A10-1): what isn't proven keeps the guard.
+test("membership: only an initialize-if-absent accessor registers; one that replaces its slot is a writer, never fresh", () => {
+  const registry = `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function keep<T>(name: string, create: () => T): T {\n  return (slots[Symbol.for(name)] ??= create()) as T;\n}\nexport function replace<T>(name: string, create: () => T): T {\n  slots[Symbol.for(name)] = create();\n  return slots[Symbol.for(name)] as T;\n}\n`;
+  const reg = `import { keep, replace } from "@/lib/reg";\n`;
+  assert.equal(lateOf({ "lib/reg.ts": registry, ...lateRoute(`return Response.json({ n: keep("jobs", () => ({ n: 0 })).n });`, reg) }), false, "??=");
+  assert.equal(lateOf({ "lib/reg.ts": registry, ...lateRoute(`return Response.json({ n: replace("jobs", () => ({ n: 0 })).n });`, reg) }), true, "replaces");
+});
+
+test("membership: every creator of the key counts, through a barrel, a run-time load or another acquire function", () => {
+  const reads = lateRoute(`return Response.json({ a: processState("pair", () => ({ n: 0 })).n });`, `import { processState } from "@/lib/process-state";\n`);
+  const other = (text: string) => ({ ...reads, "lib/other.ts": text });
+  const viaBarrel = `import { processState } from "./state";\nexport function other() { return processState("pair", () => ({ n: 1 })); }\n`;
+  assert.equal(lateOf({ ...other(viaBarrel), "lib/state.ts": `import { processState } from "./process-state";\nexport { processState };\n` }), true, "a local re-export");
+  assert.equal(lateOf({ ...other(viaBarrel), "lib/state.ts": `export * from "./process-state";\n` }), true, "export *");
+  assert.equal(lateOf({ ...other(`import { keep } from "./state";\nexport function other() { return keep("pair", () => ({ n: 1 })); }\n`), "lib/state.ts": `import { processState } from "./process-state";\nexport { processState as keep };\n` }), true, "renamed");
+  assert.equal(lateOf(other(`export async function other() { return (await import("./process-state")).processState("pair", () => ({ n: 1 })); }\n`)), true, "import()");
+  assert.equal(lateOf(other(`export function other() { return require("./process-state").processState("pair", () => ({ n: 1 })); }\n`)), true, "require()");
+  const second = `${BENCH["lib/process-state.ts"]}\nexport function keep<T>(name: string, create: () => T): T {\n  return (slots[Symbol.for(PREFIX + name)] ??= create()) as T;\n}\n`;
+  assert.equal(lateOf({ ...other(`import { keep } from "./process-state";\nexport function other() { return keep("pair", () => ({ n: 1 })); }\n`), "lib/process-state.ts": second }), true, "a second acquire function");
+  // Controls: the same creators with the same seed agree, so each is read, not refused.
+  assert.equal(lateOf({ ...other(viaBarrel.replace("n: 1", "n: 0")), "lib/state.ts": `export * from "./process-state";\n` }), false, "agreeing, export *");
+  assert.equal(lateOf({ ...other(viaBarrel.replace("n: 1", "n: 0")), "lib/state.ts": `import { processState } from "./process-state";\nexport { processState };\n` }), false, "agreeing, a local re-export");
+  assert.equal(lateOf({ ...other(`import { keep } from "./state";\nexport function other() { return keep("pair", () => ({ n: 0 })); }\n`), "lib/state.ts": `import { processState } from "./process-state";\nexport { processState as keep };\n` }), false, "agreeing, renamed");
+  assert.equal(lateOf({ ...other(`import { keep } from "./process-state";\nexport function other() { return keep("pair", () => ({ n: 0 })); }\n`), "lib/process-state.ts": second }), false, "agreeing, a second acquire function");
+});
+
+test("membership: seeds and keys read only module consts that nothing shadows", () => {
+  const reg = (decl: string) => `import { processState } from "@/lib/process-state";\n${decl}\n`;
+  assert.equal(lateOf(lateRoute(`return Response.json({ l: processState("lab", () => ({ l: LABEL })).l });`, reg(`let LABEL = "a";`))), true, "a let in the seed");
+  assert.equal(lateOf(lateRoute(`return Response.json({ n: processState(KEY, () => ({ n: 0 })).n });`, reg(`let KEY = "k";`))), true, "a let key");
+  assert.equal(lateOf(lateRoute(`const mode = String(body);\n  return Response.json({ m: processState("modes", () => ({ m: mode })).m });`, reg(`const mode = "x";`))), true, "a request-local shadow in the seed");
+  assert.equal(lateOf(lateRoute(`return Response.json({ m: processState("modes", (mode?: string) => ({ m: mode })).m });`, reg(`const mode = "x";`))), true, "the create's parameter");
+  assert.equal(lateOf(lateRoute(`const KEY = String(body);\n  return Response.json({ n: processState(KEY, () => ({ n: 0 })).n });`, reg(`const KEY = "k";`))), true, "a request-local shadow as the key");
+  // Control: an unshadowed module const, as the bench's draft store uses.
+  assert.equal(lateOf(lateRoute(`return Response.json({ l: processState(KEY, () => ({ l: LABEL })).l });`, reg(`const KEY = "lab";\nconst LABEL = "a";`))), false, "consts");
+});
+
+test("shared_state: a nested write to another module's literal is shared state, unless the literal is immutable", () => {
+  const route = (config: string, use: string) => has(one({ "lib/config.ts": config, "app/api/x/route.ts": `import { CFG } from "@/lib/config";\nexport function POST(x: number) { ${use}; return new Response(""); }\n` }, "app/api/x/route.ts"), "shared_state");
+  const literal = `export const CFG = { items: [1, 2], nested: { max: 3 } };\n`;
+  const frozen = `export const CFG = { items: [1, 2], nested: { max: 3 } } as const;\n`;
+  for (const use of [`CFG.nested.max = 1`, `const { items } = CFG; items.push(x)`, `CFG.items.push(x)`]) assert.equal(route(literal, use), true, use);
+  for (const use of [`CFG.nested.max = 1`, `const { items } = CFG; items.push(x)`]) assert.equal(route(frozen, use), false, `${use} as const`);
+  // Reads stay harmless, and so does a primitive it holds, handed anywhere: nothing changes it through a reference.
+  assert.equal(route(literal, `const n = CFG.nested.max + CFG.items.length`), false, "a read");
+  const audited = (config: string, use: string) => has(one({ "lib/config.ts": config, "app/api/x/route.ts": `import { audit } from "some-audit";\nimport { CFG } from "@/lib/config";\nexport function POST() { ${use}; return new Response(""); }\n` }, "app/api/x/route.ts"), "shared_state");
+  assert.equal(audited(literal, `audit(CFG.nested.max)`), false, "a primitive handed on");
+  assert.equal(audited(literal, `audit({ max: CFG.nested.max })`), false, "a primitive in a fresh literal");
+  assert.equal(audited(literal, `audit(CFG.items)`), true, "a container handed on");
+  // `Object.freeze` and `Readonly<…>` hold only the top: a container inside still changes.
+  for (const config of [`export const CFG = Object.freeze({ items: [1, 2], nested: { max: 3 } });\n`, `export const CFG: Readonly<{ items: number[]; nested: { max: number } }> = { items: [1, 2], nested: { max: 3 } };\n`]) {
+    assert.equal(route(config, `const { items } = CFG; items.push(x)`), true, `${config} is shallow`);
+  }
+});
+
+// Review (sol 8): the caller's deadline is checked inside a route's walk, not only between routes.
+test("a deadline that passes inside a route's walk makes that route every store and every guard", () => {
+  let checks = 0;
+  const out = routeStates([route("/d", "app/c/timing/dispatch-board/page.tsx")], sourceTree(BENCH), { late: () => ++checks > 1 });
+  assert.deepEqual(out[0]!.stores, [{ id: "store:*", access: "writer" }]);
+  assert.match(out[0]!.why?.["store:*"] ?? "", /deadline/);
+});

@@ -479,3 +479,28 @@ test("Fable 6: a computed member of a namespace import is any export: every stor
   const out = reach({ ...BENCH, ...handlers, "app/api/c/route.ts": `import * as s from "@/lib/handlers";\nexport function GET(req: Request) { return (s as any)[req.url](); }\n` }, [route("/c", "app/api/c/route.ts")]);
   assert.equal(out["/c"]!["store:*"], ACCESS.writer);
 });
+
+// Review of A9/A10 (review-state-sol.md 1, 3, 16): what isn't proven reaches more, never less.
+test("sol 1: an accessor that replaces its slot unconditionally writes that store; one that fills it if absent registers", () => {
+  const registry = `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function keep<T>(name: string, create: () => T): T {\n  const key = Symbol.for(name);\n  if (!slots[key]) slots[key] = create();\n  return slots[key] as T;\n}\nexport function replace<T>(name: string, create: () => T): T {\n  const key = Symbol.for(name);\n  slots[key] = create();\n  return slots[key] as T;\n}\n`;
+  const read = (fn: string) => ONE({ "lib/reg.ts": registry, "app/api/x/route.ts": `import { ${fn} } from "@/lib/reg";\nexport function GET() { return Response.json({ n: ${fn}("jobs", () => ({ n: 0 })).n }); }\n` });
+  assert.deepEqual(read("keep"), { "store:process:jobs": ACCESS.registers });
+  assert.deepEqual(read("replace"), { "store:process:jobs": ACCESS.writer });
+});
+
+test("sol 3: a named next/dynamic or React.lazy loader is followed through its binding; one Peeps can't resolve is every store", () => {
+  const named = `import { lazy } from "react";\nconst load = () => import("@/lib/editor");\nconst Editor = lazy(load);\nexport default function Page() { return <Editor />; }\n`;
+  const local = `import dynamic from "next/dynamic";\nexport default function Page() {\n  const load = () => import("@/lib/editor");\n  const Editor = dynamic(load);\n  return <Editor />;\n}\n`;
+  const unresolved = `import { lazy } from "react";\nexport default function Page({ load }: { load: () => Promise<{ default: () => null }> }) { const Editor = lazy(load); return <Editor />; }\n`;
+  const out = reach({ ...BENCH, ...handlers, "app/n/page.tsx": named, "app/o/page.tsx": local, "app/u/page.tsx": unresolved }, [route("/n", "app/n/page.tsx"), route("/o", "app/o/page.tsx"), route("/u", "app/u/page.tsx")]);
+  assert.equal(out["/n"]!["store:process:draft"], ACCESS.writer);
+  assert.equal(out["/o"]!["store:process:draft"], ACCESS.writer);
+  assert.deepEqual(out["/u"], EVERY);
+});
+
+test("sol 16: a route whose own sources hold code but no entry under app/ or pages/ is every store; an image alone is still nothing", () => {
+  const helper = routeEntries({ id: "route:/h", closure: ["file:lib/helper.ts"], flags: [] });
+  assert.equal(helper.unbounded, true);
+  const out = storeReach([helper, routeEntries({ id: "route:/favicon.ico", closure: ["file:app/favicon.ico"], flags: [] })], sourceTree({ "lib/helper.ts": `export const X = 1;\n` }));
+  assert.deepEqual(out.map((r) => r.stores), [[{ id: "store:*", access: ACCESS.writer }], []]);
+});

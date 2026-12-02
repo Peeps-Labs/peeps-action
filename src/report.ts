@@ -23,6 +23,7 @@ import {
   isNarrowed,
   MAX_GREP_BYTES,
   selectionDifference,
+  unshardedRepeats,
   withReporterTitles,
   type GrepTarget,
 } from "./narrow";
@@ -42,11 +43,23 @@ import { collectTables } from "./evidence/pg/collector";
 import { openScratch } from "./evidence/scratch";
 import { FILES_PER_RUN, recordServer, runAmbient, specFilter, type AmbientRun } from "./evidence/server/record";
 import { runInvocation } from "./evidence/server/lifecycle";
-import { attemptIsolation, confinedBy, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
+import { attemptIsolation, confinedBy, isolationNeeded, ownedCleanly, resetIsTotal, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
 import type { RouteState } from "./evidence/server/bound-types";
-import { workspaceContracts, workspaceResetPath } from "./evidence/server/reset-route";
-import { announceSetsOf, bounded, completionFields, filterOf, inventoryOf, legHarnessOf, legOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
+import { workspaceContracts, workspaceFixtureFacts } from "./evidence/server/reset-route";
 import { composeV3Parts } from "./evidence/compose-v3";
+import {
+  announceSetsOf,
+  bounded,
+  boundedIsolation,
+  completionFields,
+  filterOf,
+  inventoryOf,
+  mergeSets,
+  withinWireCap,
+  type IsolationEntry,
+  type TerminalIdentity,
+  type TestIdentity,
+} from "./three-sets";
 import { peepsTransport, uploadEvidence } from "./evidence/upload";
 import { computeReach } from "./reach";
 import { localRepository } from "./reach/git";
@@ -193,11 +206,13 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
           repository: await localRepository(env.workspace),
           transport: peepsTransport(env.peepsUrl, () => peeps.token()),
           harness: harnessJobOf(env, list, rootDirAbs, specFiles),
+          legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard },
         })
       : null;
     fingerprinted();
-    // The leg Peeps groups this job's attempts by: from every recorded project's harness digests, or none.
-    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard, harness: legHarnessOf(negotiated.collect ?? [], impact?.projects ?? null) });
+    // The leg Peeps groups this job's attempts by, and the recording's upload label at version 3:
+    // from every project's harness digests, taken before any upload, or none (review sol 12).
+    const leg = impact?.leg ?? null;
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
@@ -211,16 +226,24 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       ...(setsFields.inventory && leg ? { leg } : {}),
     };
     let reach = computed;
+    // Past Peeps' wire cap, the three sets' fields go, never the announce: they go together, as `announceSetsOf` says.
+    let saidTooLarge = false;
+    const sized = <T extends object>(body: T) => {
+      const fit = withinWireCap(body, [["inventory", "filter", "leg"]]);
+      if (fit.dropped.length > 0 && !saidTooLarge) console.log("[peeps] not sending the test inventory: the announce would be past what Peeps takes in one request");
+      saidTooLarge ||= fit.dropped.length > 0;
+      return fit.body;
+    };
     let response: BatchResponse;
     try {
-      response = await peeps.post<BatchResponse>("/api/v1/ci/batches", { ...announce, ...(reach ? { reach } : {}), ...(impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {}) });
+      response = await peeps.post<BatchResponse>("/api/v1/ci/batches", sized({ ...announce, ...(reach ? { reach } : {}), ...(impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {}) }));
     } catch (error) {
       // A reach or an impact receipt the server won't take costs that run its narrowing and recording, never the job.
       if ((!reach && !impact) || !(error instanceof PeepsHttpError) || error.status >= 500 || error.status === 401 || error.status === 403) throw error;
       console.log(`[peeps] Peeps refused what this ${reach ? "pull request reaches" : "job recorded"} (${error.status}), so everything runs and nothing is recorded`);
       reach = undefined;
       impact = null;
-      response = await peeps.post<BatchResponse>("/api/v1/ci/batches", announce);
+      response = await peeps.post<BatchResponse>("/api/v1/ci/batches", sized(announce));
     }
     // Each project Peeps took a receipt for: its footprints follow after the run, under its own batch, for its runs.
     const recorded = impact?.projects
@@ -281,7 +304,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
       return;
     }
-    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded);
+    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded ? list : null);
     if (grep === null) {
       await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
@@ -299,19 +322,23 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
 const named = (tests: Array<{ path: string; titlePath: string }>) =>
   tests.slice(0, 10).map((test) => `${test.path} › ${test.titlePath}`).join("; ");
 
+/** Each test of a list once per repeat, under the announce's identity. */
+const instancesOf = (list: PlaywrightList, rootDir: string): PlannedTest[] =>
+  inventoryOf(list, rootDir).map((test) => ({ path: test.path, titlePath: test.titlePath.join(" › "), pwProject: test.project }));
+
 /**
  * The grep that runs exactly the selected tests, or null when the run must fall
  * back to the full suite, having said why. Playwright itself lists what the grep
  * selects, which answers for anything `exactGrepFor` can't see: what a tag holds,
  * how this Playwright builds the title it matches, a command too long for npx's shell.
  */
-async function verifiedGrep(
+export async function verifiedGrep(
   env: RunnerEnv,
   selected: PlannedTest[],
   listed: Array<PlannedTest & GrepTarget>,
   rootDir: string,
-  /** The config shards: the grep's list lifts it, as the run will (`selectionArgs`). */
-  unshard = false,
+  /** The config shards: this job's own `--list`. The grep's list lifts the shard, as the run will (`selectionArgs`). */
+  own: PlaywrightList | null = null,
 ): Promise<string | null> {
   const fallBack = (why: string) => {
     console.log(`[peeps] not narrowing, running the full suite: ${why}`);
@@ -324,18 +351,21 @@ async function verifiedGrep(
   const grep = exactGrepFor(selected, listed);
   const bytes = Buffer.byteLength(grep);
   if (bytes > MAX_GREP_BYTES) return fallBack(`its grep is ${bytes} bytes, over the limit of ${MAX_GREP_BYTES}`);
-  let found: Array<PlannedTest & GrepTarget>;
+  let foundList: PlaywrightList;
   try {
     // `--no-deps`: otherwise a dependency project is listed whole, whatever the grep says. The run keeps its dependencies.
-    found = listedTestsOf(await listTests(env, [...(unshard ? [UNSHARD] : []), "--grep", grep, "--no-deps"]), rootDir);
+    foundList = await listTests(env, [...(own ? [UNSHARD] : []), "--grep", grep, "--no-deps"]);
   } catch (error) {
     // Its stderr, if it got that far: the error's own message repeats the whole command.
     const why = (error as { stderr?: string }).stderr || String(error);
     return fallBack(`Playwright could not list the grep's tests: ${why.slice(0, 500)}`);
   }
-  const { missing, extra } = selectionDifference(selected, found);
+  const { missing, extra } = selectionDifference(selected, listedTestsOf(foundList, rootDir));
   if (missing.length > 0) return fallBack(`${missing.length} test(s) not selected by its grep: ${named(missing)}`);
   if (extra.length > 0) return fallBack(`${extra.length} other test(s) also selected by its grep: ${named(extra)}`);
+  // Unsharded, the grep would also run another shard's repeats of a selected test.
+  const repeated = own ? unshardedRepeats(selected, instancesOf(own, rootDir), instancesOf(foundList, rootDir)) : [];
+  if (repeated.length > 0) return fallBack(`${repeated.length} selected test(s) repeat, and the config's shards may split their repeats: ${named(repeated)}`);
   return grep;
 }
 
@@ -400,9 +430,13 @@ export async function executeAndReport(
     plan.sets = { dir: setsDir };
   }
   let isolationEntries: IsolationEntry[] | null = null;
+  // How many Playwright processes run with the Peeps reporter, each writing its own sets: one, or one per recording invocation.
+  let invocations = 1;
   await writeFile(planFile, JSON.stringify(plan), { mode: 0o600 });
 
   let exitCode: number;
+  // A targeted run whose app the action couldn't own ran everything instead (sol 7).
+  let ranFullSuite = input.ranFullSuite === true;
   try {
     const coverage = evidence && input.impact?.coverage && input.impact.projects.some((p) => p.collect.coverage) ? { worker: path.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : undefined;
     const plan = input.impact?.server;
@@ -414,6 +448,7 @@ export async function executeAndReport(
     if (evidence && plan && !input.selection && coverage !== undefined && !ambientFailed) {
       // Runs of FILES_PER_RUN test files, each with the app to itself (PQA-3201 PR 3).
       const blobDir = path.join(scratch, "blobs");
+      invocations = 0;
       const recorded = await recordServer({
         app: { ...plan.app, cwd: env.workingDirectory, env: { ...process.env, ...input.extraEnv, CI: "1" } },
         specs: plan.specs,
@@ -424,26 +459,47 @@ export async function executeAndReport(
         tracked: plan.tracked,
         nextDir: plan.nextDir,
         ...(ambient ? { ambient: Promise.resolve(ambient) } : {}),
-        runTests: (files, index) =>
-          runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) }, false, physical),
+        runTests: (files, index) => {
+          // The ambient invocation runs without the Peeps reporter, and writes no sets.
+          if (files !== null) invocations += 1;
+          return runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) }, false, physical);
+        },
         attempts: () => (evidence.read("att-") as AttemptRecord[]).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null })),
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
+    } else if (isolating && evidence && !(await ownable(env))) {
+      // Playwright's webServer can't be lifted, so the action can't own the app: running the
+      // selection on the original config could start a second app. Run everything (sol 7).
+      console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+      ranFullSuite = true;
+      exitCode = await runPlaywright(env, planFile, reportDir, undefined, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
     } else if (isolating && evidence) {
-      const run = await runInvocation(
-        { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input.extraEnv, CI: "1" } },
-        { dir: path.join(scratch, "requests"), preload: realOr(path.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
-        () => runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage, undefined, true),
-      );
-      exitCode = run.exitCode;
-      const requests = run.coverage?.requests;
-      const resetPath = await workspaceResetPath(env.workspace, isolating.specFiles);
+      let run: Awaited<ReturnType<typeof runInvocation>> | null = null;
+      try {
+        run = await runInvocation(
+          { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input.extraEnv, CI: "1" } },
+          { dir: path.join(scratch, "requests"), preload: realOr(path.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
+          () => runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage, undefined, true),
+        );
+      } catch (error) {
+        if (!(error instanceof AppNotOwned)) throw error;
+        // The wrapper failed after the app started (it built a moment ago): the app is stopped; run everything.
+        console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+        ranFullSuite = true;
+      }
+      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, undefined, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
+      else exitCode = run.exitCode;
+      const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
+      // A log from an app the action can't prove it owned proves nothing.
+      const requests = run && ownedCleanly(problems) ? run.coverage?.requests : undefined;
+      const facts = await workspaceFixtureFacts(env.workspace, isolating.specFiles);
       const attempts = windowsOf(evidence.read("att-") as AttemptRecord[]);
       // Held for the completion call, which carries them (A7).
       const records = evidence.read("att-") as AttemptRecord[];
-      const isolation: AttemptEvidence[] = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers, confined: confinedBy(isolating.states) }) : [];
+      // The reset route's own head state proves it a total reset; the fixture proves its teardown.
+      const isolation: AttemptEvidence[] = requests ? attemptIsolation(attempts, requests, { resetPath: facts.resetPath, workers: isolating.workers, resetIsTotal: resetIsTotal(isolating.states, facts.resetPath), teardownProven: facts.teardownProven, confined: confinedBy(isolating.states) }) : [];
       // On the completion call (A7): each attempt by its identity, the reporter's record names it.
       const identityOf = new Map(records.flatMap((r) => (r.identity ? [[r.testId, r.identity] as const] : [])));
       isolationEntries = isolation.flatMap((a) => {
@@ -451,7 +507,7 @@ export async function executeAndReport(
         return identity ? [{ ...identity, retry: a.retry, flags: [...a.flags] }] : [];
       });
       const whole = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${resetPath ? ` (reset ${resetPath})` : ", no reset route found"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}`);
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
       exitCode = await runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage, undefined, false, physical);
     }
@@ -467,7 +523,8 @@ export async function executeAndReport(
     await evidence?.dispose().catch((error: unknown) => console.log(`[peeps] could not remove the evidence scratch directory: ${String(error).slice(0, 300)}`));
   }
 
-  const completion = input.sets ? completionFields(input.sets, { ...(await readSets(setsDir!)), isolation: isolationEntries }) : null;
+  const read = input.sets ? await readSets(setsDir!, invocations).catch(() => ({ effective: null, terminals: null })) : null;
+  const completion = input.sets ? completionFields(input.sets, { ...read!, isolation: isolationEntries && boundedIsolation(isolationEntries) }) : null;
   let reportUploaded = false;
   for (const b of input.batches) {
     try {
@@ -478,12 +535,18 @@ export async function executeAndReport(
       console.log(`[peeps] report upload failed for batch ${b.batchId}: ${String(error)}`);
     }
     try {
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, {
-        reportUploaded,
-        ...(input.ranFullSuite ? { ranFullSuite: true } : {}),
-        ...(input.executed ? { executed: input.executed } : {}),
-        ...(completion?.get(b.batchId) ?? {}),
-      });
+      // Past Peeps' wire cap the optional lists go, isolation first: the batch still closes.
+      const fit = withinWireCap(
+        {
+          reportUploaded,
+          ...(ranFullSuite ? { ranFullSuite: true } : {}),
+          ...(input.executed ? { executed: input.executed } : {}),
+          ...(completion?.get(b.batchId) ?? {}),
+        },
+        [["isolation"], ["effective", "terminals"]],
+      );
+      if (fit.dropped.length > 0) console.log(`[peeps] not sending ${fit.dropped.join(", ")} for batch ${b.batchNumber}: past what Peeps takes in one request`);
+      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, fit.body);
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
     }
@@ -676,7 +739,7 @@ async function recordEvidence(
               inventory: impact.v3?.inventory ?? null,
               contractFiles: contracts?.contracts ?? null,
               invocations: server?.invocations ?? [],
-              isolation: contracts ? { resetPath: contracts.resetPath, workers: impact.v3?.workers ?? null } : null,
+              isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null } : null,
               states: impact.v3?.states ?? null,
             }),
           }
@@ -725,6 +788,25 @@ async function wholeList(env: RunnerEnv): Promise<PlaywrightList | null> {
   }
 }
 
+/** The wrapper that lifts Playwright's webServer failed for a run whose app the action started. */
+class AppNotOwned extends Error {
+  constructor() {
+    super("the action couldn't take Playwright's webServer over");
+  }
+}
+
+/** Whether the action can take Playwright's webServer over: the wrapper config builds. */
+async function ownable(env: RunnerEnv): Promise<boolean> {
+  try {
+    const capture = await prepareCaptureConfig(env, { ownsApp: true });
+    await capture.cleanup();
+    return true;
+  } catch (error) {
+    console.warn(`[peeps] the wrapper config that lifts Playwright's webServer couldn't be built: ${String(error).slice(0, 300)}`);
+    return false;
+  }
+}
+
 async function runPlaywright(
   env: RunnerEnv,
   planFile: string,
@@ -757,6 +839,8 @@ async function runPlaywright(
   } catch (error) {
     console.warn(`[peeps] screenshot/video defaults could not be applied; using the original config: ${String(error)}`);
   }
+  // The action started the app: never fall back to the original config, whose webServer would start another (sol 7).
+  if (ownsApp && !capture) throw new AppNotOwned();
   const configPath = capture?.configPath ?? env.configPath;
   if (configPath) args.push("--config", configPath);
   if (selection) args.push(...selectionArgs(selection));
@@ -896,12 +980,29 @@ export function serverPlanOf(
   return { app: env.app, specs, nextDir, tracked: (file) => tracked.has(file) };
 }
 
-/** Each Playwright process's effective plan and terminals (`reporter.ts`), merged; none when any is missing or past the bounds. */
-async function readSets(dir: string): Promise<{ effective: TestIdentity[] | null; terminals: TerminalIdentity[] | null }> {
-  const names = (await readdir(dir).catch(() => [] as string[])).sort();
-  const parts = async (prefix: string) =>
-    Promise.all(names.filter((n) => n.startsWith(`${prefix}-`)).map((n) => readFile(path.join(dir, n), "utf8").then((text) => JSON.parse(text) as unknown, () => null)));
-  return { effective: mergeSets((await parts("effective")) as Array<TestIdentity[] | null>), terminals: mergeSets((await parts("terminals")) as Array<TerminalIdentity[] | null>) };
+/**
+ * Each Playwright process's effective plan and terminals (`reporter.ts`, `<set>-<pid>-<ms>.json`),
+ * merged in the order they were written. `expected` is how many processes ran with the Peeps
+ * reporter: a set any of them didn't write, or wrote unreadable or past the bounds, is none,
+ * never a part. It doesn't throw.
+ */
+export async function readSets(dir: string, expected: number): Promise<{ effective: TestIdentity[] | null; terminals: TerminalIdentity[] | null }> {
+  const names = await readdir(dir).catch(() => [] as string[]);
+  const read = async <T extends TestIdentity>(set: string): Promise<T[] | null> => {
+    const files = names
+      .flatMap((name) => {
+        const at = new RegExp(`^${set}-(\\d+)-(\\d+)\\.json$`).exec(name);
+        return at ? [{ name, pid: Number(at[1]), ms: Number(at[2]) }] : [];
+      })
+      .sort((a, b) => a.ms - b.ms || a.pid - b.pid);
+    if (files.length !== expected) {
+      console.log(`[peeps] not sending the ${set} set: ${files.length} of ${expected} Playwright process(es) wrote it`);
+      return null;
+    }
+    const parts = await Promise.all(files.map(({ name }) => readFile(path.join(dir, name), "utf8").then((text) => JSON.parse(text) as T[] | null).catch(() => undefined)));
+    return mergeSets(parts);
+  };
+  return { effective: await read<TestIdentity>("effective"), terminals: await read<TerminalIdentity>("terminals") };
 }
 
 /** The invocations' blob reports as the one HTML report the job uploads. */

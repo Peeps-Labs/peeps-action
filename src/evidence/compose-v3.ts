@@ -15,7 +15,7 @@ import type { AttemptRecord } from "./members";
 import type { FootprintsV3Input } from "./recording";
 import type { AttemptIsolation, InventoryIdentity, RouteState, TestBound, TestEffects } from "./server/bound-types";
 import type { AttributionResult } from "./server/attribution";
-import { attemptIsolation, confinedBy, windowsOf } from "./server/isolation";
+import { attemptIsolation, confinedBy, resetIsTotal, windowsOf } from "./server/isolation";
 import type { RequestLog } from "./server/request-log";
 import { testEffects } from "./server/test-effects";
 
@@ -31,8 +31,8 @@ export interface ComposeInput {
   contractFiles: string[] | null;
   /** Each invocation of the recording: its request log and the tests it ran. */
   invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean }>;
-  /** A11: the project's total-reset route and the resolved workers; null when unknown. */
-  isolation: { resetPath: string | null; workers: number | null } | null;
+  /** A11: the project's total-reset route, whether its fixture's teardown is proven, and the resolved workers; null when unknown. */
+  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean } | null;
   /** A9/A10: each route's stores and guards, as the build's enrichment read them; null when none. */
   states: Array<{ route: string } & RouteState & { lateRegistration?: boolean }> | null;
 }
@@ -77,7 +77,8 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
       const windows = windowsOf(planned.filter((r) => tests.has(r.testId)));
       // An attempt Playwright skipped ran nothing: it has no bits to read, and its member, if that is all it ran, the empty list.
       for (const r of planned) if (tests.has(r.testId) && r.status === "skipped" && !isolation.has(r.runId)) isolation.set(r.runId, []);
-      for (const attempt of attemptIsolation(windows, invocation.log, { ...input.isolation, confined: confinedBy(input.states) })) {
+      const options = { ...input.isolation, resetIsTotal: resetIsTotal(input.states, input.isolation.resetPath), teardownProven: input.isolation.teardownProven === true, confined: confinedBy(input.states) };
+      for (const attempt of attemptIsolation(windows, invocation.log, options)) {
         const run = runOf.get(attempt.testId);
         if (!run) continue;
         const list = isolation.get(run) ?? [];
