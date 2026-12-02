@@ -22,8 +22,9 @@
  *
  * Version 3 (PQA-3201 verified selection, BUILD-PLAN §2.1) adds sections to both kinds, laid
  * out in the header of Peeps' `recording-codec.ts`: the fingerprint's routes (closure,
- * outputs, consumers, navigates, flags, stores, guards), admission, closure budget and harness; each
- * footprints member's bound, isolation, producers and effects, then the inventory,
+ * outputs, consumers, navigates, flags, stores, guards), admission, closure budget, harness and the
+ * closed-world byte (u8 0/1); each footprints member's bound, isolation, producers, effects and its
+ * landed-on-recorded byte (u8 0/1), then the inventory,
  * contracts, invocations and qualification. A value without them keeps its version 1 or 2
  * encoding. This encodes and decodes version 3 (its golden cases pass both ways), but writes
  * it only once the writer constant says so and Peeps reads it.
@@ -88,6 +89,8 @@ export interface RecordedMember {
   /** The `file:` ids of the producer modules whose output the test follows. */
   producers?: string[];
   effects?: TestEffects;
+  /** Every own-host request of every attempt matched a fingerprint route record (all_routes precision). */
+  landedOnRecorded?: boolean;
 }
 
 export type RecordingBlob =
@@ -102,6 +105,8 @@ export type RecordingBlob =
       admission?: AdmissionFlag[];
       closureBudgetExceeded?: boolean;
       harness?: HarnessDigest[];
+      /** The app is served by Next itself, with no custom server, start wrapper, middleware or proxy: proven, else false. */
+      closedWorld?: boolean;
     }
   | {
       kind: "footprints";
@@ -130,9 +135,9 @@ export interface RecordedRoute extends RouteState {
 type Fingerprint = Extract<RecordingBlob, { kind: "fingerprint" }>;
 type Footprints = Extract<RecordingBlob, { kind: "footprints" }>;
 
-const FINGERPRINT_V3 = ["closureSets", "routes", "admission", "closureBudgetExceeded", "harness"] as const;
+const FINGERPRINT_V3 = ["closureSets", "routes", "admission", "closureBudgetExceeded", "harness", "closedWorld"] as const;
 const FOOTPRINTS_V3 = ["inventory", "contracts", "invocations", "qualification"] as const;
-const MEMBER_V3 = ["bound", "isolation", "producers", "effects"] as const;
+const MEMBER_V3 = ["bound", "isolation", "producers", "effects", "landedOnRecorded"] as const;
 
 const MAGIC = [0x50, 0x51, 0x49, 0x52];
 const NO_LAYER = 255;
@@ -371,6 +376,7 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
           bytes.push(...Buffer.from(each.digest, "hex"));
         }
       }
+      u8(value.closedWorld ? 1 : 0);
     }
     return new Uint8Array(bytes);
   }
@@ -426,6 +432,7 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
       indexList(member.producers!);
       indexList(member.effects!.writes);
       indexList(member.effects!.reads);
+      u8(member.landedOnRecorded ? 1 : 0);
     }
   }
   if (needs === 3) {
@@ -690,7 +697,9 @@ function readFingerprintV3(
     if (known > 1) fail("bad harness digest byte");
     harness.push({ component: HARNESS_COMPONENTS[component]!, digest: known === 1 ? Buffer.from(raw(8)).toString("hex") : null });
   }
-  return { closureSets, routes, admission, closureBudgetExceeded: budget === 1, harness };
+  const closedWorld = u8();
+  if (closedWorld > 1) fail("bad closed world byte");
+  return { closureSets, routes, admission, closureBudgetExceeded: budget === 1, harness, closedWorld: closedWorld === 1 };
 }
 
 function readMemberV3(u8: ReadU8, varint: ReadVarint, count: ReadVarint, indexList: () => string[]): Required<Pick<RecordedMember, (typeof MEMBER_V3)[number]>> {
@@ -719,7 +728,9 @@ function readMemberV3(u8: ReadU8, varint: ReadVarint, count: ReadVarint, indexLi
   const producers = indexList();
   const writes = indexList();
   const reads = indexList();
-  return { bound, isolation, producers, effects: { writes, reads } };
+  const landed = u8();
+  if (landed > 1) fail("bad landed byte");
+  return { bound, isolation, producers, effects: { writes, reads }, landedOnRecorded: landed === 1 };
 }
 
 function readFootprintsV3(

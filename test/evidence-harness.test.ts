@@ -118,6 +118,10 @@ test("harnessJobOf: the app start, the suite's config, every global setup and te
   assert.equal(job.hooksUnreadable, false);
   assert.deepEqual([job.workers, job.retries], [1, [{ project: "chromium", retries: 2 }]]);
   assert.deepEqual(job.projects, [{ name: "chromium", dependencies: [], use: { baseURL: "http://localhost:3000" } }]);
+  // Playwright's one webServer command, run in the config's own directory; several, or one elsewhere, is none read.
+  const served = (webServer: unknown) => harnessJobOf(env, { ...list, config: { ...list.config, webServer } } as never, "/repo/e2e", []).webServer;
+  assert.equal(served({ command: "npx next start -p 3200", url: "http://localhost:3200" }), "npx next start -p 3200");
+  for (const other of [undefined, null, [{ command: "next start" }], { command: "next start", cwd: "../app" }, { url: "http://x" }]) assert.equal(served(other), null, JSON.stringify(other));
   // A --list that couldn't say every hook: the fixtures component is unreadable, never the first hook alone (review sol P1-5).
   assert.equal(harnessJobOf(env, { ...list, config: { ...list.config, globalSetups: undefined } }, "/repo/e2e", []).hooksUnreadable, true);
   // A project the JSON gave no retries for leaves retries out, never a guess.
