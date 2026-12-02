@@ -58,7 +58,8 @@ export async function isModule(file: string): Promise<boolean> {
  * When v3 records each attempt's physical requests (`physical`), every trace keeps snapshots,
  * whatever the customer's options say: without them the trace holds no request, and a whole,
  * empty trace would pass the HAR check with nothing to check (review Fable re-check B11-R).
- * Their kept traces then carry snapshots too.
+ * A trace whose snapshots the customer turned off is read and then deleted, never kept
+ * (`peepsCustomerSnapshots`, `takeFootprint`).
  */
 const recordTraces = (physical: boolean) => `const recordTrace = (use) => {
   const trace = use?.trace;
@@ -72,6 +73,8 @@ const recordTraces = (physical: boolean) => `const recordTrace = (use) => {
     trace: mode === "off"
       ? { mode: "on", snapshots: true, screenshots: false, sources: false }
       : { ...(typeof trace === "object" ? trace : {}), mode: "on", ...(physical ? { snapshots: true } : {}) },
+    // Snapshots the customer turned off and Peeps turned on: the reporter reads the trace, then deletes it.
+    ...(physical && typeof trace === "object" && trace?.snapshots === false ? { peepsCustomerSnapshots: false } : {}),
   };
 };
 withEvidence.use = recordTrace(withEvidence.use);

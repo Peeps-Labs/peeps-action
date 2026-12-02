@@ -299,11 +299,12 @@ export default class PeepsCiReporter implements Reporter {
 
   private testEnded(test: TestCase, result: TestResult, now: number): void {
     // Before anything else: a test Peeps didn't plan was recorded too.
-    const footprint = this.plan.footprints
+    // Footprints asked, or v3's physical capture: either way the trace Peeps recorded is read, then pruned to the customer's own policy.
+    const footprint = this.plan.footprints || this.plan.evidence?.physical
       ? takeFootprint(
-          { attachments: result.attachments, status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
+          { attachments: result.attachments ?? [], status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
           test.parent.project()?.use ?? {},
-          this.plan.footprints.origins,
+          this.plan.footprints?.origins ?? [],
         )
       : undefined;
     const entry = this.entryFor(test);

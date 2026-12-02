@@ -267,3 +267,41 @@ test("Fable B12: at writer 2 (no physical evidence) a test skipped before it sta
   assert.deepEqual(await recordFor(false), { paths: [], complete: false });
   assert.deepEqual(await recordFor(true), { paths: [], complete: false, requests: [], captured: true });
 });
+
+test("a physical recording prunes forced traces even when Peeps asked for no v2 footprints: a project with trace off keeps none, and the HAR is still read (security review on B11-R)", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const evidence = path.join(dir, "evidence");
+  const { mkdir, readdir, readFile } = await import("node:fs/promises");
+  const { existsSync } = await import("node:fs");
+  await mkdir(evidence);
+  const trace = path.join(dir, "trace.zip");
+  await writeFile(trace, "not a zip");
+  const plan: PlanFile = {
+    peepsUrl: "https://peeps.test",
+    rootDir: "e2e",
+    runs: [{ runId: "run-1", path: "e2e/shop.spec.ts", titlePath: "checkout works", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+    evidence: { dir: evidence, physical: true },
+  };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.PEEPS_PLAN_FILE;
+  });
+  const reporter = new PeepsCiReporter();
+  const rootDir = path.join(dir, "e2e");
+  reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
+  const spec = { ...fakeTest(rootDir, 0), id: "t-1", parent: { project: () => ({ name: "chromium", use: { baseURL: "https://app.example.com", peepsCustomerTrace: "off" } }) } } as unknown as TestCase;
+  const result = { ...fakeResult(0, "passed"), attachments: [{ name: "trace", path: trace, contentType: "application/zip" }] } as unknown as TestResult;
+  reporter.onTestBegin(spec);
+  reporter.onTestEnd(spec, result);
+  await reporter.onEnd();
+  assert.deepEqual(result.attachments, []);
+  assert.equal(existsSync(trace), false);
+  const [file] = (await readdir(evidence)).filter((f) => f.startsWith("att-"));
+  assert.ok("captured" in JSON.parse(await readFile(path.join(evidence, file!), "utf8")).har);
+});

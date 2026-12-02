@@ -87,7 +87,7 @@ type TraceAttachment = { name: string; path?: string; contentType: string };
  */
 export function takeFootprint(
   attempt: { attachments: TraceAttachment[]; status: string; retry: number; expectedStatus: string },
-  use: { baseURL?: unknown; peepsCustomerTrace?: unknown },
+  use: { baseURL?: unknown; peepsCustomerTrace?: unknown; peepsCustomerSnapshots?: unknown },
   origins: string[],
   log: (message: string) => void = console.log,
 ): Footprint {
@@ -95,7 +95,8 @@ export function takeFootprint(
   const baseUrls = [process.env.BASE_URL, use.baseURL].filter((url): url is string => typeof url === "string" && url !== "");
   const footprint = footprintFromTrace(traces.map((a) => a.path!), { baseUrls, origins });
   const policy = typeof use.peepsCustomerTrace === "string" ? use.peepsCustomerTrace : undefined;
-  if (!keepsTrace(policy, attempt)) {
+  // A trace with snapshots the customer turned off is Peeps' alone: never kept as theirs (security review on B11-R).
+  if (use.peepsCustomerSnapshots === false || !keepsTrace(policy, attempt)) {
     for (const trace of traces) {
       attempt.attachments.splice(attempt.attachments.indexOf(trace), 1);
       try {

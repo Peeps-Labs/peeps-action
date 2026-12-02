@@ -418,3 +418,17 @@ test("when v3 records physical requests, every trace keeps snapshots: a customer
   const today = await load(config, { collectFootprints: true });
   assert.deepEqual(today.use?.trace, { mode: "on", snapshots: false });
 });
+
+test("a physical recording remembers that the customer turned snapshots off, so the reporter deletes the trace it forced (security review on B11-R)", async (t) => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-snapshots-off-")));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, "playwright.config.cjs"), `module.exports = { use: { trace: { mode: "retain-on-failure", snapshots: false } }, projects: [{ name: "a", use: { trace: "on" } }] };\n`);
+  const capture = await prepareCaptureConfig(readRunnerEnv({ GITHUB_WORKSPACE: dir, INPUT_CONFIG: "playwright.config.cjs" }), { physical: true });
+  try {
+    const config = ((await require(capture.configPath)) as { default: { use?: Record<string, unknown>; projects?: Array<{ use?: Record<string, unknown> }> } }).default;
+    assert.equal(config.use?.peepsCustomerSnapshots, false);
+    assert.equal(config.projects?.[0]?.use?.peepsCustomerSnapshots, undefined, "their own \"on\" has snapshots by default: kept as theirs");
+  } finally {
+    await capture.cleanup();
+  }
+});

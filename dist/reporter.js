@@ -450,7 +450,7 @@ function takeFootprint(attempt, use, origins, log = console.log) {
   const baseUrls = [process.env.BASE_URL, use.baseURL].filter((url) => typeof url === "string" && url !== "");
   const footprint = footprintFromTrace(traces.map((a) => a.path), { baseUrls, origins });
   const policy = typeof use.peepsCustomerTrace === "string" ? use.peepsCustomerTrace : void 0;
-  if (!keepsTrace(policy, attempt)) {
+  if (use.peepsCustomerSnapshots === false || !keepsTrace(policy, attempt)) {
     for (const trace of traces) {
       attempt.attachments.splice(attempt.attachments.indexOf(trace), 1);
       try {
@@ -819,10 +819,10 @@ var PeepsCiReporter = class {
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
   testEnded(test, result, now) {
-    const footprint = this.plan.footprints ? takeFootprint(
-      { attachments: result.attachments, status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
+    const footprint = this.plan.footprints || this.plan.evidence?.physical ? takeFootprint(
+      { attachments: result.attachments ?? [], status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
       test.parent.project()?.use ?? {},
-      this.plan.footprints.origins
+      this.plan.footprints?.origins ?? []
     ) : void 0;
     const entry = this.entryFor(test);
     if (!entry && this.plan.evidence?.physical) {

@@ -547,6 +547,8 @@ var recordTraces = (physical) => `const recordTrace = (use) => {
     trace: mode === "off"
       ? { mode: "on", snapshots: true, screenshots: false, sources: false }
       : { ...(typeof trace === "object" ? trace : {}), mode: "on", ...(physical ? { snapshots: true } : {}) },
+    // Snapshots the customer turned off and Peeps turned on: the reporter reads the trace, then deletes it.
+    ...(physical && typeof trace === "object" && trace?.snapshots === false ? { peepsCustomerSnapshots: false } : {}),
   };
 };
 withEvidence.use = recordTrace(withEvidence.use);
