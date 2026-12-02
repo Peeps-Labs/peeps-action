@@ -1,4 +1,5 @@
 /** The v3 enrichment as it crosses the scanner's process boundary (PQA-3201 A2). No parser: the action's own bundle imports this. */
+import type { RouteState } from "./server/bound-types";
 import type { HarnessSources } from "./harness-sources";
 import type { RouteBuild, RouteClosures } from "./server/bound-types";
 import { closureSetsOf } from "./server/closure-sets";
@@ -19,6 +20,9 @@ export interface Enrichment {
   wholeEnv: string[];
   harness?: HarnessSources;
   ms: number;
+  /** Each route's stores and guards (A9, A10), read in the same process; null when route mode is refused, so none is read. */
+  states?: Array<{ route: string } & RouteState> | null;
+  statesMs?: number;
 }
 
 export function factor(closures: RouteClosures): FactoredClosures {

@@ -274,3 +274,24 @@ test("every recording invocation marks its readiness probes, so the request log 
   });
   assert.deepEqual(kinds, [["ambient", true], ["spec", true]]);
 });
+
+test("each invocation carries its app's lifecycle problems, so a log from an app the action didn't own proves no isolation (A12 review: Opus 3, sol 2)", async () => {
+  const ids: Array<{ testId: string; file: string | null }> = [];
+  const result = await recordServer({
+    perRun: 1,
+    app,
+    specs: ["/s/a.spec.ts", "/s/b.spec.ts"],
+    preload: "/p",
+    coverageDir: "/c",
+    scripts: fingerprint.scripts,
+    nextDir: NEXT,
+    runTests: async (files) => {
+      const spec = files?.[0] ?? null;
+      if (spec) ids.push({ testId: spec.slice(3, 4), file: spec });
+      return 0;
+    },
+    attempts: () => [...ids],
+    invoke: async (_a, o, tests) => ({ exitCode: await tests(), coverage: { ...ran("Badge"), problems: o.kind === "spec" && ids.length === 1 ? ["ready_before_start"] : [] } }),
+  });
+  assert.deepEqual(result.server.invocations!.map((i) => i.problems), [[], ["ready_before_start"], []]);
+});

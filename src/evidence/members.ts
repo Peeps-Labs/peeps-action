@@ -26,6 +26,21 @@ export interface AttemptRecord {
   har: { paths: string[]; complete: boolean; requests?: Array<{ path: string; cached?: boolean }> } | null;
   /** The test's file, absolute: which invocation of a server recording should have run it. */
   file?: string;
+  /** The test's line in its file: with the file, where its bound is (A4). */
+  line?: number;
+  /** The attempt's window and outcome, for its isolation evidence (PQA-3201 A11). */
+  repeatEachIndex?: number;
+  status?: string;
+  beginMs?: number | null;
+  workerStartMs?: number | null;
+  /** Its end on the worker's clock, and the worker slot that ran it (A11's windows). */
+  workerEndMs?: number | null;
+  parallelIndex?: number | null;
+  /** An attempt Peeps never planned (run ""), recorded for attribution and isolation windows. */
+  unplanned?: boolean;
+  /** The test's identity as the three sets name it (PQA-3201 A7). */
+  identity?: { path: string; titlePath: string[]; project: string; repeat: number };
+  endMs?: number;
 }
 
 /** What the worker writes when a test opens a browser context: that context owes a final record. */
@@ -41,7 +56,7 @@ export interface ServerEvidence {
   /** By Playwright's `TestCase.id`: every test of a spec file holds that file's invocation's footprint. */
   byTest: ReadonlyMap<string, ServerFootprint>;
   /** PQA-3201 A4: each spec invocation, for attribution: its request log, the tests it ran, whether it changed the build. */
-  invocations?: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean }>;
+  invocations?: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean; problems?: string[] }>;
 }
 
 export interface JobEvidence {

@@ -109,3 +109,107 @@ export default defineConfig({ testDir: "./specs", globalSetup: ["./setup-a.ts", 
   assert.deepEqual(list.config.globalSetups, [path.join(root, "setup-a.ts"), path.join(root, "setup-b.ts")]);
   assert.deepEqual(list.config.globalTeardowns, [path.join(root, "teardown.ts")]);
 });
+
+test("a config that shards: its --list holds its own shard, a --shard=1/1 list the whole suite, and a targeted run's selection isn't sharded again (PQA-3201 A7)", async (t) => {
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-shard-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(modules, path.join(root, "node_modules"), "dir");
+  await mkdir(path.join(root, "specs"));
+  await writeFile(path.join(root, "playwright.config.ts"), `import { defineConfig } from "@playwright/test";\nexport default defineConfig({ testDir: "./specs", fullyParallel: true, shard: { current: 1, total: 2 } });\n`);
+  for (const name of ["a", "b", "c", "d"]) {
+    await writeFile(path.join(root, "specs", `${name}.spec.ts`), `import { test } from "@playwright/test";\ntest("${name} one", async () => {});\ntest("${name} two", async () => {});\n`);
+  }
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root });
+  const { announceSetsOf } = await import("../src/three-sets");
+  const { plannedTestsOf, selectionArgs } = await import("../src/report");
+  const list = await listTests(env);
+  const whole = await listTests(env, ["--shard=1/1"]);
+  const tests = plannedTestsOf(list, ".");
+  const fields = announceSetsOf({ codecVersion: 3, list, whole, rootDir: ".", leg: null });
+  assert.equal(tests.length, 4, "the announce: this shard's tests only");
+  assert.equal(fields.inventory?.length, 8, "the inventory: every test the config discovers");
+  assert.deepEqual(fields.filter, ["shard"]);
+  const inventory = new Set(fields.inventory!.map((i) => `${i.path} › ${i.titlePath.join(" › ")}`));
+  assert.ok(tests.every((t) => inventory.has(`${t.path} › ${t.titlePath}`)));
+  // The selection Peeps hands a sharded leg runs whole: Playwright would shard it again otherwise.
+  assert.deepEqual(selectionArgs({ files: ["a.spec.ts"], grep: "^x$", unshard: true }), ["--shard=1/1", "--grep", "^x$", "--", "a.spec.ts"]);
+  assert.deepEqual(selectionArgs({ files: ["a.spec.ts"], grep: "^x$" }), ["--grep", "^x$", "--", "a.spec.ts"]);
+});
+
+test("one identity rule: the inventory from Playwright's --list and the reporter's set identity agree, anonymous describes and repeats included (PQA-3201 A7, review sol 13)", async (t) => {
+  const { realpath, readFile } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-identity-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(modules, path.join(root, "node_modules"), "dir");
+  await mkdir(path.join(root, "specs"));
+  await writeFile(path.join(root, "playwright.config.ts"), `import { defineConfig } from "@playwright/test";\nexport default defineConfig({ testDir: "./specs", repeatEach: 2, projects: [{ name: "a" }, { name: "b" }] });\n`);
+  await writeFile(
+    path.join(root, "specs", "a.spec.ts"),
+    `import { test } from "@playwright/test";
+test("top", async () => {});
+test.describe(() => { test("anonymous", async () => {}); });
+test.describe("named", () => { test.describe(() => { test("inside both", async () => {}); }); });
+`,
+  );
+  // A reporter that writes the identity the Peeps reporter gives each test Playwright plans.
+  const out = path.join(root, "identities.json");
+  await writeFile(
+    path.join(root, "identity-reporter.ts"),
+    `import { writeFileSync } from "node:fs";
+import { setIdentityOf } from ${JSON.stringify(path.resolve(__dirname, "../src/reporter"))};
+export default class { onBegin(config: { rootDir: string }, suite: { allTests(): never[] }) { writeFileSync(${JSON.stringify(out)}, JSON.stringify(suite.allTests().map((test) => setIdentityOf(test, config.rootDir, ".")))); } }
+`,
+  );
+  execFileSync(process.execPath, [path.join(modules, "playwright/cli.js"), "test", "--list", "--reporter=./identity-reporter.ts"], { cwd: root, encoding: "utf8" });
+  const { identityKey, inventoryOf } = await import("../src/three-sets");
+  const reported = (JSON.parse(await readFile(out, "utf8")) as Array<Parameters<typeof identityKey>[0]>).map(identityKey).sort();
+  const listed = inventoryOf(await listTests(readRunnerEnv({ GITHUB_WORKSPACE: root })), ".").map(identityKey).sort();
+  assert.equal(listed.length, 12);
+  assert.ok(listed.includes(identityKey({ path: "a.spec.ts", titlePath: ["named", "", "inside both"], project: "b", repeat: 1 })), listed.join("\n"));
+  assert.deepEqual(reported, listed);
+});
+
+test("a sharding config's targeted selection never runs another shard's repeats: it falls back to the full run with the config shard (PQA-3201 A7, review sol 10)", async (t) => {
+  const { realpath } = await import("node:fs/promises");
+  const { listedTestsOf, plannedTestsOf, verifiedGrep } = await import("../src/report");
+  const suite = async (config: string, files: string[]) => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-shard-repeat-")));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await symlink(modules, path.join(root, "node_modules"), "dir");
+    await mkdir(path.join(root, "specs"));
+    await writeFile(path.join(root, "playwright.config.ts"), `import { defineConfig } from "@playwright/test";\nexport default defineConfig(${config});\n`);
+    for (const name of files) await writeFile(path.join(root, "specs", `${name}.spec.ts`), `import { test } from "@playwright/test";\ntest("${name} works", async () => {});\n`);
+    const env = readRunnerEnv({ GITHUB_WORKSPACE: root });
+    const list = await listTests(env);
+    return { env, list, selected: plannedTestsOf(list, "."), listed: listedTestsOf(list, ".") };
+  };
+  // Two repeats of one test: Playwright puts repeat 0 on shard 1 and repeat 1 on shard 2, and an unsharded grep runs both.
+  const repeated = await suite(`{ testDir: "./specs", repeatEach: 2, shard: { current: 1, total: 2 } }`, ["a"]);
+  assert.equal(repeated.selected.length, 1);
+  assert.equal(await verifiedGrep(repeated.env, repeated.selected, repeated.listed, ".", repeated.list), null);
+  // The control: no repeats, so the shard's own selection runs unsharded exactly (and --shard=1/1 overrides the config's shard).
+  const plain = await suite(`{ testDir: "./specs", shard: { current: 1, total: 2 } }`, ["a", "b"]);
+  assert.equal(plain.selected.length, 1);
+  assert.equal(typeof (await verifiedGrep(plain.env, plain.selected, plain.listed, ".", plain.list)), "string");
+});
+
+test("the inventory upload is today's bytes: the harness fields A2 reads from the --list (projects' use, every global setup and teardown) never reach it (review sol 17 on A7)", async () => {
+  const { buildInventoryRequest } = await import("../src/inventory");
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-inv-")));
+  await mkdir(path.join(root, "specs"), { recursive: true });
+  await writeFile(path.join(root, "specs", "a.spec.ts"), "test('a', () => {});\n");
+  const today = {
+    config: { rootDir: path.join(root, "specs"), projects: [{ name: "chromium", dependencies: ["setup"], teardown: "cleanup" }] },
+    suites: [{ title: "a.spec.ts", file: "a.spec.ts", specs: [{ title: "a", file: "a.spec.ts", tests: [] }] }],
+  };
+  const withHarness = {
+    ...today,
+    config: { ...today.config, projects: [{ ...today.config.projects[0]!, use: { baseURL: "http://localhost:3000", extraHTTPHeaders: { authorization: "sha256:x" } } }], globalSetups: ["/r/setup.ts"], globalTeardowns: ["/r/teardown.ts"] },
+  };
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, GITHUB_SHA: "a".repeat(40) });
+  const sent = await buildInventoryRequest(env, withHarness as never);
+  const expected = await buildInventoryRequest(env, today as never);
+  assert.equal(JSON.stringify(sent), JSON.stringify(expected));
+});

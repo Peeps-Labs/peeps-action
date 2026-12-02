@@ -1,0 +1,175 @@
+/**
+ * A recording's v3 footprint parts (PQA-3201 A12, BUILD-PLAN §10 "recording composition gap"),
+ * from what the recording gathered. Pure: no I/O, no clock.
+ *
+ * - bounds and producers: A4's attribution, each member's by where its test is written;
+ * - the keyed inventory: A7's, every identity the repository config's `--list` discovers;
+ * - the contract runs: A11's contract files, their identities, as the member runs that ran them;
+ * - per-member isolation: A11's bits over each invocation's request log and attempt windows;
+ * - per-member effects: A9's, over the routes each test's bound reaches and the route states.
+ *
+ * A part that can't be read is left out, never written empty: the composer (`footprintsV3`)
+ * then writes version 2, so nothing missing is read as complete.
+ */
+import type { AttemptRecord } from "./members";
+import type { FootprintsV3Input } from "./recording";
+import type { AttemptIsolation, InventoryIdentity, RouteState, TestBound, TestEffects } from "./server/bound-types";
+import type { AttributionResult } from "./server/attribution";
+import { attemptIsolation, confinedBy, ownedCleanly, ranNothing, resetIsTotal, routeMeetsPath, windowsOf } from "./server/isolation";
+import type { RequestLog } from "./server/request-log";
+import { testEffects } from "./server/test-effects";
+
+export interface ComposeInput {
+  /** This project's attempt records: the runs of its batch. */
+  records: AttemptRecord[];
+  /** Every attempt record of the job: other projects' and unplanned ones too, whose windows bound this project's isolation. */
+  jobRecords: AttemptRecord[];
+  attributed: {
+    result: Pick<AttributionResult, "qualification" | "invocations">;
+    locate: (record: { file?: string; line?: number }) => { bound: TestBound; producers: string[] } | undefined;
+  };
+  /** A7: the identities of the repository config's whole `--list`; null when it couldn't be read. */
+  inventory: InventoryIdentity[] | null;
+  /** A11: the spec files whose own code calls the total reset; null when they couldn't be read. */
+  contractFiles: string[] | null;
+  /** Each invocation of the recording: its request log, the tests it ran and its app's lifecycle problems. */
+  invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean; problems?: readonly string[] }>;
+  /** A11: the project's total-reset route, whether its fixture's teardown is proven, and the resolved workers; null when unknown. */
+  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean } | null;
+  /** A9/A10: each route's stores and guards, as the build's enrichment read them; null when none. */
+  states: Array<{ route: string } & RouteState & { lateRegistration?: boolean }> | null;
+  /** A5: the app's routes as the test bounds name them (patterns); null when unknown. */
+  routes: readonly string[] | null;
+  /** Each spec's direct store effects (its fixtures, hooks and helpers), by workspace-relative path; null when they couldn't be read. */
+  direct: ReadonlyMap<string, TestEffects> | null;
+}
+
+const EVERY_STORE: TestEffects = { writes: ["store:*"], reads: ["store:*"] };
+const sameIdentity = (a: InventoryIdentity, b: InventoryIdentity) => a.path === b.path && a.project === b.project && a.repeat === b.repeat && a.titlePath.length === b.titlePath.length && a.titlePath.every((t, i) => t === b.titlePath[i]);
+/** Next's `%5F` folder is a literal `_` in the URL: the test bounds keep the folder's spelling, the route states decode it. */
+const canonical = (route: string) => route.replace(/%5f/gi, "_");
+const attemptKey = (testId: string, retry: number, repeat: number) => `${testId}\0${retry}\0${repeat}`;
+/** A record that ran nothing against the app: skipped before it started, its window empty. */
+const recordRanNothing = (r: AttemptRecord) => typeof r.workerStartMs === "number" && typeof r.workerEndMs === "number" && ranNothing({ status: r.status, beginMs: r.workerStartMs, endMs: r.workerEndMs });
+
+/** The record's spec as a workspace-relative key of `files`: its identity's path, else its file's tail. */
+function specOf(record: AttemptRecord, files: ReadonlyMap<string, unknown>): string | null {
+  if (record.identity && files.has(record.identity.path)) return record.identity.path;
+  const file = (record.file ?? "").split("\\").join("/");
+  return [...files.keys()].find((f) => file.endsWith(`/${f}`)) ?? null;
+}
+
+/**
+ * The route ids a verified bound reaches, for `testEffects`: each path a state's route serves
+ * goes in as that route; one the app's routes serve but no state names goes in unknown (every
+ * store); only a path no route serves (a 404, a public file) runs no route's code. The app's
+ * routes unknown, a path no state serves is unknown too.
+ */
+function reachedRoutes(paths: readonly string[], states: ReadonlyArray<{ route: string }>, appRoutes: readonly string[] | null): string[] {
+  const out = new Set<string>();
+  for (const raw of paths) {
+    const p = canonical(raw);
+    const serving = states.filter((state) => canonical(state.route) === `route:${p}` || routeMeetsPath(canonical(state.route), p));
+    if (serving.length > 0) for (const state of serving) out.add(state.route);
+    else if (appRoutes === null || appRoutes.some((route) => canonical(route) === p || routeMeetsPath(`route:${canonical(route)}`, p))) out.add(`route:unknown:${raw}`);
+  }
+  return [...out];
+}
+
+export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
+  // A4: each member's bound and producers.
+  const bounds = new Map<string, TestBound>();
+  const producers = new Map<string, string[]>();
+  const planned = input.records.filter((r) => r.runId !== "");
+  const own = new Set(planned.map((r) => r.runId));
+  for (const record of planned) {
+    const found = input.attributed.locate(record);
+    bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
+    producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
+  }
+
+  // A9: what each member's test can write and read, through the routes its bound reaches.
+  const effects = new Map<string, TestEffects>();
+  if (input.states) {
+    const table = input.states.map(({ route, stores }) => ({ route, stores }));
+    for (const [run, bound] of bounds) {
+      if (bound.state !== "verified") {
+        effects.set(run, EVERY_STORE);
+        continue;
+      }
+      // What its spec touches directly could be anything when it wasn't read: no effects part (v2).
+      if (!input.direct) continue;
+      const record = planned.find((r) => r.runId === run)!;
+      const direct = specOf(record, input.direct);
+      // A route the table doesn't hold is unbounded (`testEffects`): never dropped (A12 review).
+      effects.set(run, testEffects(table, reachedRoutes(bound.routes, input.states, input.routes), direct ? input.direct.get(direct) : EVERY_STORE));
+    }
+  }
+
+  // A11: each attempt's isolation bits, over every attempt that ran against the app, by member run.
+  const isolation = new Map<string, AttemptIsolation[]>();
+  if (input.isolation) {
+    const options = { ...input.isolation, resetIsTotal: resetIsTotal(input.states, input.isolation.resetPath), teardownProven: input.isolation.teardownProven === true, confined: confinedBy(input.states) };
+    // A test in more than one invocation (a dependency project) can't be placed in either.
+    const seen = new Map<string, number>();
+    for (const invocation of input.invocations) for (const id of new Set(invocation.tests)) seen.set(id, (seen.get(id) ?? 0) + 1);
+    const entries = new Map<string, AttemptIsolation>();
+    for (const invocation of input.invocations) {
+      const tests = new Set(invocation.tests);
+      if (tests.size === 0) continue;
+      // A log from an app the action proved it owned, whole: anything else proves no bit.
+      if (!invocation.log || invocation.log.state !== "ok" || !invocation.problems || !ownedCleanly(invocation.problems)) continue;
+      if ([...tests].some((id) => (seen.get(id) ?? 0) > 1)) continue;
+      // Every attempt it ran, planned, another project's or unplanned: each one that ran needs its window.
+      const ran = input.jobRecords.filter((r) => tests.has(r.testId));
+      if ([...tests].some((id) => !ran.some((r) => r.testId === id))) continue;
+      const windows = windowsOf(ran);
+      if (windows.length !== ran.length) continue;
+      for (const attempt of attemptIsolation(windows, invocation.log, options)) entries.set(attemptKey(attempt.testId, attempt.retry, attempt.repeatEachIndex), { retry: attempt.retry, repeatEachIndex: attempt.repeatEachIndex, flags: attempt.flags });
+    }
+    // A member's isolation is whole only when every attempt it made has its entry, or ran nothing.
+    const byRun = new Map<string, AttemptRecord[]>();
+    for (const r of planned) byRun.set(r.runId, [...(byRun.get(r.runId) ?? []), r]);
+    const placed = new Set(input.invocations.filter((i) => i.log && i.log.state === "ok" && i.problems && ownedCleanly(i.problems)).flatMap((i) => i.tests));
+    for (const [run, records] of byRun) {
+      // A run Playwright repeated holds two attempts of one retry: the codec's attempts are by retry alone, so it can't be written (v2).
+      const retries = records.map((r) => r.retry);
+      if (records.some((r) => (r.repeatEachIndex ?? 0) > 0) || new Set(retries).size !== retries.length) continue;
+      const list: AttemptIsolation[] = [];
+      let whole = true;
+      for (const r of records) {
+        const entry = entries.get(attemptKey(r.testId, r.retry, r.repeatEachIndex ?? 0));
+        if (entry) list.push(entry);
+        else if (!(recordRanNothing(r) && placed.has(r.testId) && (seen.get(r.testId) ?? 0) === 1)) whole = false;
+      }
+      if (whole) isolation.set(run, list);
+    }
+  }
+
+  // A11: the contract tests, as the member runs that ran them, told from each record's own file.
+  let contracts: string[] | undefined;
+  if (input.inventory && input.contractFiles) {
+    const files = new Set(input.contractFiles);
+    const inContractFile = (r: AttemptRecord) => (r.identity ? files.has(r.identity.path) : [...files].some((f) => (r.file ?? "").split("\\").join("/").endsWith(`/${f}`)));
+    const contract = planned.filter(inContractFile);
+    // A contract test the inventory doesn't hold, or with no identity, can't be read: no contracts part (v2).
+    const whole = contract.every((r) => r.identity && input.inventory!.some((i) => sameIdentity(i, r.identity!)));
+    if (whole) contracts = [...new Set(contract.map((r) => r.runId))].sort();
+  }
+
+  const { cause, run } = input.attributed.result.qualification;
+  return {
+    bounds,
+    producers,
+    isolation,
+    effects,
+    ...(input.inventory ? { inventory: input.inventory } : {}),
+    ...(contracts ? { contracts } : {}),
+    // Each invocation's runs of this batch only (another project's batch has its own footprints);
+    // one with none of them (the ambient one, another project's) isn't written: the codec refuses
+    // an invocation with no runs, and its verdict is already the qualification's.
+    invocations: input.attributed.result.invocations.map((i) => ({ ...i, runs: i.runs.filter((r) => own.has(r)) })).filter((i) => i.runs.length > 0),
+    // A refusal another batch's run caused still refuses this one: its cause stays, its run isn't a member here.
+    qualification: { cause, run: run !== null && own.has(run) ? run : null, file: null },
+  };
+}

@@ -109,6 +109,23 @@ export function selectionDifference(selected: Identity[], listed: Identity[]): {
   };
 }
 
+/**
+ * A sharding config's selection runs unsharded (`--shard=1/1`), and Playwright can put a test's
+ * repeats on different shards, which a grep can't tell apart. So the selected tests that repeat
+ * in this shard's list, or that the unsharded list holds more often than this shard's: any one,
+ * and the run falls back to its own shard. Each list holds one entry per repeat.
+ */
+export function unshardedRepeats(selected: Identity[], own: Identity[], found: Identity[]): Identity[] {
+  const counted = (list: Identity[]) => {
+    const n = new Map<string, number>();
+    for (const test of list) n.set(identity(test), (n.get(identity(test)) ?? 0) + 1);
+    return n;
+  };
+  const here = counted(own);
+  const there = counted(found);
+  return selected.filter((test) => (here.get(identity(test)) ?? 0) > 1 || (there.get(identity(test)) ?? 0) > (here.get(identity(test)) ?? 0));
+}
+
 function identity(test: Identity): string {
   return JSON.stringify([test.pwProject ?? "", test.path, test.titlePath]);
 }
