@@ -10,7 +10,7 @@ import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
 import { fromWire, type WireFingerprint } from "../evidence/fingerprint/wire";
 import { toWire } from "../evidence/fingerprint/wire";
 import { readTestSources } from "../footprint/test-trace";
-import { projectResetPath } from "../evidence/server/contract";
+import { projectFixtureFacts } from "../evidence/server/contract";
 import { scan } from "./scan";
 import type { FileChange } from "./types";
 
@@ -62,7 +62,7 @@ if (input.kind === "fingerprint") {
       return null;
     }
   };
-  process.stdout.write(JSON.stringify({ resetPath: projectResetPath(input.specs, readOrNull) }));
+  process.stdout.write(JSON.stringify(projectFixtureFacts(input.specs, readOrNull)));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {
