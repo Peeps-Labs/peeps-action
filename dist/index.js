@@ -1253,6 +1253,16 @@ function announceSetsOf(input2) {
   if (!inventory) return {};
   return { inventory, filter: filterOf(input2.list.config), ...input2.leg ? { leg: input2.leg } : {} };
 }
+var SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+async function testedTreeSha(git, sha) {
+  if (!SHA.test(sha)) return null;
+  try {
+    const tree = (await git("rev-parse", "--verify", "--quiet", `${sha}^{tree}`)).trim();
+    return SHA.test(tree) ? tree : null;
+  } catch {
+    return null;
+  }
+}
 
 // src/evidence/server/closure-sets.ts
 function closureSetsOf(closures) {
@@ -3094,6 +3104,7 @@ async function runReport(env, peeps) {
     }) : null;
     fingerprinted();
     const leg = impact?.leg ?? null;
+    const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
@@ -3104,7 +3115,9 @@ async function runReport(env, peeps) {
       ...announceFieldsOf(negotiated),
       ...setsFields,
       // The leg goes only with the inventory, as `announceSetsOf` says.
-      ...setsFields.inventory && leg ? { leg } : {}
+      ...setsFields.inventory && leg ? { leg } : {},
+      // The tested tree, for S3b (review sol 15).
+      ...treeSha ? { treeSha } : {}
     };
     let reach = computed;
     let saidTooLarge = false;

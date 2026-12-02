@@ -42,6 +42,7 @@ import type { RouteState } from "./evidence/server/bound-types";
 import { workspaceFixtureFacts } from "./evidence/server/reset-route";
 import {
   announceSetsOf,
+  testedTreeSha,
   boundedIsolation,
   completionFields,
   filterOf,
@@ -205,6 +206,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // The leg Peeps groups this job's attempts by, and the recording's upload label at version 3:
     // from every project's harness digests, taken before any upload, or none (review sol 12).
     const leg = impact?.leg ?? null;
+    const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
@@ -216,6 +218,8 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       ...setsFields,
       // The leg goes only with the inventory, as `announceSetsOf` says.
       ...(setsFields.inventory && leg ? { leg } : {}),
+      // The tested tree, for S3b (review sol 15).
+      ...(treeSha ? { treeSha } : {}),
     };
     let reach = computed;
     // Past Peeps' wire cap, the three sets' fields go, never the announce: they go together, as `announceSetsOf` says.
