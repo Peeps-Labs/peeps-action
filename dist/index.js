@@ -1563,6 +1563,196 @@ async function prepareImpact(input2, log = say2) {
   return projects.length > 0 ? { fingerprint, projects } : null;
 }
 
+// src/reach/match.ts
+function surfaceMeetsPath(surface, path25) {
+  const want = segments(surface);
+  const have = segments(path25);
+  if (want.includes(MANY)) return manyMeet(want, have);
+  for (let i = 0; i < want.length; i++) {
+    const segment = want[i];
+    if (segment === "**") return true;
+    if (segment === "*") return i < have.length;
+    if (i >= have.length) return false;
+    if (segment.startsWith(":") || have[i] === ":id") continue;
+    const wanted = readable(segment);
+    const had = readable(have[i]);
+    if (wanted !== null && had !== null && wanted !== had) return false;
+  }
+  return want.length === have.length;
+}
+function segments(path25) {
+  return path25.split("/").map((segment) => segment.split(";")[0]).filter((segment) => segment !== "");
+}
+function readable(segment) {
+  try {
+    return decodeURIComponent(segment).toLowerCase();
+  } catch {
+    return null;
+  }
+}
+var MANY = "*+";
+function segmentMeets(segment, had) {
+  if (segment.startsWith(":") || had === ":id") return true;
+  const wanted = readable(segment);
+  const read = readable(had);
+  return wanted === null || read === null || wanted === read;
+}
+function manyMeet(want, have) {
+  const memo = /* @__PURE__ */ new Map();
+  const meet = (i, j) => {
+    const key = i * (have.length + 1) + j;
+    const held = memo.get(key);
+    if (held !== void 0) return held;
+    let result;
+    if (i === want.length) result = j === have.length;
+    else {
+      const segment = want[i];
+      if (segment === "**") result = true;
+      else if (segment === "*") result = j < have.length;
+      else if (j >= have.length) result = false;
+      else if (segment === MANY) result = meet(i, j + 1) || meet(i + 1, j + 1);
+      else result = segmentMeets(segment, have[j]) && meet(i + 1, j + 1);
+    }
+    memo.set(key, result);
+    return result;
+  };
+  return meet(0, 0);
+}
+function pieces(matcher) {
+  const out = [];
+  for (const raw of segments(matcher)) {
+    if (raw === "**" || /^\[\[\.\.\.[^\]]+\]\]$/.test(raw)) {
+      out.push({ kind: "any" });
+      return out;
+    }
+    if (raw === "*" || /^\[\.\.\.[^\]]+\]$/.test(raw)) {
+      out.push({ kind: "one" }, { kind: "any" });
+      return out;
+    }
+    if (raw === MANY) out.push({ kind: "one" }, { kind: "any" });
+    else if (raw.startsWith(":") || /^\[[^\]]+\]$/.test(raw)) out.push({ kind: "one" });
+    else {
+      const value = readable(raw);
+      out.push(value === null ? { kind: "one" } : { kind: "literal", value });
+    }
+  }
+  return out;
+}
+function patternsIntersect(a, b) {
+  const left = pieces(a);
+  const right = pieces(b);
+  const memo = /* @__PURE__ */ new Map();
+  const meet = (i, j) => {
+    const key = i * (right.length + 1) + j;
+    const held = memo.get(key);
+    if (held !== void 0) return held;
+    const x = left[i];
+    const y = right[j];
+    let result;
+    if (!x && !y) result = true;
+    else if (x?.kind === "any") result = meet(i + 1, j) || y !== void 0 && meet(i, j + 1);
+    else if (y?.kind === "any") result = meet(i, j + 1) || x !== void 0 && meet(i + 1, j);
+    else if (!x || !y) result = false;
+    else result = (x.kind === "one" || y.kind === "one" || x.value === y.value) && meet(i + 1, j + 1);
+    memo.set(key, result);
+    return result;
+  };
+  return meet(0, 0);
+}
+function surfaceMeetsFetched(surface, fetched) {
+  return segments(fetched).includes(MANY) ? patternsIntersect(surface, fetched) : surfaceMeetsPath(surface, fetched);
+}
+
+// src/evidence/server/attribution.ts
+var ATTRIBUTION_BUDGET = 5e5;
+var NEXT_DATA = /^\/_next\/data\/([^/]+)\/(.*)\.json$/;
+function pageOf(path25, buildId, staticAssets) {
+  if (staticAssets.has(path25) || path25.startsWith("/_next/static/") || path25 === "/_next/image") return "static";
+  const data = NEXT_DATA.exec(path25);
+  if (data) return data[1] === buildId ? data[2] === "index" ? "/" : `/${data[2]}` : null;
+  if (path25 === "/_next" || path25.startsWith("/_next/")) return null;
+  return path25;
+}
+var covers = (bound, page) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
+function attribute(input2) {
+  const budget = input2.budget ?? ATTRIBUTION_BUDGET;
+  let spent = 0;
+  let qualification = { cause: null, run: null, route: null };
+  const refuse = (cause, run = null, route = null) => {
+    if (qualification.cause === null) qualification = { cause, run, route };
+  };
+  const invocations = [];
+  for (const invocation of input2.invocations) {
+    const runs = [...new Set(invocation.attempts.map((a) => a.run))].sort();
+    if (invocation.buildChanged) refuse("build_changed");
+    if (invocation.log.state === "request_log_lost") refuse("request_log_lost");
+    if (invocation.log.state === "transport_uncounted") refuse("transport_uncounted");
+    const seen = /* @__PURE__ */ new Map();
+    for (const attempt of [...invocation.attempts].sort((a, b) => a.run < b.run ? -1 : a.run > b.run ? 1 : a.retry - b.retry)) {
+      for (const request of attempt.requests) {
+        if (++spent > budget) refuse("closure_over_budget");
+        if (request.cached) continue;
+        seen.set(request.path, (seen.get(request.path) ?? 0) + 1);
+        const page = pageOf(request.path, input2.buildId, input2.staticAssets);
+        if (page === "static") continue;
+        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, request.path);
+      }
+    }
+    const served2 = /* @__PURE__ */ new Map();
+    for (const l of invocation.log.lines) {
+      if (++spent > budget) refuse("closure_over_budget");
+      served2.set(l.path, (served2.get(l.path) ?? 0) + 1);
+    }
+    const excess = /* @__PURE__ */ new Set();
+    let servedUnexplained = false;
+    if (invocation.log.state === "ok") {
+      for (const [path25, count] of seen) {
+        if ((served2.get(path25) ?? 0) < count) refuse("served_unexplained", null, path25);
+      }
+      for (const [path25, count] of served2) {
+        if (count <= (seen.get(path25) ?? 0)) continue;
+        const page = pageOf(path25, input2.buildId, input2.staticAssets);
+        if (page === "static") continue;
+        const route = page === null ? null : input2.routes.find((r) => surfaceMeetsFetched(r, page));
+        if (page !== null && route && invocation.attempts.some((a) => covers(a.bound, page))) excess.add(route);
+        else {
+          servedUnexplained = true;
+          refuse("served_unexplained", null, path25);
+        }
+      }
+    }
+    invocations.push({ runs, excess: [...excess].sort(), servedUnexplained });
+  }
+  return { qualification, invocations };
+}
+var LOST = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
+function attributionInputOf(gathered) {
+  return {
+    routes: gathered.routes,
+    staticAssets: gathered.staticAssets,
+    buildId: gathered.buildId,
+    invocations: gathered.invocations.map((invocation) => {
+      const tests = new Set(invocation.tests);
+      return {
+        log: invocation.log ?? LOST,
+        buildChanged: invocation.buildChanged,
+        attempts: gathered.records.filter((record) => tests.has(record.testId)).map((record) => ({
+          run: record.runId,
+          retry: record.retry,
+          bound: gathered.bounds.get(record.testId) ?? { state: "all_routes", cause: "address" },
+          requests: record.har?.requests ?? []
+        }))
+      };
+    })
+  };
+}
+function attributionLines(result) {
+  const lines = result.invocations.map((invocation, i) => `invocation ${i + 1}: excess ${invocation.excess.length > 0 ? invocation.excess.join(", ") : "none"}, served unexplained: ${invocation.servedUnexplained ? "yes" : "no"}`);
+  const { cause, run, route } = result.qualification;
+  lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${route}` : ""}`);
+  return lines;
+}
+
 // src/evidence/browser/conflict.ts
 var import_promises6 = require("node:fs/promises");
 var import_node_path8 = __toESM(require("node:path"));
@@ -2750,8 +2940,8 @@ function readCollect(project) {
   return { projectId, coverage: coverage === true, fingerprint: fingerprint === true, tables: tables === true, key: parsed, keyVersion, codecVersion: codecVersionOf(codecVersions) };
 }
 function codecVersionOf(offered) {
-  const readable = Array.isArray(offered) ? offered.filter((v) => Number.isInteger(v) && v >= 1 && v <= RECORDING_CODEC_VERSION) : [];
-  return readable.length > 0 ? Math.max(...readable) : 1;
+  const readable2 = Array.isArray(offered) ? offered.filter((v) => Number.isInteger(v) && v >= 1 && v <= RECORDING_CODEC_VERSION) : [];
+  return readable2.length > 0 ? Math.max(...readable2) : 1;
 }
 var addMask = (line) => console.log(line);
 function announceFieldsOf(negotiated) {
@@ -2882,7 +3072,7 @@ async function runReport(env, peeps) {
     const planned = recorded && recorded.length > 0 ? serverPlanOf(env, recorded, rootDirAbs, testFilesOf(list), list.config.shard) : null;
     const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
     if (earlyAmbient && !server) await earlyAmbient;
-    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {} } } : {};
+    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, bounds: () => boundsOf(env, list, rootDirAbs, specFiles) } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
     console.log(
@@ -3030,11 +3220,51 @@ async function executeAndReport(env, peeps, input2) {
   if (exitCode !== 0) process.exitCode = exitCode;
 }
 var MAX_RECEIPTS = 16;
+var BOUNDS_BUDGET_MS = 2e4;
+async function boundsOf(env, list, rootDirAbs, specFiles) {
+  const appRoot = import_node_path16.default.relative(env.workspace, env.workingDirectory).split(import_node_path16.default.sep).join("/");
+  const answer = await runBundled(
+    import_node_path16.default.join(__dirname, "reach.js"),
+    { kind: "testBounds", root: env.workspace, specs: specFiles, appRoots: [appRoot === "." ? "" : appRoot] },
+    BOUNDS_BUDGET_MS
+  ).catch(() => null);
+  if (!answer || answer === "timeout") return null;
+  const ids = /* @__PURE__ */ new Map();
+  const walk3 = (suite) => {
+    for (const spec of suite.specs ?? []) {
+      if (!spec.id) continue;
+      const key = `${import_node_path16.default.relative(env.workspace, import_node_path16.default.join(rootDirAbs, spec.file)).split(import_node_path16.default.sep).join("/")}:${spec.line}`;
+      ids.set(key, [...ids.get(key) ?? [], spec.id]);
+    }
+    for (const child of suite.suites ?? []) walk3(child);
+  };
+  for (const suite of list.suites) walk3(suite);
+  const bounds = /* @__PURE__ */ new Map();
+  for (const result of answer.results) for (const id of ids.get(`${result.file}:${result.line}`) ?? []) bounds.set(id, result.bound);
+  return { bounds, routes: answer.routes };
+}
 async function recordEvidence(env, peeps, impact, scratch, collected, server) {
   const records = scratch.read("att-");
   const coverage = scratch.read("cov-");
   const contexts = scratch.read("ctx-");
   const taints = scratch.read("taint-");
+  if (server?.invocations && impact.bounds && impact.projects.some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3)) {
+    const started = Date.now();
+    const got = await impact.bounds();
+    if (!got) console.log("[peeps] attribution: the tests' bounds couldn't be read in time");
+    else {
+      const staticAssets = new Set([...impact.fingerprint.scripts.keys(), ...impact.fingerprint.sheets.keys()].filter((f) => f.startsWith("static/")).map((f) => `/_next/${f}`));
+      let buildId = "";
+      try {
+        buildId = (await (0, import_promises10.readFile)(import_node_path16.default.join(env.workingDirectory, ".next", "BUILD_ID"), "utf8")).trim();
+      } catch {
+        buildId = "";
+      }
+      const result = attribute(attributionInputOf({ invocations: server.invocations, records, bounds: got.bounds, routes: got.routes, staticAssets, buildId }));
+      for (const line of attributionLines(result)) console.log(`[peeps] ${line}`);
+      console.log(`[peeps] attribution took ${Date.now() - started} ms`);
+    }
+  }
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
   const pgLog = process.env.PEEPS_PG_LOG;
   const tables = pgLog && impact.projects.some((p) => p.collect.tables) ? await collectTables(import_node_path16.default.resolve(env.workspace, pgLog)) : void 0;

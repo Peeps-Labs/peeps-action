@@ -6,6 +6,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { enrichNextDir } from "../evidence/enrich";
+import { appGraph, testBounds } from "../footprint/test-bound";
 import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
 import { fromWire, type WireFingerprint } from "../evidence/fingerprint/wire";
 import { toWire } from "../evidence/fingerprint/wire";
@@ -17,6 +18,8 @@ type Input =
   | { kind?: "reach"; root: string; files: string[]; changes: FileChange[]; specFiles: string[]; base: string; deadlineMs: number }
   | { kind: "testSources"; root: string; specs: string[]; globalSetups: string[]; deadlineMs: number }
   | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string }
+  /** PQA-3201 A4: what each test can observe (A5, A6), and every route, for attribution. */
+  | { kind: "testBounds"; root: string; specs: string[]; appRoots: string[] }
   | {
       /** PQA-3201 A2: the v3 enrichment, in its own process after the fingerprint (`evidence/enrich.ts`). */
       kind: "enrich";
@@ -52,6 +55,10 @@ if (input.kind === "fingerprint") {
   const fingerprint = fromWire(JSON.parse(readFileSync(input.fingerprintFile, "utf8")) as WireFingerprint);
   const repoRoot = input.repoRoot;
   process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}))));
+} else if (input.kind === "testBounds") {
+  const files = listFiles(input.root, () => {});
+  const tree = { files, read, specs: input.specs, appRoots: input.appRoots };
+  process.stdout.write(JSON.stringify({ results: testBounds(tree), routes: appGraph(tree).map((r) => r.pattern) }));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

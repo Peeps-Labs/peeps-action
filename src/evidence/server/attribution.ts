@@ -124,3 +124,48 @@ export function attribute(input: AttributionInput): AttributionResult {
   }
   return { qualification, invocations };
 }
+
+/** What the recording gathered, as attribution reads it (A4 wiring). */
+export interface GatheredAttribution {
+  invocations: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean }>;
+  /** The reporter's attempt records: each with its run, retry and physical HAR requests. */
+  records: Array<{ testId: string; runId: string; retry: number; har: { requests?: Array<{ path: string; cached?: boolean }> } | null }>;
+  /** Each test's bound (A5, A6) by Playwright's test id; a test with none is all-routes. */
+  bounds: ReadonlyMap<string, TestBound>;
+  routes: string[];
+  staticAssets: ReadonlySet<string>;
+  buildId: string;
+}
+
+const LOST: RequestLog = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
+
+export function attributionInputOf(gathered: GatheredAttribution): AttributionInput {
+  return {
+    routes: gathered.routes,
+    staticAssets: gathered.staticAssets,
+    buildId: gathered.buildId,
+    invocations: gathered.invocations.map((invocation) => {
+      const tests = new Set(invocation.tests);
+      return {
+        log: invocation.log ?? LOST,
+        buildChanged: invocation.buildChanged,
+        attempts: gathered.records
+          .filter((record) => tests.has(record.testId))
+          .map((record) => ({
+            run: record.runId,
+            retry: record.retry,
+            bound: gathered.bounds.get(record.testId) ?? { state: "all_routes" as const, cause: "address" as const },
+            requests: record.har?.requests ?? [],
+          })),
+      };
+    }),
+  };
+}
+
+/** What attribution found, for the job's log: each invocation's excess, and why it refuses if it does. */
+export function attributionLines(result: AttributionResult): string[] {
+  const lines = result.invocations.map((invocation, i) => `invocation ${i + 1}: excess ${invocation.excess.length > 0 ? invocation.excess.join(", ") : "none"}, served unexplained: ${invocation.servedUnexplained ? "yes" : "no"}`);
+  const { cause, run, route } = result.qualification;
+  lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${route}` : ""}`);
+  return lines;
+}

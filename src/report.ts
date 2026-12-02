@@ -30,6 +30,11 @@ import { PeepsHttpError, type PeepsClient } from "./peeps";
 import { workspaceTestSources } from "./footprint/test-sources";
 import type { AttemptFile } from "./evidence/browser/worker";
 import { prepareImpact, type HarnessJob, type PreparedImpact, type PreparedProject } from "./evidence/job";
+import { RECORDING_CODEC_VERSION } from "./evidence/codec";
+import { attribute, attributionInputOf, attributionLines } from "./evidence/server/attribution";
+import type { TestBound } from "./evidence/server/bound-types";
+import type { TestBoundResult } from "./footprint/test-bound";
+import { runBundled } from "./reach/process";
 import { coverageConflictIn } from "./evidence/browser/conflict";
 import { membersOf, type AttemptRecord, type ContextMarker, type ServerEvidence } from "./evidence/members";
 import { collectTables } from "./evidence/pg/collector";
@@ -207,7 +212,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // The ambient run already started beside the fingerprint: this recording's, or one to finish first.
     const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
     if (earlyAmbient && !server) await earlyAmbient;
-    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}) } } : {};
+    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}), bounds: () => boundsOf(env, list, rootDirAbs, specFiles) } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
     console.log(
@@ -333,7 +338,7 @@ export async function executeAndReport(
     /** This job sent a reach: each batch's `complete` says what it ran. */
     executed?: Executed;
     /** Peeps took this job's fingerprint: record what its tests ran (`evidence/`), per project. */
-    impact?: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; coverage: boolean; server?: ServerPlan };
+    impact?: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; coverage: boolean; server?: ServerPlan; bounds?: () => Promise<TestBounds | null> };
   },
 ): Promise<void> {
   const scratch = await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "peeps-"));
@@ -424,10 +429,42 @@ const MAX_RECEIPTS = 16;
  * batch, its own runs only, keyed with its own key (contract §4). The upload publishes.
  * Any failure records nothing for that project; its staging snapshot is swept by age.
  */
+/** Each test's bound by Playwright's test id (A5, A6), and every route, from the scanner's process (PQA-3201 A4). */
+export interface TestBounds {
+  bounds: Map<string, TestBound>;
+  routes: string[];
+}
+
+const BOUNDS_BUDGET_MS = 20_000;
+
+async function boundsOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: string, specFiles: string[]): Promise<TestBounds | null> {
+  const appRoot = path.relative(env.workspace, env.workingDirectory).split(path.sep).join("/");
+  const answer = await runBundled<{ results: TestBoundResult[]; routes: string[] }>(
+    path.join(__dirname, "reach.js"),
+    { kind: "testBounds", root: env.workspace, specs: specFiles, appRoots: [appRoot === "." ? "" : appRoot] },
+    BOUNDS_BUDGET_MS,
+  ).catch(() => null);
+  if (!answer || answer === "timeout") return null;
+  // Playwright's test ids by where each test is written: its file, repo-relative, and its line.
+  const ids = new Map<string, string[]>();
+  const walk = (suite: PlaywrightSuite) => {
+    for (const spec of suite.specs ?? []) {
+      if (!spec.id) continue;
+      const key = `${path.relative(env.workspace, path.join(rootDirAbs, spec.file)).split(path.sep).join("/")}:${spec.line}`;
+      ids.set(key, [...(ids.get(key) ?? []), spec.id]);
+    }
+    for (const child of suite.suites ?? []) walk(child);
+  };
+  for (const suite of list.suites) walk(suite);
+  const bounds = new Map<string, TestBound>();
+  for (const result of answer.results) for (const id of ids.get(`${result.file}:${result.line}`) ?? []) bounds.set(id, result.bound);
+  return { bounds, routes: answer.routes };
+}
+
 async function recordEvidence(
   env: RunnerEnv,
   peeps: PeepsClient,
-  impact: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[] },
+  impact: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; bounds?: () => Promise<TestBounds | null> },
   scratch: { read(prefix: string): unknown[] },
   collected: { coverage: boolean; har: boolean },
   server?: ServerEvidence,
@@ -436,6 +473,26 @@ async function recordEvidence(
   const coverage = scratch.read("cov-") as AttemptFile[];
   const contexts = scratch.read("ctx-") as ContextMarker[];
   const taints = scratch.read("taint-") as Array<{ testId: string; retry: number }>;
+  // PQA-3201 A4: the HAR as a check of each test's bound, against what the app served, when a
+  // project reads version 3 and this action writes it. Logged; the v3 footprints carry it once
+  // every other part (A7, A9, A11) is there.
+  if (server?.invocations && impact.bounds && impact.projects.some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3)) {
+    const started = Date.now();
+    const got = await impact.bounds();
+    if (!got) console.log("[peeps] attribution: the tests' bounds couldn't be read in time");
+    else {
+      const staticAssets = new Set([...impact.fingerprint.scripts.keys(), ...impact.fingerprint.sheets.keys()].filter((f) => f.startsWith("static/")).map((f) => `/_next/${f}`));
+      let buildId = "";
+      try {
+        buildId = (await readFile(path.join(env.workingDirectory, ".next", "BUILD_ID"), "utf8")).trim();
+      } catch {
+        buildId = "";
+      }
+      const result = attribute(attributionInputOf({ invocations: server.invocations, records, bounds: got.bounds, routes: got.routes, staticAssets, buildId }));
+      for (const line of attributionLines(result)) console.log(`[peeps] ${line}`);
+      console.log(`[peeps] attribution took ${Date.now() - started} ms`);
+    }
+  }
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
   // The job's Postgres log, read once and only when a project asked: no line of it is printed.
   const pgLog = process.env.PEEPS_PG_LOG;

@@ -143,3 +143,31 @@ test("past its budget, attribution refuses rather than answer half-checked", () 
   const out = attribute(input([{ log: { state: "ok", lines: many, probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/d/:id"), requests: many.map((l) => ({ path: l.path })) }] }], { budget: 10 }));
   assert.equal(out.qualification.cause, "closure_over_budget");
 });
+
+test("attributionInputOf: each invocation's log and tests, each attempt's physical HAR requests and its test's bound, an unbounded test all-routes (A4 wiring)", async () => {
+  const { attributionInputOf, attributionLines } = await import("../src/evidence/server/attribution");
+  const records = [
+    { testId: "t1", runId: "r1", retry: 0, passed: true, har: { paths: ["/a"], complete: true, requests: [{ path: "/a" }, { path: "/_next/static/x.js", cached: true }] } },
+    { testId: "t2", runId: "r2", retry: 0, passed: true, har: null },
+    { testId: "t3", runId: "r3", retry: 0, passed: true, har: { paths: [], complete: true } },
+  ];
+  const log = { state: "ok" as const, lines: [line("/a"), line("/b")], probes: 0, inFlight: 0, overflow: false };
+  const input = attributionInputOf({
+    invocations: [{ log, tests: ["t1", "t2"], buildChanged: false }, { log: null, tests: ["t3"], buildChanged: true }],
+    records,
+    bounds: new Map([["t1", verified("/a", "/b")]]),
+    routes: ROUTES,
+    staticAssets: STATIC,
+    buildId: "B1",
+  });
+  assert.deepEqual(input.invocations[0]!.attempts, [
+    { run: "r1", retry: 0, bound: verified("/a", "/b"), requests: [{ path: "/a" }, { path: "/_next/static/x.js", cached: true }] },
+    // No HAR requests recorded: nothing to check, and no bound read: all-routes.
+    { run: "r2", retry: 0, bound: { state: "all_routes", cause: "address" }, requests: [] },
+  ]);
+  // A log the invocation never got reads lost.
+  assert.equal(input.invocations[1]!.log.state, "request_log_lost");
+  assert.equal(input.invocations[1]!.buildChanged, true);
+  const lines = attributionLines(attribute(input));
+  assert.deepEqual(lines, ["invocation 1: excess /b, served unexplained: no", "invocation 2: excess none, served unexplained: no", "attribution refuses: build_changed"]);
+});
