@@ -696,3 +696,24 @@ test("Fable re-check B5: a router variable destructured or read later is still t
   const routes = routesOf(got.get("router var"));
   assert.ok(routes.includes("/y") && routes.includes("/x"), routes.join(", "));
 });
+
+// I6: bound and route record name a `%5F` folder one way, as the URL `_` (the bench's /_bench).
+test("a %5F folder's route is bound by its URL, /_bench, the form its route record has", () => {
+  const got = run(
+    { "bench-tests/s.spec.ts": spec(`test("sealed", async ({ request }) => { await request.get("/_bench"); });`) },
+    { "app/%5Fbench/page.tsx": "export default function P() { return null; }\n" },
+  );
+  assert.deepEqual(routesOf(got.get("sealed")), ["/_bench", "/api/bench/test-reset"]);
+});
+
+// I6: the server's request to another host (`https://api.postmarkapp.com/email`) is no route of this app.
+test("a route's request to a literal URL on another host bounds nothing; one to its own path still does", () => {
+  const got = run(
+    { "bench-tests/m.spec.ts": spec(`test("mail", async ({ request }) => { await request.post("/api/mail"); });`) },
+    {
+      "app/api/mail/route.ts": 'import { send } from "../../../lib/send";\nexport async function POST() { await send(); return Response.json({}); }\n',
+      "lib/send.ts": 'export async function send() { await fetch("https://api.postmarkapp.com/email", { method: "POST" }); await fetch("/api/save", { method: "POST" }); }\n',
+    },
+  );
+  assert.deepEqual(routesOf(got.get("mail")), ["/api/bench/test-reset", "/api/mail", "/api/save", "/done"]);
+});

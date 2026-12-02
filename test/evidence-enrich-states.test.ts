@@ -7,8 +7,8 @@ import type { RouteClosures } from "../src/evidence/server/bound-types";
 
 const closures = (admission: RouteClosures["admission"] = []): RouteClosures => ({
   routes: [
-    { id: "route:/a", closure: ["file:app/a/page.tsx"], outputs: [], consumers: [], flags: [] },
-    { id: "route:/b", closure: ["file:app/b/page.tsx"], outputs: [], consumers: [], flags: [] },
+    { id: "route:/a", closure: ["file:app/a/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] },
+    { id: "route:/b", closure: ["file:app/b/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] },
   ],
   admission,
   closureBudgetExceeded: false,
@@ -61,7 +61,7 @@ test("under middleware or a proxy no state is read: route mode is refused, as be
 test("route states keep each route's why and lateRegistration; a deadline or throw is the worst state, with why", async () => {
   const { BENCH, sourceTree } = await import("./support/store-tree");
   const page = `import { resolveVariant } from "@/lib/variant";\nexport default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {\n  const sp = await searchParams;\n  return <p>{await resolveVariant(sp, ["a"])}</p>;\n}\n`;
-  const late: RouteClosures = { ...closures(), routes: [{ id: "route:/v", closure: ["file:app/v/page.tsx"], outputs: [], consumers: [], flags: [] }, closures().routes[1]!] };
+  const late: RouteClosures = { ...closures(), routes: [{ id: "route:/v", closure: ["file:app/v/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] }, closures().routes[1]!] };
   const got = routeStatesUnder(late, sourceTree({ ...BENCH, "app/v/page.tsx": page, "app/b/page.tsx": SOURCES["app/b/page.tsx"]! }), () => false) as Array<{ lateRegistration?: true; why?: object }>;
   assert.equal(got[0]!.lateRegistration, true);
   assert.equal(got[1]!.lateRegistration, undefined);
@@ -74,7 +74,7 @@ test("route states keep each route's why and lateRegistration; a deadline or thr
 test("a deadline that passes inside a route's walk gives that route the worst state, not a dropped fingerprint (review sol 8)", async () => {
   const { BENCH, sourceTree } = await import("./support/store-tree");
   let checks = 0;
-  const one: RouteClosures = { ...closures(), routes: [{ id: "route:/d", closure: ["file:app/c/timing/dispatch-board/page.tsx"], outputs: [], consumers: [], flags: [] }] };
+  const one: RouteClosures = { ...closures(), routes: [{ id: "route:/d", closure: ["file:app/c/timing/dispatch-board/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] }] };
   // The first check (between routes) passes; the next (inside the walk) is past the deadline.
   const got = routeStatesUnder(one, sourceTree(BENCH), () => ++checks > 1) as Array<{ stores: unknown; why?: Record<string, string> }>;
   assert.deepEqual(got[0]!.stores, [{ id: "store:*", access: "writer" }]);

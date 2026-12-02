@@ -35,8 +35,8 @@ export async function workspaceContracts(
   workspace: string,
   specs: string[],
   options: { budgetMs?: number; scanner?: string; files?: string[] } = {},
-): Promise<{ resetPath: string | null; teardownProven: boolean; contracts: string[] | null; direct: Record<string, TestEffects> | null } | null> {
-  const answer = await runBundled<{ resetPath: string | null; teardownProven?: boolean; contracts?: string[] | null; direct?: Record<string, TestEffects> | null }>(
+): Promise<{ resetPath: string | null; teardownProven: boolean; resetBlind: boolean; contracts: string[] | null; direct: Record<string, TestEffects> | null } | null> {
+  const answer = await runBundled<{ resetPath: string | null; teardownProven?: boolean; resetBlind?: boolean; contracts?: string[] | null; direct?: Record<string, TestEffects> | null }>(
     options.scanner ?? path.join(__dirname, "reach.js"),
     { kind: "resetRoute", root: workspace, specs, direct: true, ...(options.files ? { files: options.files } : {}), deadlineMs: Math.max(1_000, (options.budgetMs ?? BUDGET_MS) - 2_000) },
     options.budgetMs ?? BUDGET_MS,
@@ -44,5 +44,5 @@ export async function workspaceContracts(
   if (!answer || answer === "timeout") return null;
   const resetPath = typeof answer.resetPath === "string" ? answer.resetPath : null;
   const direct = answer.direct && typeof answer.direct === "object" ? answer.direct : null;
-  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null, direct };
+  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, resetBlind: resetPath !== null && answer.resetBlind === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null, direct };
 }

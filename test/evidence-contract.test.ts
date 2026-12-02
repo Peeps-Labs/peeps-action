@@ -90,7 +90,10 @@ test("the scanner answers the reset route and the contract files together, so th
     writeFileSync(nodePath.join(repo, file), text);
   }
   const got = await workspaceContracts(repo, ["e2e/a.spec.ts", "e2e/contract.spec.ts"], { scanner: nodePath.join(__dirname, "../dist/reach.js") });
-  assert.deepEqual(got, { resetPath: "/api/bench/test-reset", teardownProven: false, contracts: ["e2e/contract.spec.ts"], direct: { "e2e/a.spec.ts": { writes: [], reads: [] }, "e2e/contract.spec.ts": { writes: [], reads: [] } } });
+  assert.deepEqual(got, { resetPath: "/api/bench/test-reset", teardownProven: false, resetBlind: true, contracts: ["e2e/contract.spec.ts"], direct: { "e2e/a.spec.ts": { writes: [], reads: [] }, "e2e/contract.spec.ts": { writes: [], reads: [] } } });
+  // A fixture that asserts on what the reset cleared reads it: not blind.
+  writeFileSync(nodePath.join(repo, "e2e/fixtures.ts"), 'import { test as base, expect } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request }, use) => { const res = await request.post("/api/bench/test-reset"); expect((await res.json()).cleared).toEqual([]); await use(); }, { auto: true }] });\n');
+  assert.equal((await workspaceContracts(repo, ["e2e/a.spec.ts"], { scanner: nodePath.join(__dirname, "../dist/reach.js") }))?.resetBlind, false);
 });
 
 // Review (sol 4, Opus A11-3): the reset is a POST; any other verb the fixture sends first isn't it.
@@ -229,4 +232,26 @@ test("contracts: a reset in an imported helper, a fetch whose init Peeps can't r
   assert.deepEqual(contractFiles([spec("p.spec.ts", "const proto = 'http', host = 'h'; await request.post(`${proto}://${host}" + RESET + "`);")], RESET), ["p.spec.ts"], "an unknown-scheme origin");
   assert.deepEqual(contractFiles([spec("seed.spec.ts", `await request.post("/api/admin/seed");`)], [RESET, "/api/admin/seed"]), ["seed.spec.ts"], "another total-reset route");
   assert.deepEqual(contractFiles([spec("l.spec.ts", "await request.post(WHERE);", `let WHERE = "/api/orders";\n`)], RESET), ["l.spec.ts"], "a let is no constant");
+});
+
+// I6 / Fable q-allroutes point 3 (rule D): the auto fixture's reset is blind when its answer reaches
+// no assertion, branch or retry: its status checked by expect, its body only an annotation's description.
+test("the reset's answer is blind on the bench: its status asserted, its cleared list only an annotation's description", async () => {
+  const { resetAnswerBlind } = await import("../src/evidence/server/contract");
+  assert.equal(resetAnswerBlind(source("fixtures.ts")), true, "the bench's");
+  const fx = (body: string) => ({ file: "f.ts", text: `import { test as base, expect } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request }, use, testInfo) => { const mark = { type: "x", description: "" }; testInfo.annotations.push(mark); ${body} await use(); }, { auto: true }] });\n` });
+  assert.equal(resetAnswerBlind(fx(`await request.post("${RESET}");`)), true, "an answer never read");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); expect(res.ok()).toBeTruthy();`)), true);
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const body = await res.json(); testInfo.annotations.push({ type: "fresh", description: String(body.cleared) });`)), true, "into a pushed annotation's description");
+  // An assertion, a branch, a retry or an escape: the answer can reach a verdict.
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); expect(cleared).toEqual([]);`)), false, "asserted");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); if (cleared.length) throw new Error("dirty");`)), false, "a branch");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); if (res.status() !== 200) throw new Error("x");`)), false, "a branch on its status");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); mark.type = cleared.length ? "a" : "b";`)), false, "an annotation's type, which a reporter reads");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); (globalThis as any).cleared = cleared;`)), false, "escapes");
+  assert.equal(resetAnswerBlind(fx(`await expect(async () => { const res = await request.post("${RESET}"); expect(res.status()).toBe(200); }).toPass();`)), false, "a retry");
+  assert.equal(resetAnswerBlind(fx(`for (let i = 0; i < 3; i++) { const res = await request.post("${RESET}"); expect(res.status()).toBe(200); }`)), false, "a loop");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const other = { description: "" }; const { cleared } = await res.json(); other.description = cleared.join();`)), false, "a description of no pushed annotation");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); await use2(res);`)), false, "passed on");
+  assert.equal(resetAnswerBlind({ file: "f.ts", text: `export const test = base;\n` }), false, "no reset");
 });

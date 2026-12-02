@@ -357,3 +357,35 @@ test("a setup test that ran in two recording invocations, fed through recordServ
   const blob = footprintsRecording(key, { layers: ["browser", "server"], measured: ["code", "route"], members: own.map((r) => ({ run: r.runId, attempts: [{ retry: 0, passed: true }], evidence: [{ keys: [], paths: [], partial: [], reasons: [] }] })), codecVersion: 3, v3: parts } as never);
   assert.ok(!("inventory" in blob));
 });
+
+// Fable q-allroutes point 3 (rule D): the auto fixture's blind total reset writes every process
+// store without reading it, outside the contract files, whose own code calls the reset.
+test("a blind total reset's store:process:* is a write, not a read, outside the contract files; unproven, or a contract, it stays a read", () => {
+  const states = [
+    { route: "route:/a", stores: [{ id: "store:process:cart", access: "writer" as const }], guards: [] },
+    { route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" as const }], guards: [], totalReset: true },
+  ];
+  const bounds = new Map([
+    ["e2e/a.spec.ts:3", { bound: { state: "verified" as const, routes: ["/a", "/api/bench/test-reset"] }, producers: [] }],
+    ["e2e/contract.spec.ts:5", { bound: { state: "verified" as const, routes: ["/api/bench/test-reset"] }, producers: [] }],
+  ]);
+  const at = (resetBlind: boolean | undefined, total = true) => {
+    const base = input({ states: total ? states : [states[0]!, { ...states[1]!, totalReset: false }], routes: ["/a", "/api/bench/test-reset"] });
+    return composeV3Parts({ ...base, attributed: { ...base.attributed, locate: (r) => bounds.get(`${r.file!.replace("/repo/", "")}:${r.line}`) }, isolation: { ...base.isolation!, ...(resetBlind === undefined ? {} : { resetBlind }) } }).effects;
+  };
+  assert.deepEqual(at(true).get("r1"), { writes: ["store:process:*", "store:process:cart"], reads: ["store:process:cart"] });
+  assert.deepEqual(at(true).get("r2"), { writes: ["store:process:*"], reads: ["store:process:*"] }, "a contract file's own code calls the reset");
+  for (const [blind, total, why] of [[false, true, "unproven"], [undefined, true, "unread"], [true, false, "not total"]] as const) {
+    assert.deepEqual(at(blind, total).get("r1"), { writes: ["store:process:*", "store:process:cart"], reads: ["store:process:*", "store:process:cart"] }, why);
+  }
+});
+
+// I6 item 3: a v3 member keeps the legacy tokens the v2 path writes, so today's rules still read it.
+test("a v3 member carries the same legacy tokens as the v2 recording of the same evidence", () => {
+  const v3 = compose(composeV3Parts(input()));
+  const v2 = footprintsRecording(key, { layers: ["browser", "server"], measured: ["code", "route"], members, codecVersion: 3 } as never);
+  assert.ok("inventory" in v3 && !("inventory" in v2));
+  if (v3.kind !== "footprints" || v2.kind !== "footprints") return;
+  assert.ok(v3.members.find((m) => m.run === "r1")!.tokens.length > 0);
+  assert.deepEqual(v3.members.map((m) => [m.run, m.tokens]), v2.members.map((m) => [m.run, m.tokens]));
+});

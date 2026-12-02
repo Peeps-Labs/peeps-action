@@ -15,7 +15,7 @@ import type { AttemptRecord } from "./members";
 import type { FootprintsV3Input } from "./recording";
 import type { AttemptIsolation, InventoryIdentity, RouteState, TestBound, TestEffects } from "./server/bound-types";
 import type { AttributionResult } from "./server/attribution";
-import { attemptIsolation, confinedBy, ownedCleanly, ranNothing, resetIsTotal, windowsOf } from "./server/isolation";
+import { attemptIsolation, confinedBy, ownedCleanly, ranNothing, resetIsTotal, routeMeetsPath, windowsOf } from "./server/isolation";
 import { patternsIntersect, surfaceMeetsFetched } from "../reach/match";
 import type { RequestLog } from "./server/request-log";
 import { testEffects } from "./server/test-effects";
@@ -36,7 +36,8 @@ export interface ComposeInput {
   /** Each invocation of the recording: its request log, the tests it ran and its app's lifecycle problems. */
   invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean; problems?: readonly string[]; index?: number }>;
   /** A11: the project's total-reset route, whether its fixture's teardown is proven, and the resolved workers; null when unknown. */
-  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean; basePath?: string | null } | null;
+  /** `resetBlind`: the fixture's reset answer reaches no assertion, branch or retry (rule D); absent is unproven. */
+  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean; basePath?: string | null; resetBlind?: boolean } | null;
   /** A9/A10: each route's stores and guards, as the build's enrichment read them; null when none. */
   states: Array<{ route: string } & RouteState & { lateRegistration?: boolean; totalReset?: boolean }> | null;
   /** A5: the app's routes as the test bounds name them (patterns); null when unknown. */
@@ -97,6 +98,11 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
   const effects = new Map<string, TestEffects>();
   if (input.states) {
     const table = input.states.map(({ route, stores }) => ({ route, stores }));
+    // A blind total reset (rule D, Fable q-allroutes 3): its every-store write reads nothing, for a
+    // test whose spec isn't a contract file (a contract's own code calls the reset, and may read it).
+    const resetPath = input.isolation?.resetPath ?? null;
+    const blindReset = input.isolation?.resetBlind === true && resetPath !== null && resetIsTotal(input.states, resetPath) ? new Set(input.states.filter((st) => routeMeetsPath(st.route, resetPath)).map((st) => st.route)) : new Set<string>();
+    const contractSpecs = new Set(input.contractFiles ?? []);
     for (const [run, bound] of bounds) {
       if (bound.state !== "verified") {
         effects.set(run, EVERY_STORE);
@@ -107,7 +113,8 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
       const record = planned.find((r) => r.runId === run)!;
       const direct = specOf(record, input.direct);
       // A route the table doesn't hold is unbounded (`testEffects`): never dropped (A12 review).
-      effects.set(run, testEffects(table, reachedRoutes(bound.routes, input.states, input.routes), direct ? input.direct.get(direct) : EVERY_STORE));
+      const blind = direct !== null && input.contractFiles !== null && !contractSpecs.has(direct) ? blindReset : new Set<string>();
+      effects.set(run, testEffects(table, reachedRoutes(bound.routes, input.states, input.routes), direct ? input.direct.get(direct) : EVERY_STORE, blind));
     }
   }
 

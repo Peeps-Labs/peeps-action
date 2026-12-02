@@ -14,6 +14,7 @@ import { gunzipSync } from "node:zlib";
 import { recordEvidence, type RecordingV3Context } from "../src/report";
 import { readRunnerEnv } from "../src/env";
 import { decodePayload } from "../src/evidence/codec";
+import { tokenOf } from "../src/evidence/hash";
 import type { PeepsClient } from "../src/peeps";
 
 const RESET = "/api/bench/test-reset";
@@ -38,7 +39,7 @@ async function recorded(t: { after(fn: () => unknown): void }, over: Partial<Rec
   const log = { state: "ok" as const, lines: [reset(0, 101), { pid: 1, seq: 1, method: "GET", path: "/a", forwarded: null, status: 200, startMs: 105, endMs: 106 }, reset(2, 131), reset(3, 161), reset(4, 191)], probes: 0, inFlight: 0, overflow: false };
   const footprint = { keys: [], loaded: [], partial: [], reasons: [] };
   const server = { ambient: footprint, byTest: new Map(), invocations: [{ log, tests: ["t1", "t2", "t3", "t4"], buildChanged: false, problems: [] }] };
-  const bound = { bound: { state: "verified" as const, routes: ["/a"] }, producers: ["lib/x.ts"] };
+  const bound = { bound: { state: "verified" as const, routes: ["/a", RESET] }, producers: ["lib/x.ts"] };
   const bounds = { byLocation: new Map([["e2e/a.spec.ts:3", bound], ["e2e/contract.spec.ts:5", bound]]), routes: ["/a", RESET], publicFiles: [] };
   const states = [
     { route: "route:/a", stores: [{ id: "store:process:cart", access: "writer" as const }], guards: [] },
@@ -48,7 +49,7 @@ async function recorded(t: { after(fn: () => unknown): void }, over: Partial<Rec
     inventory: [identity("e2e/a.spec.ts", "a"), identity("e2e/contract.spec.ts", "reset"), identity("e2e/a.spec.ts", "a", "firefox"), identity("e2e/b.spec.ts", "b")],
     states,
     workers: 1,
-    contracts: { resetPath: RESET, teardownProven: true, contracts: ["e2e/contract.spec.ts"], direct: { "e2e/a.spec.ts": { writes: ["store:fs"], reads: ["store:fs"] }, "e2e/contract.spec.ts": { writes: [], reads: [] }, "e2e/b.spec.ts": { writes: [], reads: [] } } },
+    contracts: { resetPath: RESET, teardownProven: true, resetBlind: true, contracts: ["e2e/contract.spec.ts"], direct: { "e2e/a.spec.ts": { writes: ["store:fs"], reads: ["store:fs"] }, "e2e/contract.spec.ts": { writes: [], reads: [] }, "e2e/b.spec.ts": { writes: [], reads: [] } } },
     ...over,
   };
   const collect = { key, codecVersion: 3, coverage: false, tables: false };
@@ -87,6 +88,12 @@ test("each project's upload is version 3: its own runs, the contract run, each a
   const r1 = mine.members.find((m) => m.run === "r1")!;
   const r2 = mine.members.find((m) => m.run === "r2")!;
   assert.equal(r1.effects!.writes.length, r2.effects!.writes.length + 1);
+  // The blind reset (rule D) reaches the composer: outside the contract file its every-process-store write reads nothing.
+  const everyProcess = tokenOf(key, "store:process:*");
+  assert.ok(r1.effects!.writes.includes(everyProcess) && !r1.effects!.reads.includes(everyProcess), JSON.stringify(r1.effects));
+  assert.ok(r2.effects!.reads.includes(everyProcess), "the contract file's own code calls the reset");
+  const unproven = decodePayload((await recorded(t, { contracts: { resetPath: RESET, teardownProven: true, resetBlind: false, contracts: ["e2e/contract.spec.ts"], direct: { "e2e/a.spec.ts": { writes: [], reads: [] }, "e2e/contract.spec.ts": { writes: [], reads: [] }, "e2e/b.spec.ts": { writes: [], reads: [] } } } })).get("b1")!);
+  assert.ok(unproven.kind === "footprints" && unproven.members.find((m) => m.run === "r1")!.effects!.reads.includes(everyProcess), "unproven: a read");
   const theirs = decodePayload(sent.get("b2")!);
   assert.ok(theirs.kind === "footprints" && theirs.invocations);
   assert.equal(sent.get("b2")![4], 3);
@@ -99,8 +106,8 @@ test("the workers and the reset route reach the composer: more than one worker c
   const blob = decodePayload(two.get("b1")!);
   assert.ok(blob.kind === "footprints");
   assert.deepEqual(blob.members.map((m) => m.isolation?.[0]?.flags), [[], []]);
-  const noReset = await recorded(t, { contracts: { resetPath: null, teardownProven: false, contracts: null, direct: {} } });
+  const noReset = await recorded(t, { contracts: { resetPath: null, teardownProven: false, resetBlind: false, contracts: null, direct: {} } });
   assert.equal(noReset.get("b1")![4], 2);
-  const noDirect = await recorded(t, { contracts: { resetPath: RESET, teardownProven: true, contracts: ["e2e/contract.spec.ts"], direct: null } });
+  const noDirect = await recorded(t, { contracts: { resetPath: RESET, teardownProven: true, resetBlind: true, contracts: ["e2e/contract.spec.ts"], direct: null } });
   assert.equal(noDirect.get("b1")![4], 2);
 });
