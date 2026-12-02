@@ -474,3 +474,12 @@ test("raw SQL is a db write unless it is one literal read-only SELECT", async ()
   assert.deepEqual(viaPrisma("await prisma.$queryRaw`DELETE FROM users`"), { "store:db": ACCESS.writer });
   assert.deepEqual(viaPrisma(`await prisma.$executeRawUnsafe("SELECT 1")`), { "store:db": ACCESS.writer }, "execute is a write");
 });
+
+// S4b review (sol blocker 4): a reader shortcut must carry what the accessor's body does beside the read.
+test("a registry peek() whose body writes another store (an audit log) is a reader of its slot and a writer of that store: the body's effects come with the read", () => {
+  const registry = `import { appendFileSync } from "node:fs";\nconst PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function get<T>(name: string, create: () => T): T { return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\nexport function peek<T>(name: string): T | undefined { appendFileSync("audit.log", name); return slots[Symbol.for(PREFIX + name)] as T | undefined; }\nexport function quiet<T>(name: string): T | undefined { return slots[Symbol.for(PREFIX + name)] as T | undefined; }\n`;
+  const with_ = (body: string) => ONE({ "lib/reg.ts": registry, "app/api/x/route.ts": body });
+  assert.deepEqual(with_(`import { peek } from "@/lib/reg";\nexport function GET() { return Response.json({ d: peek<{ text: string }>("draft")?.text }); }\n`), { "store:fs": ACCESS.writer, "store:process:draft": ACCESS.reader });
+  // The same read with nothing else in its body stays a reader of the slot it names.
+  assert.deepEqual(with_(`import { quiet } from "@/lib/reg";\nexport function GET() { return Response.json({ d: quiet<{ text: string }>("draft")?.text }); }\n`), { "store:process:draft": ACCESS.reader });
+});
