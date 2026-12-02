@@ -28,6 +28,9 @@ export interface PlaywrightList {
     projects?: Array<{ name: string; dependencies?: string[]; teardown?: string; retries?: number; use?: { baseURL?: string; extraHTTPHeaders?: Record<string, string> } }>;
     globalSetup?: string | string[] | null;
     globalTeardown?: string | string[] | null;
+    /** PQA-3201 A2: every global setup and teardown, absolute, from the projects reporter; absent when it couldn't say. */
+    globalSetups?: string[];
+    globalTeardowns?: string[];
     shard?: { current: number; total: number } | null;
   };
   suites: PlaywrightSuite[];
@@ -117,12 +120,18 @@ function withProjectLinks(list: PlaywrightList, file: string): PlaywrightList {
   } catch {
     return list;
   }
+  let hooks: { setups?: string[]; teardowns?: string[] } = {};
+  try {
+    hooks = JSON.parse(readFileSync(`${file}.hooks.json`, "utf8")) as typeof hooks;
+  } catch {
+    hooks = {};
+  }
   const byName = new Map(links.map((link) => [link.name, link]));
   const projects = (list.config.projects ?? []).map((project) => {
     const link = byName.get(project.name);
     return link ? { ...project, dependencies: link.dependencies ?? [], ...(link.teardown ? { teardown: link.teardown } : {}), ...(link.use ? { use: link.use } : {}) } : project;
   });
-  return { ...list, config: { ...list.config, projects } };
+  return { ...list, config: { ...list.config, projects, ...(hooks.setups && hooks.teardowns ? { globalSetups: hooks.setups, globalTeardowns: hooks.teardowns } : {}) } };
 }
 
 /**

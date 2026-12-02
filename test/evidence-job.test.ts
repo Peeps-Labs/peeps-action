@@ -148,27 +148,58 @@ test("the binding names the codec version written, so a codec 1 recording never 
   }
 });
 
-test("the build's route closures are read and logged, and with the writer at 2 the fingerprint upload is today's bytes (PQA-3201 A2)", async (t) => {
-  const { root, app, sha } = await repository(t);
-  const { routeEvidenceOfNextDir } = await import("../src/evidence/fingerprint/read-build");
-  const scan = async (nextDir: string, prefix: string, extras: { repoRoot: string }) => {
-    const fingerprint = fingerprintNextDir(nextDir, prefix);
-    return { fingerprint, routes: routeEvidenceOfNextDir(nextDir, prefix, fingerprint, extras.repoRoot) };
-  };
-  const harness = {
-    appStart: { start: "npm start", readyUrl: "http://localhost:3000" },
-    extraEnv: [],
-    env: {},
-    suite: { config: null, specs: [], globalSetups: [] },
-    matrix: { leg: "e2e", values: null },
-    read: () => "",
-  };
+const HARNESS = {
+  appStart: { start: "npm start", readyUrl: "http://localhost:3000" },
+  extraEnv: [],
+  env: {},
+  suite: { config: null, specs: [], globalSetups: [] },
+  matrix: { leg: "e2e", values: null },
+};
+
+/** Every route's state, as A9/A10 will give it: none of them empty by accident. */
+const everyState = (closures: { routes: Array<{ id: string }> }) => new Map(closures.routes.map((r) => [r.id, { stores: [], guards: [] }]));
+
+test("with the writer at 2 the route evidence never runs: the scanner's input and the upload are today's (PQA-3201 A2, review sol P1-6)", async (t) => {
+  const { app, sha } = await repository(t);
+  let enriched = 0;
+  const enrich = async () => ((enriched += 1), null);
+  const sink = transport();
+  await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich, harness: HARNESS, states: everyState }, () => {});
+  assert.equal(enriched, 0, "no enrichment below writer 3");
+  const today = transport();
+  await prepareImpact({ appDir: app, sha, eventName: "push", leg: "e2e", collect, repository: await localRepository(app), transport: today }, () => {});
+  assert.deepEqual(gunzipSync(sink.sent[0]!.bytes), gunzipSync(today.sent[0]!.bytes));
+  assert.equal(gunzipSync(sink.sent[0]!.bytes)[4], 1);
+});
+
+test("with the writer at 3 and every route's state, the fingerprint goes up as version 3, its closures factored (PQA-3201 A2)", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
   const lines: string[] = [];
-  const v3Sink = transport();
-  await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: v3Sink, scan, harness }, (line) => lines.push(line));
-  assert.ok(lines.some((line) => /^route closures: 1 route\(s\), \d+ bytes, \d+ ms$/.test(line)), lines.join("\n"));
-  const todaySink = transport();
-  await prepareImpact({ appDir: app, sha, eventName: "push", leg: "e2e", collect, repository: await localRepository(app), transport: todaySink }, () => {});
-  assert.deepEqual(gunzipSync(v3Sink.sent[0]!.bytes), gunzipSync(todaySink.sent[0]!.bytes));
-  assert.equal(root.length > 0, true);
+  const sink = transport();
+  await prepare(
+    { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness: HARNESS, states: everyState, writer: 3 },
+    (line) => lines.push(line),
+  );
+  const { decodePayload } = await import("../src/evidence/codec");
+  const payload = gunzipSync(sink.sent[0]!.bytes);
+  assert.equal(payload[4], 3, lines.join("\n"));
+  const blob = decodePayload(payload);
+  assert.ok(blob.kind === "fingerprint" && blob.routes!.length === 1 && blob.closureSets!.length > 0);
+  assert.ok(lines.some((line) => /^route evidence: 1 route\(s\), \d+ closure set\(s\), \d+ reference\(s\), \d+ ms/.test(line)), lines.join("\n"));
+});
+
+test("a route evidence scan that throws or runs out of time still uploads today's fingerprint (review opus #1e)", async (t) => {
+  const { app, sha } = await repository(t);
+  for (const enrich of [async () => { throw new Error("boom"); }, async () => null]) {
+    const lines: string[] = [];
+    const sink = transport();
+    const impact = await prepare(
+      { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich, harness: HARNESS, states: everyState, writer: 3 },
+      (line) => lines.push(line),
+    );
+    assert.ok(impact, lines.join("\n"));
+    assert.equal(gunzipSync(sink.sent[0]!.bytes)[4], 1, "version 1, as today");
+    assert.ok(lines.some((line) => line.includes("route evidence")), lines.join("\n"));
+  }
 });

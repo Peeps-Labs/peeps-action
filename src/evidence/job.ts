@@ -4,21 +4,24 @@
  * hold (no build, a checkout that isn't the job's commit, a pull request job off
  * GitHub's merge, a refused upload) is no impact, said once, and today's run.
  */
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 import type { Repository } from "../reach/checkout";
 import type { Collect } from "../reach/preflight";
 import { ACTION_VERSION } from "../version";
-import { RECORDING_CODEC_VERSION } from "./codec";
+import { encodePayload, RECORDING_CODEC_VERSION } from "./codec";
+import { referencesOf, unfactor, type Enrichment } from "./enrich-wire";
 import { harnessDigests, harnessEnvNames, type HarnessInput, type HarnessProject } from "./harness";
-import type { HarnessSources } from "./harness-sources";
-import type { RouteEvidence } from "./fingerprint/read-build";
 import { runBundled } from "../reach/process";
 import type { Fingerprint } from "./fingerprint/rules";
-import { fromWire, type WireFingerprint } from "./fingerprint/wire";
+import { fromWire, toWire, type WireFingerprint } from "./fingerprint/wire";
 import { ROUTE_ENCODER_VERSION } from "./hash";
 import { fingerprintRecording } from "./recording";
-import { uploadFingerprint, type EvidenceTransport, type Receipt } from "./upload";
+import type { RouteClosures, RouteState } from "./server/bound-types";
+import { MAX_BLOB_BYTES, uploadFingerprint, type EvidenceTransport, type Receipt } from "./upload";
 
 /** What records a fingerprint: a change to any of it reads every recording unbound. The codec is the version written. */
 export const toolchain = (codecVersion: number = RECORDING_CODEC_VERSION) => `peeps-action@${ACTION_VERSION}/codec${codecVersion}/routes${ROUTE_ENCODER_VERSION}`;
@@ -49,10 +52,14 @@ export interface PrepareInput {
   transport: EvidenceTransport;
   /** The build's plaintext fingerprint, or null; by default from the scanner's process. */
   fingerprint?: (nextDir: string, sourcePrefix: string) => Promise<Fingerprint | null>;
-  /** The build as the scanner reads it: its fingerprint, route evidence and harness sources (PQA-3201 A2). */
-  scan?: (nextDir: string, sourcePrefix: string, extras: ScanExtras) => Promise<ScannedBuild | null>;
+  /** PQA-3201 A2: the v3 enrichment, after the fingerprint, in its own process and budget; null when it can't tell. */
+  enrich?: (nextDir: string, sourcePrefix: string, fingerprint: Fingerprint, extras: ScanExtras) => Promise<Enrichment | null>;
   /** How this job runs its tests, for the harness digests (PQA-3201 A2). */
   harness?: HarnessJob;
+  /** Each route's stores and guards (A9, A10; I3 wires them). Absent: no route has one, so version 1. */
+  states?: (closures: RouteClosures) => ReadonlyMap<string, RouteState>;
+  /** The newest codec this action writes: `RECORDING_CODEC_VERSION`, set only by tests. */
+  writer?: number;
 }
 
 export interface ScanExtras {
@@ -60,13 +67,7 @@ export interface ScanExtras {
   suite?: { config: string | null; specs: string[]; globalSetups: string[] };
 }
 
-export interface ScannedBuild {
-  fingerprint: Fingerprint;
-  routes?: RouteEvidence;
-  harness?: HarnessSources;
-}
-
-/** What the job knows of its harness before the scanner reads the suite. Paths are repo-relative. */
+/** What the job knows of its harness before the scanner reads the suite. Paths are absolute. */
 export interface HarnessJob {
   appStart: { start: string; readyUrl: string } | null;
   /** The names the action adds to the Playwright run's environment. */
@@ -78,33 +79,50 @@ export interface HarnessJob {
   workers?: number;
   retries?: Array<{ project: string; retries: number }>;
   matrix: { leg: string; values: Record<string, unknown> | null };
-  /** Reads a repo-relative file, for the fixtures' bytes. */
-  read: (file: string) => string;
+  /** The --list couldn't say every global setup and teardown: the fixtures component is unreadable. */
+  hooksUnreadable?: boolean;
 }
 
 /** The harness input from what the job and the scanner read; an unread fixture or config makes its component null. */
-export function harnessInputOf(job: HarnessJob, scanned: ScannedBuild): HarnessInput {
-  const sources = scanned.harness;
-  const routes = scanned.routes;
+export function harnessInputOf(job: HarnessJob, enriched: Enrichment, read: (repoRelative: string) => string): HarnessInput {
+  const sources = enriched.harness;
   let fixtures: HarnessInput["fixtures"] = "unreadable";
-  if (sources && !sources.unreadable) {
+  if (sources && !sources.unreadable && !job.hooksUnreadable) {
     try {
-      fixtures = sources.fixtures.map((file) => ({ file, bytes: job.read(file) }));
+      fixtures = sources.fixtures.map((file) => ({ file, bytes: read(file) }));
     } catch {
       fixtures = "unreadable";
     }
   }
-  const env: HarnessInput["env"] = sources && routes && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...routes.envNames]), values: job.env } : "unreadable";
+  // Code that reads the environment whole or by a computed name can't be bound by names: unreadable, never narrowed.
+  const whole = enriched.wholeEnv.length > 0 || (sources?.dynamic.length ?? 0) > 0;
+  const env: HarnessInput["env"] = sources && !sources.unreadable && !whole ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
 }
 
 /** Umami's took 15–18 s in spike 2. */
 const FINGERPRINT_BUDGET_MS = 90_000;
 
+/** The v3 enrichment's own budget: it never eats into the fingerprint's. */
+const ENRICH_BUDGET_MS = 60_000;
+
 /** In the scanner's own process, as the reach is: the parser stays out of this one, and a crash is no answer. */
-async function scannerBuild(nextDir: string, sourcePrefix: string, extras: ScanExtras): Promise<ScannedBuild | null> {
-  const answer = await runBundled<WireFingerprint>(path.join(__dirname, "reach.js"), { kind: "fingerprint", root: nextDir, nextDir, sourcePrefix, ...extras }, FINGERPRINT_BUDGET_MS);
-  return answer && answer !== "timeout" ? { fingerprint: fromWire(answer), routes: answer.routes, harness: answer.harness } : null;
+async function scannerFingerprint(nextDir: string, sourcePrefix: string): Promise<Fingerprint | null> {
+  const answer = await runBundled<WireFingerprint>(path.join(__dirname, "reach.js"), { kind: "fingerprint", root: nextDir, nextDir, sourcePrefix }, FINGERPRINT_BUDGET_MS);
+  return answer && answer !== "timeout" ? fromWire(answer) : null;
+}
+
+/** The enrichment in another scanner process, handed the fingerprint already taken. */
+async function scannerEnrich(nextDir: string, sourcePrefix: string, fingerprint: Fingerprint, extras: ScanExtras): Promise<Enrichment | null> {
+  const scratch = await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "peeps-enrich-"));
+  try {
+    const fingerprintFile = path.join(scratch, "fingerprint.json");
+    await writeFile(fingerprintFile, JSON.stringify(toWire(fingerprint)), { mode: 0o600 });
+    const answer = await runBundled<Enrichment>(path.join(__dirname, "reach.js"), { kind: "enrich", root: nextDir, nextDir, sourcePrefix, fingerprintFile, ...extras }, ENRICH_BUDGET_MS);
+    return answer && answer !== "timeout" ? answer : null;
+  } finally {
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 const say = (line: string) => console.log(`[peeps] ${line}`);
@@ -137,35 +155,67 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
     log("not recording what this job's tests ran: the checkout isn't the job's commit, or a pull request's isn't GitHub's merge");
     return null;
   }
-  let scanned: ScannedBuild | null;
+  // Today's fingerprint, exactly as before: its input, budget and process are the legacy ones.
+  let fingerprint: Fingerprint | null;
   try {
-    const repoRoot = realpathSync((await input.repository.git("rev-parse", "--show-toplevel")).trim());
-    const fingerprintOnly = input.fingerprint;
-    scanned = fingerprintOnly
-      ? await fingerprintOnly(nextDir, sourcePrefix).then((fingerprint) => fingerprint && { fingerprint })
-      : await (input.scan ?? scannerBuild)(nextDir, sourcePrefix, { repoRoot, ...(input.harness ? { suite: input.harness.suite } : {}) });
-    if (!scanned) throw new Error("no answer in time");
+    fingerprint = await (input.fingerprint ?? scannerFingerprint)(nextDir, sourcePrefix);
+    if (!fingerprint) throw new Error("no answer in time");
   } catch (error) {
     log(`not recording what this job's tests ran: the build couldn't be fingerprinted (${String(error).slice(0, 300)})`);
     return null;
   }
-  const { fingerprint } = scanned;
-  if (scanned.routes) {
-    const { closures, ms, dynamicEnv } = scanned.routes;
-    const bytes = Buffer.byteLength(JSON.stringify(closures.routes));
-    const refused = closures.admission.length > 0 ? ` (${closures.admission.join(", ")}: no closures)` : closures.closureBudgetExceeded ? " (over budget)" : "";
-    log(`route closures: ${closures.routes.length} route(s), ${bytes} bytes, ${ms} ms${refused}`);
-    if (closures.unplaced.length > 0) log(`${closures.unplaced.length} route(s) Peeps can't place, such as ${closures.unplaced[0]}`);
-    if (dynamicEnv.length > 0) log(`the app's server code reads process.env[…] with a computed name in ${dynamicEnv.length} file(s), such as ${dynamicEnv[0]}: those names aren't bound`);
+  // PQA-3201 v3: only when some project reads it and this action writes it (review sol P1-6,
+  // opus #1). Its failure costs version 3, never the fingerprint.
+  const writer = input.writer ?? RECORDING_CODEC_VERSION;
+  const v3Wanted = asked.some((c) => Math.min(c.codecVersion, writer) >= 3);
+  let enriched: Enrichment | null = null;
+  let repoRootAbs = "";
+  if (v3Wanted) {
+    const started = Date.now();
+    try {
+      const repoRoot = realpathSync((await input.repository.git("rev-parse", "--show-toplevel")).trim());
+      repoRootAbs = repoRoot;
+      // Every suite path relative to the repository's root, as the scanner reads the tree.
+      const rel = (file: string) => path.relative(repoRoot, file).split(path.sep).join("/");
+      const suite = input.harness ? { config: input.harness.suite.config === null ? null : rel(input.harness.suite.config), specs: input.harness.suite.specs.map(rel), globalSetups: input.harness.suite.globalSetups.map(rel) } : undefined;
+      enriched = await (input.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...(suite ? { suite } : {}) });
+    } catch {
+      enriched = null;
+    }
+    if (!enriched) log(`route evidence: couldn't be read in time, so this fingerprint stays at version 1 (${Date.now() - started} ms)`);
+    else {
+      const c = enriched.closures;
+      const result = c.admission.includes("middleware") || c.admission.includes("proxy") ? ` (${c.admission.join(", ")}: no closures)` : c.closureBudgetExceeded ? " (over budget: no closures)" : c.admission.length > 0 ? ` (admission: ${c.admission.join(", ")})` : "";
+      log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
+      if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
+      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: the environment can't be bound`);
+      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic[0]}: the environment can't be bound`);
+    }
   }
-  if (scanned.harness?.dynamic.length) log(`the suite's config reads process.env[…] with a computed name in ${scanned.harness.dynamic[0]}: those names aren't bound`);
-  const harnessInput = input.harness ? harnessInputOf(input.harness, scanned) : null;
+  // The leg is the job's own (`PrepareInput.leg`): one source for the binding and the harness.
+  const harnessInput = input.harness && enriched ? { ...harnessInputOf(input.harness, enriched, (file) => readFileSync(path.join(repoRootAbs, ...file.split("/")), "utf8")), matrix: { ...input.harness.matrix, leg: input.leg } } : null;
+  if (harnessInput) {
+    const omitted = (["projects", "workers", "retries"] as const).filter((k) => harnessInput[k] === undefined);
+    if (omitted.length > 0) log(`the harness leaves out what the --list didn't say: ${omitted.join(", ")}`);
+  }
+  const closures = enriched ? unfactor(enriched.closures) : null;
   const projects: PreparedProject[] = [];
   for (const collect of asked) {
     // Version 3 needs Peeps to read it and this action to write it, and every route's state (A9, A10).
-    const v3 = scanned.routes && harnessInput && Math.min(collect.codecVersion, RECORDING_CODEC_VERSION) >= 3 ? { closures: scanned.routes.closures, states: new Map(), harness: harnessDigests(collect.key, harnessInput) } : undefined;
-    const blob = fingerprintRecording(fingerprint, collect.key, v3);
-    const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
+    let blob = fingerprintRecording(fingerprint, collect.key);
+    const codecVersion = Math.min(collect.codecVersion, writer);
+    if (closures && enriched && harnessInput && input.states && codecVersion >= 3) {
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: input.states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
+      // Version 3 never costs the upload: one it can't encode, or past the size cap, goes up as version 1 (review opus #7).
+      try {
+        if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
+        else if (gzipSync(encodePayload(v3, codecVersion, writer)).length <= MAX_BLOB_BYTES) blob = v3;
+        else log("route evidence: the version 3 fingerprint is over the upload cap, so it goes up as version 1");
+      } catch (error) {
+        log(`route evidence: the version 3 fingerprint couldn't be encoded (${String(error).slice(0, 200)}), so it goes up as version 1`);
+      }
+    }
+    const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }
   return projects.length > 0 ? { fingerprint, projects } : null;

@@ -35,6 +35,11 @@ var ListProjects = class {
       use: { baseURL: project.use?.baseURL, extraHTTPHeaders: project.use?.extraHTTPHeaders }
     }));
     (0, import_node_fs.writeFileSync)(file, JSON.stringify(projects), { mode: 384 });
+    const internal = Object.getOwnPropertySymbols(config).filter((symbol) => symbol.description === "configInternalSymbol").map((symbol) => config[symbol])[0];
+    const strings = (v) => Array.isArray(v) && v.every((x) => typeof x === "string") ? v : null;
+    const setups = strings(internal?.globalSetups);
+    const teardowns = strings(internal?.globalTeardowns);
+    (0, import_node_fs.writeFileSync)(`${file}.hooks.json`, JSON.stringify(setups && teardowns ? { setups, teardowns } : { unreadable: true }), { mode: 384 });
   }
   printsToStdio() {
     return false;

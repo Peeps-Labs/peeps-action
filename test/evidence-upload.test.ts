@@ -255,14 +255,42 @@ test("closures factor into sets: ids every route shares are one set, each route 
   assert.ok(sets.every((set) => set.length > 0));
 });
 
-test("with no admission refusal, a route: entity the closures miss (a build over its budget) keeps the fingerprint at version 1 (S1 N2)", async () => {
+test("with no admission refusal, a route: entity the closures miss keeps the fingerprint at version 1; a build over its budget says so as admission bit 7 (S1 N2, BUILD-PLAN §10)", async () => {
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
   const routeEntities = [...fingerprint.entities.keys()].filter((id) => id.startsWith("route:"));
   assert.ok(routeEntities.length > 0);
-  const over = compose(fingerprint, key, { closures: { routes: [], admission: [], closureBudgetExceeded: true, unplaced: [] }, states: new Map(), harness: [] });
-  assert.equal("routes" in over, false);
+  const missing = compose(fingerprint, key, { closures: { routes: [], admission: [], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [] });
+  assert.equal("routes" in missing, false);
+  const over = compose(fingerprint, key, { closures: { routes: [], admission: ["closure_over_budget"], closureBudgetExceeded: true, unplaced: [] }, states: new Map(), harness: [] });
+  assert.ok(over.kind === "fingerprint" && over.routes?.length === 0 && over.closureBudgetExceeded === true);
+  assert.equal(encodePayload(over, 3, 3)[4], 3);
   // An admission bit lifts it: a proxy's fingerprint carries no records, and is version 3.
   const proxy = compose(fingerprint, key, { closures: { routes: [], admission: ["proxy"], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [] });
   assert.deepEqual(proxy.kind === "fingerprint" && proxy.routes, []);
   assert.equal(encodePayload(proxy, 3, 3)[4], 3);
+});
+
+test("legacy payloads are A1's bytes, pinned, whatever Peeps reads (review sol P2-10)", async () => {
+  const { createHash } = await import("node:crypto");
+  const { fingerprintRecording: fp, footprintsRecording: fps } = await import("../src/evidence/recording");
+  const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+  const members = [{ run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: ["file:a.ts"], paths: ["/x"], partial: ["code" as const], layers: ["browser" as const], reasons: ["x"] }] }];
+  // Digests taken at A1 (28e0ea3), before any A2 change.
+  for (const negotiated of [2, 3]) {
+    assert.equal(sha(encodePayload(fp(fingerprint, key), negotiated)), "e7ed35c96eadeda81ed6b498ac65fc418eb572b3ed1cae517287d99a35a7129a");
+    assert.equal(sha(encodePayload(fps(key, { layers: ["browser", "server"], measured: ["code"], members, codecVersion: 2 }), negotiated)), "04db56c4188e4dfe6c92c488bb67e18ddbe6ab4d6043cfc7a163067d720333dc");
+  }
+  assert.equal(sha(encodePayload(fps(key, { layers: ["browser"], measured: ["code"], members }))), "e63141923a153b5e0dbe4d7e04505b77060797448b9e27ef9b41b3deb4667d96");
+});
+
+test("the action's own encoder refuses what Peeps' checkV3 refuses: a kind-only id, the reserved unplaced flag, an unrecorded route: entity (review opus #9)", async () => {
+  const { fingerprintRecording: compose } = await import("../src/evidence/recording");
+  const closures = { routes: [{ id: "route:/sso", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], flags: [] as never[] }], admission: [] as never[], closureBudgetExceeded: false, unplaced: [] };
+  const blob = compose(fingerprint, key, { closures, states: new Map([["route:/sso", { stores: [], guards: [] }]]), harness: [] });
+  assert.ok(blob.kind === "fingerprint" && blob.routes);
+  if (blob.kind !== "fingerprint") return;
+  assert.doesNotThrow(() => encodePayload(blob, 3, 3));
+  assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, consumers: ["route:"] })) }, 3, 3), /only its kind/);
+  assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, flags: ["unplaced" as const] })) }, 3, 3), /reserved/);
+  assert.throws(() => encodePayload({ ...blob, routes: [] }, 3, 3), /no route record/);
 });
