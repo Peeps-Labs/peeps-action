@@ -439,14 +439,18 @@ test("a deadline that passes inside a route's walk makes that route every store 
 // Fable B4: only the registry's proven total reset (it drops every slot it iterates) is a reset;
 // a direct globalThis write, or a registry function Peeps couldn't read, writes every process
 // store too, but drops nothing. Action-only, never uploaded.
-test("totalReset: the bench's reset route drops every registry slot; a globalThis write doesn't", () => {
+test("totalReset: the bench's reset route drops every registry slot; a globalThis write elsewhere is no reset, and keeps the bench's from being total", () => {
   const out = routeStates(
     [route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts"), route("/g", "app/api/g/route.ts")],
     sourceTree({ ...BENCH, "app/api/g/route.ts": `export function POST() { (globalThis as any).sessions = {}; return new Response(""); }\n` }),
   );
-  assert.equal(out[0]!.totalReset, true);
+  // Process state outside the registry (Fable action-proof review): the bench's reset can't drop it, so it isn't total.
+  assert.equal(out[0]!.totalReset, undefined);
+  assert.match(out[0]!.notTotal ?? "", /outside the registry/);
   assert.ok(out[1]!.stores.some((s) => s.id === "store:process:*" && s.access === "writer"), JSON.stringify(out[1]));
   assert.equal(out[1]!.totalReset, undefined);
+  // Without it, the bench's reset is total.
+  assert.equal(routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree(BENCH))[0]!.totalReset, true);
 });
 
 // Fable N14: a creator reached through `export * as ns from "./process-state"` is out of sight: no key is proven.
@@ -507,4 +511,68 @@ test("a registry peek() that bumps a module-level audit counter trips shared_sta
   const flags = (fn: string) => one({ "lib/reg.ts": registry, "app/api/x/route.ts": `import { ${fn} } from "@/lib/reg";\nexport function GET() { return Response.json({ d: ${fn}<{ t: string }>("draft")?.t }); }\n` }, "app/api/x/route.ts");
   assert.ok(flags("peek")!.includes("shared_state"), JSON.stringify(flags("peek")));
   assert.ok(!flags("quiet")!.includes("shared_state"), JSON.stringify(flags("quiet")));
+});
+
+// Fable action-proof review: the reset proof is an allowlist. One narrow shape is total; every
+// probe below is a program that walked through the earlier checks, and is now not total with a reason.
+const probeRegistry = (resetBody: string, extra = "") => ({
+  "lib/process-state.ts": `const PREFIX = "peeps-bench.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\n${extra}\nexport function processState<T>(name: string, create: () => T): T { return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\nexport function resetProcessState(): string[] {\n${resetBody}\n  return [];\n}\n`,
+});
+const notTotal = (label: string, files: Record<string, string>, extra: Array<[string, string]> = []) => {
+  const state = routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts"), ...extra.map(([r, f]) => route(r, f))], sourceTree({ ...BENCH, ...files }))[0]!;
+  assert.equal(state.totalReset, undefined, label);
+  assert.ok(state.notTotal && state.notTotal.length > 0, `${label}: a reason`);
+  return state.notTotal!;
+};
+
+test("allowlist, the reset function: a loop under a condition, a try, an outer loop or a nested function, a second loop that deletes named keys, or a string-key iteration over a Symbol registry isn't total", () => {
+  notTotal("env guard around the loop", probeRegistry(`  if (process.env.NODE_ENV !== "production") {\n    for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key];\n  }`));
+  notTotal("early return before the loop", probeRegistry(`  if ((globalThis as any).__skip) return [];\n  for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key];`));
+  notTotal("try around the loop", probeRegistry(`  try {\n    for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key];\n  } catch {}`));
+  notTotal("outer loop", probeRegistry(`  for (const _ of (globalThis as any).rounds ?? []) {\n    for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key];\n  }`));
+  notTotal("nested arrow called on a condition", probeRegistry(`  const go = () => { for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key]; };\n  if ((globalThis as any).really) go();`));
+  notTotal("second loop deletes named keys", probeRegistry(`  for (const key of Object.getOwnPropertySymbols(slots)) { void key; }\n  for (const key of ["draft"].map((n) => Symbol.for(PREFIX + n))) delete slots[key];`));
+  notTotal("Object.keys over a Symbol registry", probeRegistry(`  for (const key of Object.keys(slots)) delete slots[key];`));
+  notTotal("getOwnPropertyNames over a Symbol registry", probeRegistry(`  for (const key of Object.getOwnPropertyNames(slots)) delete slots[key];`));
+  notTotal("the reset does more beside the drop", probeRegistry(`  for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key];\n  (globalThis as any).__resets = 1;`));
+  // Reflect.ownKeys sees Symbol keys: total, as the bench's own shape is.
+  const reflect = routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...probeRegistry(`  for (const key of Reflect.ownKeys(slots)) delete slots[key];`) }))[0]!;
+  assert.equal(reflect.totalReset, true, reflect.notTotal);
+});
+
+test("allowlist, the call site: a reset in a closure, a callback, behind a condition, after a success answer, or an early answer whose body (not its init) says 404 isn't total", () => {
+  const at = (body: string) => ({ "app/api/bench/test-reset/route.ts": `import { resetProcessState } from "@/lib/process-state";\n${body}` });
+  notTotal("arrow never called", at(`export async function POST(req: Request) {\n  const fn = () => resetProcessState();\n  void fn;\n  return Response.json({ ok: true });\n}\n`));
+  notTotal("function declaration never called", at(`export async function POST(req: Request) {\n  function wipe() { resetProcessState(); }\n  return Response.json({ ok: true });\n}\n`));
+  notTotal("closure called on a condition", at(`export async function POST(req: Request) {\n  const fn = () => resetProcessState();\n  if (req.headers.get("x")) fn();\n  return Response.json({ ok: true });\n}\n`));
+  notTotal("forEach callback", at(`export async function POST(req: Request) {\n  [req].filter(() => req.headers.get("x")).forEach(() => resetProcessState());\n  return Response.json({ ok: true });\n}\n`));
+  notTotal("then callback", at(`export async function POST(req: Request) {\n  await Promise.resolve().then(() => resetProcessState());\n  return Response.json({ ok: true });\n}\n`));
+  notTotal("optional callback", at(`export async function POST(req: Request) {\n  const fn = req.headers.get("x") ? () => resetProcessState() : undefined;\n  fn?.();\n  return Response.json({ ok: true });\n}\n`));
+  notTotal("setTimeout callback", at(`export async function POST(req: Request) {\n  setTimeout(() => resetProcessState(), 0);\n  return Response.json({ ok: true });\n}\n`));
+  notTotal("early 200 whose body says 404", at(`export async function POST(req: Request) {\n  if (req.headers.get("x-skip")) return Response.json({ cleared: false, status: 404 });\n  return Response.json({ cleared: resetProcessState() });\n}\n`));
+  notTotal("reset in finally", at(`export async function POST(req: Request) {\n  try { await Promise.resolve(req); } finally { resetProcessState(); }\n  return Response.json({ ok: true });\n}\n`));
+  // The bench's own: an error answer first (status in the init), then the reset in the success answer; and awaited as a statement.
+  const ok = (body: string) => routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...at(body) }))[0]!;
+  assert.equal(ok(`export async function POST(req: Request) {\n  if (!req.headers.get("x-token")) return Response.json({ error: "no" }, { status: 404 });\n  return Response.json({ cleared: resetProcessState() });\n}\n`).totalReset, true);
+  assert.equal(ok(`export async function POST() {\n  await resetProcessState();\n  return new Response("");\n}\n`).totalReset, true);
+});
+
+test("allowlist, the program: an unreadable fill key (a literal, a template, an imported prefix) or process state outside a detected registry isn't total", () => {
+  const route2: Array<[string, string]> = [["/o", "app/api/o/route.ts"]];
+  const why = notTotal("literal-keyed fill in a second registry", {
+    "lib/other.ts": `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function bump(): number { const k = Symbol.for("other.tally"); slots[k] = ((slots[k] as number) ?? 0) + 1; return slots[k] as number; }\n`,
+    "app/api/o/route.ts": `import { bump } from "@/lib/other";\nexport function POST() { return Response.json({ n: bump() }); }\n`,
+  }, route2);
+  assert.match(why, /key/);
+  notTotal("template key", { "lib/process-state.ts": BENCH["lib/process-state.ts"]!.replace("Symbol.for(PREFIX + name)", "Symbol.for(`${PREFIX}${name}`)") });
+  notTotal("route writes globalThis.sessions", { "app/api/g/route.ts": `export function POST() { (globalThis as any).sessions = {}; return new Response(""); }\n` }, [["/g", "app/api/g/route.ts"]]);
+  notTotal("second registry on globalThis.__app ??= {}", { "lib/other.ts": `const slots = ((globalThis as any).__app ??= {}) as Record<string, unknown>;\nexport function other<T>(name: string, create: () => T): T { return (slots[name] ??= create()) as T; }\n` });
+  notTotal("second registry via the global alias", { "lib/other.ts": `const slots = global as unknown as Record<symbol, unknown>;\nexport function other<T>(name: string, create: () => T): T { return (slots[Symbol.for("other." + name)] ??= create()) as T; }\n` });
+  notTotal("second registry, a second prefix", { "lib/other-state.ts": `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function otherState<T>(name: string, create: () => T): T { return (slots[Symbol.for("other." + name)] ??= create()) as T; }\n` });
+});
+
+test("a registry get() or reset() that bumps a module counter trips shared_state; the plain accessor doesn't", () => {
+  const reg = (getBody: string) => ({ "lib/reg.ts": `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nconst audit = { n: 0 };\nexport function get<T>(name: string, create: () => T): T { ${getBody} return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\n`, "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport function GET() { return Response.json({ d: get("draft", () => ({ t: "" })).t }); }\n` });
+  assert.ok(one(reg("audit.n++;"), "app/api/x/route.ts")!.includes("shared_state"));
+  assert.ok(!one(reg(""), "app/api/x/route.ts")!.includes("shared_state"));
 });
