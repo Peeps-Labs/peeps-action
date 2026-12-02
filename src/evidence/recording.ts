@@ -32,11 +32,15 @@ export interface FingerprintV3Input {
 function fingerprintV3(fingerprint: Fingerprint, key: Buffer, input: FingerprintV3Input): Pick<Extract<RecordingBlob, { kind: "fingerprint" }>, "closureSets" | "routes" | "admission" | "closureBudgetExceeded" | "harness"> | null {
   const states = input.closures.routes.map((route) => input.states.get(route.id));
   if (states.some((state) => state === undefined)) return null;
+  // With no admission refusal, Peeps reads every `route:` entity as one with a record. A
+  // build over its closure budget has none: it stays at version 1, as does any entity the
+  // closures miss, rather than be refused at upload.
+  const records = new Set(input.closures.routes.map((route) => route.id));
+  if (input.closures.admission.length === 0 && [...fingerprint.entities.keys()].some((id) => id.startsWith("route:") && !records.has(id))) return null;
   const keyed = (ids: readonly string[]) => ids.map((id) => tokenOf(key, id));
   // A closure entry is one the fingerprint names (an entity or an entity's file), as Peeps
   // checks. A traced source no entity holds is left out: a change to it is in no closure, so
   // it runs everything, as an unaccounted change does. An output is an `out:` entity.
-  const records = new Set(input.closures.routes.map((route) => route.id));
   const named = new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`)]);
   const { sets, byRoute } = closureSetsOf(input.closures.routes.map((route) => keyed(route.closure.filter((id) => named.has(id)))));
   const routes: RecordedRoute[] = input.closures.routes.map((route, i) => ({
