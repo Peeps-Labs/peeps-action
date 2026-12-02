@@ -1,20 +1,23 @@
 /**
  * The HAR as a check, never a bound (PQA-3201 A4, FINAL §3.2). Pure.
  *
- * Per attempt: every own-host request the browser made is in the test's bound, or a static
- * asset the build names, or the recording is `route_unexplained`, naming the test and the
- * route: the scanner missed a primitive, so no bound it produced can be trusted.
+ * Per attempt: its HAR must be whole (a missing or partial one refuses, `exact_base_incomplete`:
+ * the check can't pass vacuously), and every own-host request in it is in the test's bound, or
+ * a static asset, or the recording is `route_unexplained`, naming the test and the route.
  *
- * Per invocation, counting **physical** requests before projecting any to a route (a tRPC
- * batch is one request, however many procedures it names), and leaving out what the browser
- * served from its cache:
+ * Per invocation, counting **physical** requests by method and one normalised path on both
+ * sides, before projecting any to a route:
  * - what the app served beyond what the browsers saw is the invocation's excess. Excess on a
- *   route some member's bound holds is shared across the invocation's members (a `node:http`
- *   POST from the test's own process); excess on anything else is `served_unexplained`;
+ *   **known route** is shared across the invocation (FINAL: the server adds it to every
+ *   member's observable set); excess on anything else is `served_unexplained`. No bound
+ *   explains excess: an all-routes member says nothing about its neighbours;
  * - the app serving fewer than the browsers saw is a contradiction: the log missed a request;
  * - a lost or uncounted log, and the app rewriting its build, refuse.
  *
- * The HAR never widens a bound: attribution only ever refuses.
+ * Static assets: `/_next/static/*`, the build's own, the app's `public/` files, the favicon and
+ * metadata files, and `next/image` with no own-host url. `next/image?url=/x` is a request to
+ * `/x`: Next runs that route internally (BUILD-PLAN §10). `/_next/data` is its page; any other
+ * `/_next/` path refuses. The work stops at its budget (`closure_over_budget`).
  */
 import { surfaceMeetsFetched } from "../../reach/match";
 import type { QualificationCause, TestBound } from "./bound-types";
@@ -24,8 +27,10 @@ export interface AttemptRequests {
   run: string;
   retry: number;
   bound: TestBound;
-  /** Every own-host request in the attempt's HAR, one per physical request, its path without the query. */
-  requests: Array<{ path: string; cached?: boolean }>;
+  /** Every own-host request in the attempt's HAR, one per physical request, the browser's own answers left out. */
+  requests: Array<{ path: string; method?: string; cached?: boolean }>;
+  /** The HAR was there and read in full. */
+  complete: boolean;
 }
 
 export interface InvocationInput {
@@ -40,10 +45,15 @@ export interface AttributionInput {
   routes: string[];
   /** The build's static assets, as paths (`/_next/static/chunks/x.js`). */
   staticAssets: ReadonlySet<string>;
+  /** The app's `public/` files, as paths (`/logo.svg`). */
+  publicFiles?: ReadonlySet<string>;
+  basePath?: string;
   buildId: string;
   invocations: InvocationInput[];
-  /** Requests checked, at most, before attribution refuses rather than answer half-checked. */
+  /** Requests checked, at most: past it, attribution stops and refuses. */
   budget?: number;
+  /** The caller's clock: true once its time is up, and attribution stops (`closure_over_budget`). */
+  shouldStop?: () => boolean;
 }
 
 export interface AttributionResult {
@@ -55,29 +65,52 @@ export interface AttributionResult {
 export const ATTRIBUTION_BUDGET = 500_000;
 
 const NEXT_DATA = /^\/_next\/data\/([^/]+)\/(.*)\.json$/;
+const METADATA = /^\/(?:favicon\.ico|robots\.txt|sitemap(?:-\d+)?\.xml|manifest\.(?:json|webmanifest)|(?:apple-)?icon[^/]*\.(?:png|jpe?g|ico|svg)|(?:opengraph|twitter)-image[^/]*\.(?:png|jpe?g|gif))$/;
 
-/** The page a request is for: Next's data requests as their page; null for one that is no page. */
-function pageOf(path: string, buildId: string, staticAssets: ReadonlySet<string>): string | "static" | null {
-  // Static assets and `next/image` are never a route (BUILD-PLAN §10): their change evidence is their own.
-  if (staticAssets.has(path) || path.startsWith("/_next/static/") || path === "/_next/image") return "static";
-  const data = NEXT_DATA.exec(path);
-  if (data) return data[1] === buildId ? (data[2] === "index" ? "/" : `/${data[2]}`) : null;
-  // No blanket `/_next/`: anything else under it resolves to no page the bound can name.
-  if (path === "/_next" || path.startsWith("/_next/")) return null;
-  return path;
+/** One normalisation for the HAR and the log: no trailing slash; `next/image` keeps its own-host url. */
+export function normalisePath(path: string): string {
+  const [bare, query] = path.split("?", 2) as [string, string | undefined];
+  const p = bare.length > 1 ? bare.replace(/\/+$/, "") : bare;
+  if (p === "/_next/image" && query !== undefined) {
+    const url = new URLSearchParams(query).get("url");
+    return url && url.startsWith("/") && !url.startsWith("//") ? `${p}?url=${url}` : p;
+  }
+  return p;
 }
-
-const covers = (bound: TestBound, page: string) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
 
 export function attribute(input: AttributionInput): AttributionResult {
   const budget = input.budget ?? ATTRIBUTION_BUDGET;
   let spent = 0;
+  let stopped = false;
+  // Past the budget, or (asked every 1,024 requests) past the caller's clock: stop, and refuse below.
+  const over = () => {
+    if (!stopped && (spent > budget || (spent % 1024 === 0 && input.shouldStop?.() === true))) stopped = true;
+    return stopped;
+  };
   let qualification: AttributionResult["qualification"] = { cause: null, run: null, route: null };
   const refuse = (cause: QualificationCause, run: string | null = null, route: string | null = null) => {
     if (qualification.cause === null) qualification = { cause, run, route };
   };
+  const base = input.basePath && input.basePath !== "/" ? input.basePath.replace(/\/+$/, "") : "";
+  const knownRoute = (page: string) => input.routes.find((r) => surfaceMeetsFetched(r, page));
+  /** The page a request is for, "static", or null for one that is no page. */
+  const pageOf = (raw: string): string | "static" | null => {
+    let path = normalisePath(raw);
+    if (base && (path === base || path.startsWith(`${base}/`))) path = path.slice(base.length) || "/";
+    if (path.startsWith("/_next/image?url=")) return normalisePath(path.slice("/_next/image?url=".length));
+    if (path === "/_next/image" || path.startsWith("/_next/static/") || input.staticAssets.has(path) || input.publicFiles?.has(path)) return "static";
+    if (METADATA.test(path) && !knownRoute(path)) return "static";
+    const data = NEXT_DATA.exec(path);
+    if (data) return data[1] === input.buildId ? (data[2] === "index" ? "/" : `/${data[2]}`) : null;
+    // No blanket `/_next/`: anything else under it resolves to no page the bound can name.
+    if (path === "/_next" || path.startsWith("/_next/")) return null;
+    return path;
+  };
+  const covers = (bound: TestBound, page: string) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
+  const key = (method: string | undefined, path: string) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path)}`;
   const invocations: AttributionResult["invocations"] = [];
   for (const invocation of input.invocations) {
+    if (stopped) break;
     const runs = [...new Set(invocation.attempts.map((a) => a.run))].sort();
     if (invocation.buildChanged) refuse("build_changed");
     if (invocation.log.state === "request_log_lost") refuse("request_log_lost");
@@ -85,43 +118,49 @@ export function attribute(input: AttributionInput): AttributionResult {
     // Each attempt's own requests, against its own bound: a retry's are its own.
     const seen = new Map<string, number>();
     for (const attempt of [...invocation.attempts].sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : a.retry - b.retry))) {
+      if (!attempt.complete) refuse("exact_base_incomplete", attempt.run);
       for (const request of attempt.requests) {
-        if (++spent > budget) refuse("closure_over_budget");
+        ++spent;
+        if (over()) break;
         if (request.cached) continue;
-        seen.set(request.path, (seen.get(request.path) ?? 0) + 1);
-        const page = pageOf(request.path, input.buildId, input.staticAssets);
+        const k = key(request.method, request.path);
+        seen.set(k, (seen.get(k) ?? 0) + 1);
+        const page = pageOf(request.path);
         if (page === "static") continue;
-        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, request.path);
+        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
       }
     }
     // What the app served, physical request by physical request.
     const served = new Map<string, number>();
     for (const l of invocation.log.lines as RequestLine[]) {
-      if (++spent > budget) refuse("closure_over_budget");
-      served.set(l.path, (served.get(l.path) ?? 0) + 1);
+      ++spent;
+      if (over()) break;
+      const k = key(l.method, l.path);
+      served.set(k, (served.get(k) ?? 0) + 1);
     }
     const excess = new Set<string>();
     let servedUnexplained = false;
-    if (invocation.log.state === "ok") {
-      for (const [path, count] of seen) {
+    if (invocation.log.state === "ok" && !stopped) {
+      for (const [k, count] of seen) {
         // Served fewer than the browsers saw: the log missed a request.
-        if ((served.get(path) ?? 0) < count) refuse("served_unexplained", null, path);
+        if ((served.get(k) ?? 0) < count) refuse("served_unexplained", null, k.slice(k.indexOf(" ") + 1));
       }
-      for (const [path, count] of served) {
-        if (count <= (seen.get(path) ?? 0)) continue;
-        const page = pageOf(path, input.buildId, input.staticAssets);
+      for (const [k, count] of served) {
+        if (count <= (seen.get(k) ?? 0)) continue;
+        const page = pageOf(k.slice(k.indexOf(" ") + 1));
         if (page === "static") continue;
-        const route = page === null ? null : input.routes.find((r) => surfaceMeetsFetched(r, page));
-        // Excess on a route some member can observe is shared across them; anything else is unexplained.
-        if (page !== null && route && invocation.attempts.some((a) => covers(a.bound, page))) excess.add(route);
+        const route = page === null ? undefined : knownRoute(page);
+        // Excess on a known route is shared across the invocation; anything else is unexplained.
+        if (route) excess.add(route);
         else {
           servedUnexplained = true;
-          refuse("served_unexplained", null, path);
+          refuse("served_unexplained", null, page ?? k.slice(k.indexOf(" ") + 1));
         }
       }
     }
     invocations.push({ runs, excess: [...excess].sort(), servedUnexplained });
   }
+  if (stopped) refuse("closure_over_budget");
   return { qualification, invocations };
 }
 
@@ -129,9 +168,9 @@ export function attribute(input: AttributionInput): AttributionResult {
 export interface GatheredAttribution {
   invocations: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean }>;
   /** The reporter's attempt records: each with its run, retry and physical HAR requests. */
-  records: Array<{ testId: string; runId: string; retry: number; har: { requests?: Array<{ path: string; cached?: boolean }> } | null }>;
-  /** Each test's bound (A5, A6) by Playwright's test id; a test with none is all-routes. */
-  bounds: ReadonlyMap<string, TestBound>;
+  records: Array<{ testId: string; runId: string; retry: number; file?: string; line?: number; har: { complete?: boolean; requests?: Array<{ path: string; method?: string; cached?: boolean }> } | null }>;
+  /** Each attempt's test's bound (A5, A6), by where the test is written; a test with none is all-routes. */
+  boundFor: (record: GatheredAttribution["records"][number]) => TestBound | undefined;
   routes: string[];
   staticAssets: ReadonlySet<string>;
   buildId: string;
@@ -154,8 +193,10 @@ export function attributionInputOf(gathered: GatheredAttribution): AttributionIn
           .map((record) => ({
             run: record.runId,
             retry: record.retry,
-            bound: gathered.bounds.get(record.testId) ?? { state: "all_routes" as const, cause: "address" as const },
+            bound: gathered.boundFor(record) ?? { state: "all_routes" as const, cause: "address" as const },
             requests: record.har?.requests ?? [],
+            // No HAR, a partial one, or one with no physical requests read: the check can't pass on it.
+            complete: record.har !== null && record.har.complete !== false && record.har.requests !== undefined,
           })),
       };
     }),
@@ -163,9 +204,11 @@ export function attributionInputOf(gathered: GatheredAttribution): AttributionIn
 }
 
 /** What attribution found, for the job's log: each invocation's excess, and why it refuses if it does. */
-export function attributionLines(result: AttributionResult): string[] {
+export function attributionLines(result: AttributionResult, routes: string[] = []): string[] {
+  // A route pattern, never a raw path: a token in a segment must not reach the log (review sol 18).
+  const shown = (path: string) => routes.find((r) => surfaceMeetsFetched(r, path)) ?? path.split("/").map((seg) => (/\d|^.{25,}$/.test(seg) ? ":id" : seg)).join("/");
   const lines = result.invocations.map((invocation, i) => `invocation ${i + 1}: excess ${invocation.excess.length > 0 ? invocation.excess.join(", ") : "none"}, served unexplained: ${invocation.servedUnexplained ? "yes" : "no"}`);
   const { cause, run, route } = result.qualification;
-  lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${route}` : ""}`);
+  lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${shown(route)}` : ""}`);
   return lines;
 }

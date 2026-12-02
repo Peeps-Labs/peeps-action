@@ -7,9 +7,9 @@
  */
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { encodePayload, type Layer, type RecordingBlob } from "./codec";
+import { encodePayload, RECORDING_CODEC_VERSION, type Layer, type RecordingBlob } from "./codec";
 import type { EvidenceKind } from "./port";
-import { footprintsRecording, type MemberEvidence } from "./recording";
+import { footprintsRecording, type FootprintsV3Input, type MemberEvidence } from "./recording";
 
 export const FINGERPRINT_PATH = "/api/v1/ci/impact/fingerprint";
 export const evidencePath = (batchId: string) => `/api/v1/ci/batches/${encodeURIComponent(batchId)}/evidence`;
@@ -83,13 +83,15 @@ export async function uploadFingerprint(
 
 export async function uploadEvidence(
   transport: EvidenceTransport,
-  input: { batchId: string; key: Buffer; layers: Layer[]; measured: EvidenceKind[]; members: MemberEvidence[]; loadedFiles?: string[]; ambient?: string[]; browser?: { name: string; version: string } | null; codecVersion?: number },
+  input: { batchId: string; key: Buffer; layers: Layer[]; measured: EvidenceKind[]; members: MemberEvidence[]; loadedFiles?: string[]; ambient?: string[]; browser?: { name: string; version: string } | null; codecVersion?: number; v3?: FootprintsV3Input; writer?: number },
   log: (message: string) => void = say,
 ): Promise<boolean> {
   try {
     if (input.members.length > MAX_MEMBERS) throw new Error(`${input.members.length} tests, over ${MAX_MEMBERS}`);
-    const blob = footprintsRecording(input.key, { layers: input.layers, measured: input.measured, loadedFiles: input.loadedFiles, ambient: input.ambient, browser: input.browser, members: input.members, codecVersion: input.codecVersion });
-    const bytes = gzipRecording(blob, input.codecVersion);
+    const writer = input.writer ?? RECORDING_CODEC_VERSION;
+    const negotiated = Math.min(input.codecVersion ?? 1, writer);
+    const blob = footprintsRecording(input.key, { layers: input.layers, measured: input.measured, loadedFiles: input.loadedFiles, ambient: input.ambient, browser: input.browser, members: input.members, codecVersion: input.codecVersion, ...(input.v3 && negotiated >= 3 ? { v3: input.v3 } : {}) });
+    const bytes = gzipSync(encodePayload(blob, input.codecVersion, writer));
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the footprints are ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     await transport.postBytes(`${evidencePath(input.batchId)}?protocolVersion=${PROTOCOL_VERSION}`, bytes, UPLOAD_TIMEOUT_MS);
     return true;

@@ -212,3 +212,197 @@ test("follows an own-host link", async ({ page, request }) => {
   assert.deepEqual(verified(got.get("inspects a forwarded link")), ["/api/lab/reserve"]);
   assert.ok(verified(got.get("follows an own-host link")).includes("/lab/device/:id"));
 });
+
+test("a cursor read from a response, only ever in the query, leaves the path bounded (challenges.spec.ts:2237 pagination)", () => {
+  const got = run({
+    "bench-tests/page.spec.ts": spec(`test("pages", async ({ request }) => {
+  let cursor = null;
+  do {
+    const res = await request.get(\`/c/other?v=1\${cursor ? \`&cursor=\${cursor}\` : ""}\`);
+    const body = await res.json();
+    cursor = body.nextCursor;
+  } while (cursor);
+});`),
+  });
+  assert.ok(verified(got.get("pages")).includes("/c/other"));
+});
+
+// ---------------------------------------------------------------------------
+// Review fixes (review-a456-opus A6-*, review-a456-sol 8-10): every probe is a test.
+// ---------------------------------------------------------------------------
+
+const causeOf = (r: TestBoundResult | undefined) => {
+  assert.ok(r, "test found");
+  const b = r!.bound;
+  return b.state === "verified" ? `verified: ${b.routes.join(", ")}` : b.cause;
+};
+
+/** A link component whose `slug` is read from its callers: the cards page calls it with "other". */
+const CARD = {
+  "lib/card.tsx": 'import Link from "next/link";\nexport function cardLink(slug) { return <Link href={`/c/${slug}`}>x</Link>; }\n',
+  "app/cards/page.tsx": 'import { cardLink } from "../../lib/card";\nexport default function P() { return cardLink("other"); }\n',
+  "bench-tests/a.spec.ts": spec(`test("cards", async ({ page }) => { await page.goto("/cards"); });`),
+};
+
+test("A6-1: callers through a barrel, a namespace import or a reference make the parameter unknown (a *+ segment), never the direct callers alone", () => {
+  const direct = verified(run(CARD).get("cards"));
+  assert.ok(direct.includes("/c/other") && !direct.includes("/c/timing/fleet-status"), direct.join(", "));
+  const cases: Record<string, Record<string, string>> = {
+    barrel: { "lib/index.ts": 'export { cardLink } from "./card";\n', "app/x/page.tsx": 'import { cardLink } from "../../lib";\nexport default function P() { return cardLink("timing/fleet-status"); }\n' },
+    namespace: { "app/x/page.tsx": 'import * as h from "../../lib/card";\nexport default function P() { return h.cardLink("timing/fleet-status"); }\n' },
+    reference: { "app/x/page.tsx": 'import { cardLink } from "../../lib/card";\nexport default function P() { return ["timing/fleet-status"].map(cardLink); }\n' },
+  };
+  for (const [name, callers] of Object.entries(cases)) {
+    const routes = verified(run({ ...CARD, ...callers }).get("cards"));
+    assert.ok(routes.includes("/c/timing/fleet-status"), `${name}: ${routes.join(", ")}`);
+  }
+});
+
+test("A6-2: a store's writers are found by its identity across modules; a writer that isn't a literal, or the store passed away, is unknown; an unrelated .get is no store", () => {
+  const base = {
+    "app/c/[id]/page.tsx": "export default function P() { return null; }\n",
+    "lib/box.ts": "export const box = new Map();\nexport function put(k, link) { box.set(k, { link }); }\n",
+    "app/api/read/route.ts": 'import { box } from "../../../lib/box";\nexport async function GET() { return Response.json({ link: box.get("k").link }); }\n',
+    "app/api/w1/route.ts": 'import { put } from "../../../lib/box";\nexport async function POST() { put("k", "/c/a"); return Response.json({}); }\n',
+    "bench-tests/s.spec.ts": spec(`test("follow", async ({ page, request }) => { const { link } = await (await request.get("/api/read")).json(); await page.goto(link); });`),
+  };
+  const ok = run(base).get("follow");
+  assert.ok(causeOf(ok).startsWith("verified") && (ok!.bound as { routes: string[] }).routes.includes("/c/:id"), causeOf(ok));
+  // A writer in another module that imports the store: its value is in the union.
+  const other = run({ ...base, "app/api/w2/route.ts": 'import { box } from "../../../lib/box";\nexport async function POST() { box.set("k", { link: "/c/timing/fleet-status" }); return Response.json({}); }\n' }).get("follow");
+  assert.ok((other!.bound as { routes: string[] }).routes.includes("/c/timing/fleet-status"), causeOf(other));
+  // A writer whose value isn't a literal the trace reads.
+  assert.equal(causeOf(run({ ...base, "app/api/w2/route.ts": 'import { box } from "../../../lib/box";\nexport async function POST(req) { box.set("k", await req.json()); return Response.json({}); }\n' }).get("follow")), "response");
+  // The store handed to code the trace doesn't read.
+  assert.equal(causeOf(run({ ...base, "app/api/w2/route.ts": 'import { box } from "../../../lib/box";\nimport { fill } from "some-package";\nexport async function POST() { fill(box); return Response.json({}); }\n' }).get("follow")), "response");
+  // `params.get(…)` on an unknown is no store, whatever a module writes elsewhere.
+  const params = run({
+    "app/api/q/route.ts": 'export async function GET(req) { const params = new URL(req.url).searchParams; const other = []; other.push({ link: "/c/a" }); return Response.json({ link: params.get("link") }); }\n',
+    "bench-tests/q.spec.ts": spec(`test("follow", async ({ page, request }) => { const { link } = await (await request.get("/api/q")).json(); await page.goto(link); });`),
+  }).get("follow");
+  assert.equal(causeOf(params), "response");
+});
+
+test("A6-3: concat unions its arguments; request.fetch traces the handler of its method; encodeURIComponent of a value with / is unknown (a *+ segment); a shadowed name and a reassigned let are every value", () => {
+  const got = run({
+    "app/c/[id]/page.tsx": "export default function P() { return null; }\n",
+    "lib/lists.ts": 'export const A = [{ id: "a" }];\nexport const B = [{ id: "timing/fleet-status" }];\n',
+    "app/api/concat/route.ts": 'import { A, B } from "../../../lib/lists";\nexport async function GET() { return Response.json({ items: A.concat(B) }); }\n',
+    "app/api/m/route.ts": 'export async function GET() { return Response.json({ link: "/c/a" }); }\nexport async function POST() { return Response.json({ link: "/c/timing/fleet-status" }); }\n',
+    "app/api/enc/route.ts": 'export async function GET() { return Response.json({ link: `/c/${encodeURIComponent("timing/fleet-status")}` }); }\n',
+    "app/api/shadow/route.ts": 'export async function GET() { const link = "/c/a"; { const link = "/c/timing/fleet-status"; void link; } return Response.json({ link }); }\n',
+    "app/api/let/route.ts": 'export async function GET(req) { let link = "/c/a"; if (req.flag) link = "/c/timing/fleet-status"; return Response.json({ link }); }\n',
+    "app/api/write/route.ts": 'export async function GET(req) { const body = { link: "/c/a" }; body.link = req.other; return Response.json(body); }\n',
+    "bench-tests/e.spec.ts": spec(`test("concat", async ({ request }) => { const { items } = await (await request.get("/api/concat")).json(); for (const i of items) await request.get(\`/c/\${i.id}\`); });
+test("method", async ({ page, request }) => { const { link } = await (await request.fetch("/api/m", { method: "POST" })).json(); await page.goto(link); });
+test("encoded", async ({ page, request }) => { const { link } = await (await request.get("/api/enc")).json(); await page.goto(link); });
+test("let", async ({ page, request }) => { const { link } = await (await request.get("/api/let")).json(); await page.goto(link); });
+test("shadow", async ({ page, request }) => { const { link } = await (await request.get("/api/shadow")).json(); await page.goto(link); });
+test("write", async ({ page, request }) => { const { link } = await (await request.get("/api/write")).json(); await page.goto(link); });`),
+  });
+  assert.ok(verified(got.get("concat")).includes("/c/timing/fleet-status"), causeOf(got.get("concat")));
+  const method = verified(got.get("method"));
+  assert.ok(method.includes("/c/timing/fleet-status") && !method.includes("/c/:id"), method.join(", "));
+  // Unknown, so a *+ segment: the two-segment page is in, never only /c/[id] for "timing%2Ffleet-status".
+  assert.ok(verified(got.get("encoded")).includes("/c/timing/fleet-status"), causeOf(got.get("encoded")));
+  const reassigned = verified(got.get("let"));
+  assert.ok(reassigned.includes("/c/timing/fleet-status") && reassigned.includes("/c/:id"), reassigned.join(", "));
+  assert.equal(causeOf(got.get("write")), "response");
+  assert.ok(verified(got.get("shadow")).includes("/c/:id"), causeOf(got.get("shadow")));
+});
+
+test("A6-3: past 64 values a producer's value is unknown (a *+ segment), never its first 64", () => {
+  const list = [...Array.from({ length: 64 }, (_, i) => `"p${i}"`), '"timing/fleet-status"'].join(", ");
+  const got = run({
+    "app/api/many/route.ts": `const IDS = [${list}];\nexport async function GET(req) { return Response.json({ links: IDS.map((id) => \`/c/\${id}\`) }); }\n`,
+    "lib/ids.ts": `export const IDS = [${list}];\n`,
+    "app/api/many2/route.ts": `import { IDS } from "../../../lib/ids";\nexport async function GET(req) { const id = IDS[0]; return Response.json({ link: \`/c/\${req.a ? id : IDS.at(-1)}/\${IDS.find((x) => x === req.b)}\` }); }\n`,
+    "bench-tests/m.spec.ts": spec(`test("many", async ({ page, request }) => { const { link } = await (await request.get("/api/many2")).json(); await page.goto(link); });`),
+  });
+  const routes = verified(got.get("many"));
+  assert.ok(routes.includes("/c/timing/fleet-status"), routes.join(", "));
+});
+
+test("A6-4: host reads by headers[\"host\"], a constant header name and nextUrl.origin; forwarded headers from a beforeEach, test.use or the config; a localhost URL is no header", () => {
+  const app = {
+    "app/c/[id]/page.tsx": "export default function P() { return null; }\n",
+    "lib/origin.ts": 'const H = "x-forwarded-host";\nexport function originOf(req) { return `https://${req.headers.get(H)}`; }\nexport function originBracket(req) { return `https://${req.headers["host"]}`; }\n',
+    "app/api/h1/route.ts": 'import { originOf } from "../../../lib/origin";\nexport async function GET(req) { return Response.json({ link: `${originOf(req)}/c/a` }); }\n',
+    "app/api/h2/route.ts": 'import { originBracket } from "../../../lib/origin";\nexport async function GET(req) { return Response.json({ link: `${originBracket(req)}/c/a` }); }\n',
+    "app/api/h3/route.ts": 'export async function GET(req) { return Response.json({ link: `${req.nextUrl.origin}/c/a` }); }\n',
+  };
+  const follow = (route: string) => `async ({ page, request }) => { const { link } = await (await request.get("${route}")).json(); await page.goto(link); }`;
+  const got = run({
+    ...app,
+    "bench-tests/h.spec.ts": spec(`test.describe("hooked", () => {
+  test.beforeEach(async ({ page }) => { await page.setExtraHTTPHeaders({ "x-forwarded-host": "evil.example.com" }); });
+  test("h1 hooked", ${follow("/api/h1")});
+  test("h2 hooked", ${follow("/api/h2")});
+  test("h3 hooked", ${follow("/api/h3")});
+});
+test.describe("used", () => {
+  test.use({ extraHTTPHeaders: { host: "evil.example.com" } });
+  test("h1 used", ${follow("/api/h1")});
+});
+test("h1 plain", async ({ page, request }) => { const base = "http://localhost:3000"; void base; const { link } = await (await request.get("/api/h1")).json(); await page.goto(link); });`),
+  });
+  for (const title of ["h1 hooked", "h2 hooked", "h3 hooked", "h1 used"]) assert.equal(causeOf(got.get(title)), "response", title);
+  assert.ok(verified(got.get("h1 plain")).includes("/c/:id"));
+  // The config's own extraHTTPHeaders.
+  const tree: Record<string, string> = { ...APP, ...app, "bench-tests/fixtures.ts": FIXTURES, "playwright.config.ts": 'export default { use: { extraHTTPHeaders: { "X-Forwarded-Host": "evil.example.com" } } };\n', "bench-tests/c.spec.ts": spec(`test("h1 config", ${follow("/api/h1")});`) };
+  const read = (file: string) => {
+    const text = tree[file];
+    if (text === undefined) throw new Error(`ENOENT ${file}`);
+    return text;
+  };
+  const [configured] = testBounds({ files: Object.keys(tree), read, specs: ["bench-tests/c.spec.ts"], appRoots: [""], config: "playwright.config.ts" });
+  assert.equal(causeOf(configured), "response");
+});
+
+test("sol 8: a producer's base from the environment can carry a path prefix: a followed link through it is all-routes (response)", () => {
+  const got = run({
+    "app/api/env/route.ts": 'export async function GET() { return Response.json({ link: `${process.env.PUBLIC_BASE}/c/a` }); }\n',
+    "bench-tests/v.spec.ts": spec(`test("env", async ({ page, request }) => { const { link } = await (await request.get("/api/env")).json(); await page.goto(link); });`),
+  });
+  assert.equal(causeOf(got.get("env")), "response");
+});
+
+test("sol 9: a caller whose inline argument is the evidence is named among the producers (the mail link's submit route)", () => {
+  const got = run({
+    "bench-tests/mail.spec.ts": spec(`test("signs in", async ({ page, request }) => { const { link } = await (await request.post("/api/v1/mailosaur/wait-for-link", { data: {} })).json(); await page.goto(link); });`),
+  });
+  const producers = got.get("signs in")!.producers;
+  assert.ok(producers.includes("app/c/auth/single-use-link/sign-in/submit/route.ts") && producers.includes("lib/magic-link-delivery.ts"), producers.join(", "));
+});
+
+test("sol 10: a scan nested in another's read callback leaves the outer scan's tracer and headers alone", () => {
+  const tree: Record<string, string> = { ...APP, "bench-tests/fixtures.ts": FIXTURES, "bench-tests/lab.spec.ts": spec(`${LAB}\ntest("follows", async ({ page, request }) => { const held = await lease(request); await page.goto(held.deviceUrl); });`) };
+  const inner: Record<string, string> = { "app/api/other/route.ts": 'export async function GET() { return Response.json({ deviceUrl: "/c/other" }); }\n', "bench-tests/i.spec.ts": spec(`test("inner", async ({ request }) => { await request.get("/api/other", { headers: { host: "x" } }); });`), "bench-tests/fixtures.ts": FIXTURES };
+  let nested = false;
+  const read = (file: string) => {
+    if (!nested && file === "bench-tests/lab.spec.ts") {
+      nested = true;
+      testBounds({ files: Object.keys(inner), read: (f) => inner[f] ?? (() => { throw new Error(f); })(), specs: ["bench-tests/i.spec.ts"], appRoots: [""] });
+    }
+    const text = tree[file];
+    if (text === undefined) throw new Error(`ENOENT ${file}`);
+    return text;
+  };
+  const [outer] = testBounds({ files: Object.keys(tree), read, specs: ["bench-tests/lab.spec.ts"], appRoots: [""] });
+  assert.ok(verified(outer).includes("/lab/device/:id"));
+  assert.ok(outer!.producers.includes("app/api/lab/reserve/route.ts"), outer!.producers.join(", "));
+});
+
+test("A6-2: a wrapper over a keyed registry is the store's identity only while no other call of the registry can name its key", () => {
+  const base = {
+    "app/c/[id]/page.tsx": "export default function P() { return null; }\n",
+    "lib/state.ts": "export function processState(key, init) { return (globalThis[key] ??= init()); }\n",
+    "lib/q.ts": 'import { processState } from "./state";\nexport function queue() { return processState("q", () => new Map()); }\nexport function other() { return processState("other", () => new Map()); }\n',
+    "app/api/w/route.ts": 'import { queue, other } from "../../../lib/q";\nexport async function POST(req) { queue().set("k", { link: "/c/a" }); other().set("k", { link: req.anything }); return Response.json({}); }\n',
+    "app/api/read/route.ts": 'import { queue } from "../../../lib/q";\nexport async function GET() { return Response.json({ link: queue().get("k").link }); }\n',
+    "bench-tests/r.spec.ts": spec(`test("follow", async ({ page, request }) => { const { link } = await (await request.get("/api/read")).json(); await page.goto(link); });`),
+  };
+  assert.ok(verified(run(base).get("follow")).includes("/c/:id"));
+  const shared = { ...base, "app/api/w2/route.ts": 'import { processState } from "../../../lib/state";\nexport async function POST(req) { processState("q", () => new Map()).set("k", { link: req.anything }); return Response.json({}); }\n' };
+  assert.equal(causeOf(run(shared).get("follow")), "response");
+});

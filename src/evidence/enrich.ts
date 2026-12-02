@@ -11,7 +11,9 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { exportedClients, requestsIn } from "../reach/adapters/fetch";
+import type ts from "typescript";
+import { exportedClients, fetchedPath, requestsIn } from "../reach/adapters/fetch";
+import { PROVEN_ORIGIN, Producers } from "../footprint/producer-trace";
 import { Resolver } from "../reach/text-graph";
 import { buildInputOf } from "./fingerprint/read-build";
 import { sha16, type Fingerprint } from "./fingerprint/rules";
@@ -20,15 +22,27 @@ import { harnessSources } from "./harness-sources";
 import { factor, type Enrichment } from "./enrich-wire";
 import { routeClosures, type RouteRequests } from "./server/route-closure";
 
+/**
+ * A module id the bundler made, never a repository file: a dependency (Next's templates included,
+ * `?page=…#…` copies too), Turbopack's client-reference proxy, a metadata route entry. Its
+ * failed read says nothing about the app's requests, so it is no requester (review Fable A2
+ * blocking 1). By shape, never by the repository listing alone: that skips `dist`, `build`,
+ * `out` and `coverage`, where a real source would then go unscanned.
+ */
+export const isGeneratedModule = (source: string): boolean => /(?:^|\/)node_modules\/|[?#]|\/__nextjs-internal-proxy\.mjs$|--route-entry\.js$/.test(source);
+
 export function enrichNextDir(
   nextDir: string,
   sourcePrefix: string,
   fingerprint: Fingerprint,
   repoRoot: string,
   suite?: { config: string | null; specs: string[]; globalSetups: string[] },
-  listFiles?: () => string[],
+  walkFiles?: () => string[],
 ): Enrichment {
   const started = Date.now();
+  // One walk of the repository for the consumers and the suite (review Fable A2 #10).
+  let listed: string[] | undefined;
+  const listFiles = walkFiles ? () => (listed ??= walkFiles()) : undefined;
   const fromRepo = (file: string) => readFileSync(path.join(repoRoot, ...file.split("/")), "utf8");
   const parsed = new Map<string, RouteRequests | null>();
   // Clients other modules made, by the names a source imports them under (review sol P1-1).
@@ -57,11 +71,29 @@ export function enrichNextDir(
     }
     return out;
   };
+  // Addresses built by a function, read through the producer trace (BUILD-PLAN §10, Fable A2 blocking 3).
+  let producers: Producers | undefined;
+  const tracedPaths = (source: string, address: ts.Expression): string[] | null => {
+    if (!listFiles) return null;
+    producers ??= new Producers({ files: listFiles(), read: fromRepo });
+    const values = producers.evaluate(address, producers.contextIn(source, address));
+    if (values.length === 0 || !values.every((v) => v.kind === "str")) return null;
+    const out: string[] = [];
+    for (const v of values as Array<{ text: string }>) {
+      // Only an own-host path: from `/`, or after a proven origin. A leading value that isn't one could be any host.
+      const text = v.text.replace(PROVEN_ORIGIN, "");
+      if (!text.startsWith("/")) return null;
+      const fetched = fetchedPath(text);
+      if (!fetched) return null;
+      out.push(fetched.path);
+    }
+    return out;
+  };
   const names = new Set<string>();
   const wholeEnv: string[] = [];
   // Each closure source once, read on demand: its own requests, and its environment names when it runs on the server.
   const requestsFor = (source: string, server: boolean): RouteRequests | undefined => {
-    if (!/\.(?:[cm]?[jt]sx?)$/.test(source) || source.startsWith("[")) return undefined;
+    if (!/\.(?:[cm]?[jt]sx?)$/.test(source) || source.startsWith("[") || isGeneratedModule(source)) return undefined;
     let got = parsed.get(source);
     if (got === undefined) {
       let text: string | null = null;
@@ -74,13 +106,13 @@ export function enrichNextDir(
       if (text === null) got = { paths: [], opaque: true };
       else {
         try {
-          got = requestsIn(source, text, importedClients(source, text));
+          got = requestsIn(source, text, importedClients(source, text), (address) => tracedPaths(source, address));
         } catch {
           // A source the parser can't take could request anything.
           got = { paths: [], opaque: true };
         }
         if (server) {
-          const env = envNamesIn(text);
+          const env = envNamesIn(text, source);
           for (const name of env.names) names.add(name);
           if (env.dynamic) wholeEnv.push(source);
         }

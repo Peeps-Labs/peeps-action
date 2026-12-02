@@ -460,10 +460,34 @@ test("the HAR's physical requests: one per own-host entry, repeats kept, the que
     "0-trace.trace": { text: '{"type":"before","method":"goto","params":{"url":"https://app.example.com/a"}}' },
   });
   const footprint = footprintFromTrace([file], app);
-  assert.deepEqual(footprint.requests, [{ path: "/a" }, { path: "/a" }, { path: "/api/trpc/a.list,b.get" }, { path: "/_next/static/chunks/app.js" }]);
+  assert.deepEqual(footprint.requests, [{ path: "/a", method: "GET" }, { path: "/a", method: "GET" }, { path: "/api/trpc/a.list,b.get", method: "GET" }, { path: "/_next/static/chunks/app.js", method: "GET" }]);
   // The paths, and what a test_end sends, are as before: the requests never leave.
   assert.deepEqual(footprint, { paths: ["/a", "/api/trpc/a.list", "/api/trpc/b.get"], complete: true });
   const sent = sentFootprint(footprint, [], { retry: 0, repeatEachIndex: 0, repeatEach: 1, hiddenRequests: false });
   assert.equal("requests" in sent, false);
   assert.equal(JSON.stringify(footprint).includes("requests"), false);
+});
+
+test("physical requests the way Playwright 1.63's trace marks them: routed and aborted left out, a cache hit (transfer 0) flagged, the method kept, another port not ours, next/image's own-host url kept (review opus A4-5/5b, sol 14)", async (t) => {
+  const entry = (url: string, extra: Record<string, unknown> = {}, response: Record<string, unknown> = { _transferSize: 512 }) =>
+    JSON.stringify({ type: "resource-snapshot", snapshot: { request: { url, method: (extra.method as string) ?? "GET" }, response: { status: 200, content: {}, ...response }, ...extra } });
+  const file = await traceFile(t, {
+    "0-trace.network": {
+      text: [
+        entry("https://app.example.com/a"),
+        entry("https://app.example.com/api/save", { method: "POST" }),
+        entry("https://app.example.com/mocked", { _wasFulfilled: true }),
+        entry("https://app.example.com/blocked", { _wasAborted: true }),
+        entry("https://app.example.com/cached.js", {}, { _transferSize: 0 }),
+        entry("https://app.example.com:4000/other-service"),
+        entry("https://app.example.com/_next/image?url=%2Fapi%2Fphoto&w=64&q=75"),
+      ].join("\n"),
+    },
+  });
+  assert.deepEqual(footprintFromTrace([file], app).requests, [
+    { path: "/a", method: "GET" },
+    { path: "/api/save", method: "POST" },
+    { path: "/cached.js", method: "GET", cached: true },
+    { path: "/_next/image?url=/api/photo", method: "GET" },
+  ]);
 });

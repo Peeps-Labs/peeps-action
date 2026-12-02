@@ -6,7 +6,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { enrichNextDir } from "../evidence/enrich";
-import { appGraph, testBounds } from "../footprint/test-bound";
+import { testBoundsWithRoutes } from "../footprint/test-bound";
 import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
 import { fromWire, type WireFingerprint } from "../evidence/fingerprint/wire";
 import { toWire } from "../evidence/fingerprint/wire";
@@ -19,7 +19,7 @@ type Input =
   | { kind: "testSources"; root: string; specs: string[]; globalSetups: string[]; deadlineMs: number }
   | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string }
   /** PQA-3201 A4: what each test can observe (A5, A6), and every route, for attribution. */
-  | { kind: "testBounds"; root: string; specs: string[]; appRoots: string[] }
+  | { kind: "testBounds"; root: string; specs: string[]; appRoots: string[]; files?: string[]; globalSetups?: string[]; config?: string; hooksUnread?: boolean }
   | {
       /** PQA-3201 A2: the v3 enrichment, in its own process after the fingerprint (`evidence/enrich.ts`). */
       kind: "enrich";
@@ -56,9 +56,9 @@ if (input.kind === "fingerprint") {
   const repoRoot = input.repoRoot;
   process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}))));
 } else if (input.kind === "testBounds") {
-  const files = listFiles(input.root, () => {});
-  const tree = { files, read, specs: input.specs, appRoots: input.appRoots };
-  process.stdout.write(JSON.stringify({ results: testBounds(tree), routes: appGraph(tree).map((r) => r.pattern) }));
+  // The tracked tree only: an untracked file the run left behind is no part of what was tested.
+  const files = input.files ?? listFiles(input.root, () => {});
+  process.stdout.write(JSON.stringify(testBoundsWithRoutes({ files, read, specs: input.specs, appRoots: input.appRoots, globalSetups: input.globalSetups, config: input.config, hooksUnread: input.hooksUnread })));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

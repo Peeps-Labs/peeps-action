@@ -1409,9 +1409,6 @@ function peepsTransport(peepsUrl, token) {
     postJson: (path25, body, timeoutMs) => send(path25, JSON.stringify(body), "application/json", timeoutMs)
   };
 }
-function gzipRecording(blob, codecVersion) {
-  return (0, import_node_zlib.gzipSync)(encodePayload(blob, codecVersion));
-}
 var say = (message) => console.log(`[peeps] ${message}`);
 async function uploadFingerprint(transport, input2, log = say) {
   try {
@@ -1434,8 +1431,10 @@ async function uploadFingerprint(transport, input2, log = say) {
 async function uploadEvidence(transport, input2, log = say) {
   try {
     if (input2.members.length > MAX_MEMBERS) throw new Error(`${input2.members.length} tests, over ${MAX_MEMBERS}`);
-    const blob = footprintsRecording(input2.key, { layers: input2.layers, measured: input2.measured, loadedFiles: input2.loadedFiles, ambient: input2.ambient, browser: input2.browser, members: input2.members, codecVersion: input2.codecVersion });
-    const bytes = gzipRecording(blob, input2.codecVersion);
+    const writer = input2.writer ?? RECORDING_CODEC_VERSION;
+    const negotiated = Math.min(input2.codecVersion ?? 1, writer);
+    const blob = footprintsRecording(input2.key, { layers: input2.layers, measured: input2.measured, loadedFiles: input2.loadedFiles, ambient: input2.ambient, browser: input2.browser, members: input2.members, codecVersion: input2.codecVersion, ...input2.v3 && negotiated >= 3 ? { v3: input2.v3 } : {} });
+    const bytes = (0, import_node_zlib.gzipSync)(encodePayload(blob, input2.codecVersion, writer));
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the footprints are ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     await transport.postBytes(`${evidencePath(input2.batchId)}?protocolVersion=${PROTOCOL_VERSION}`, bytes, UPLOAD_TIMEOUT_MS);
     return true;
@@ -1457,9 +1456,16 @@ function harnessInputOf(job, enriched, read) {
       fixtures = "unreadable";
     }
   }
-  const whole = enriched.wholeEnv.length > 0 || (sources?.dynamic.length ?? 0) > 0;
-  const env = sources && !sources.unreadable && !whole ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
+  const env = sources && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
+}
+function realOf(file) {
+  try {
+    return (0, import_node_fs3.realpathSync)(file);
+  } catch {
+    const parent = import_node_path7.default.dirname(file);
+    return parent === file ? file : import_node_path7.default.join(realOf(parent), import_node_path7.default.basename(file));
+  }
 }
 var FINGERPRINT_BUDGET_MS = 9e4;
 var ENRICH_BUDGET_MS = 6e4;
@@ -1521,7 +1527,7 @@ async function prepareImpact(input2, log = say2) {
     try {
       const repoRoot = (0, import_node_fs3.realpathSync)((await input2.repository.git("rev-parse", "--show-toplevel")).trim());
       repoRootAbs = repoRoot;
-      const rel = (file) => import_node_path7.default.relative(repoRoot, file).split(import_node_path7.default.sep).join("/");
+      const rel = (file) => import_node_path7.default.relative(repoRoot, realOf(file)).split(import_node_path7.default.sep).join("/");
       const suite = input2.harness ? { config: input2.harness.suite.config === null ? null : rel(input2.harness.suite.config), specs: input2.harness.suite.specs.map(rel), globalSetups: input2.harness.suite.globalSetups.map(rel) } : void 0;
       enriched = await (input2.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...suite ? { suite } : {} });
     } catch {
@@ -1533,8 +1539,8 @@ async function prepareImpact(input2, log = say2) {
       const result = c.admission.includes("middleware") || c.admission.includes("proxy") ? ` (${c.admission.join(", ")}: no closures)` : c.closureBudgetExceeded ? " (over budget: no closures)" : c.admission.length > 0 ? ` (admission: ${c.admission.join(", ")})` : "";
       log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
       if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
-      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: the environment can't be bound`);
-      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic[0]}: the environment can't be bound`);
+      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: those reads aren't bound`);
+      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic.length} file(s), such as ${enriched.harness.dynamic[0]}: those reads aren't bound`);
     }
   }
   const harnessInput = input2.harness && enriched ? { ...harnessInputOf(input2.harness, enriched, (file) => (0, import_node_fs3.readFileSync)(import_node_path7.default.join(repoRootAbs, ...file.split("/")), "utf8")), matrix: { ...input2.harness.matrix, leg: input2.leg } } : null;
@@ -1666,63 +1672,92 @@ function surfaceMeetsFetched(surface, fetched) {
 // src/evidence/server/attribution.ts
 var ATTRIBUTION_BUDGET = 5e5;
 var NEXT_DATA = /^\/_next\/data\/([^/]+)\/(.*)\.json$/;
-function pageOf(path25, buildId, staticAssets) {
-  if (staticAssets.has(path25) || path25.startsWith("/_next/static/") || path25 === "/_next/image") return "static";
-  const data = NEXT_DATA.exec(path25);
-  if (data) return data[1] === buildId ? data[2] === "index" ? "/" : `/${data[2]}` : null;
-  if (path25 === "/_next" || path25.startsWith("/_next/")) return null;
-  return path25;
+var METADATA = /^\/(?:favicon\.ico|robots\.txt|sitemap(?:-\d+)?\.xml|manifest\.(?:json|webmanifest)|(?:apple-)?icon[^/]*\.(?:png|jpe?g|ico|svg)|(?:opengraph|twitter)-image[^/]*\.(?:png|jpe?g|gif))$/;
+function normalisePath(path25) {
+  const [bare, query] = path25.split("?", 2);
+  const p = bare.length > 1 ? bare.replace(/\/+$/, "") : bare;
+  if (p === "/_next/image" && query !== void 0) {
+    const url = new URLSearchParams(query).get("url");
+    return url && url.startsWith("/") && !url.startsWith("//") ? `${p}?url=${url}` : p;
+  }
+  return p;
 }
-var covers = (bound, page) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
 function attribute(input2) {
   const budget = input2.budget ?? ATTRIBUTION_BUDGET;
   let spent = 0;
+  let stopped = false;
+  const over = () => {
+    if (!stopped && (spent > budget || spent % 1024 === 0 && input2.shouldStop?.() === true)) stopped = true;
+    return stopped;
+  };
   let qualification = { cause: null, run: null, route: null };
   const refuse = (cause, run = null, route = null) => {
     if (qualification.cause === null) qualification = { cause, run, route };
   };
+  const base = input2.basePath && input2.basePath !== "/" ? input2.basePath.replace(/\/+$/, "") : "";
+  const knownRoute = (page) => input2.routes.find((r) => surfaceMeetsFetched(r, page));
+  const pageOf = (raw) => {
+    let path25 = normalisePath(raw);
+    if (base && (path25 === base || path25.startsWith(`${base}/`))) path25 = path25.slice(base.length) || "/";
+    if (path25.startsWith("/_next/image?url=")) return normalisePath(path25.slice("/_next/image?url=".length));
+    if (path25 === "/_next/image" || path25.startsWith("/_next/static/") || input2.staticAssets.has(path25) || input2.publicFiles?.has(path25)) return "static";
+    if (METADATA.test(path25) && !knownRoute(path25)) return "static";
+    const data = NEXT_DATA.exec(path25);
+    if (data) return data[1] === input2.buildId ? data[2] === "index" ? "/" : `/${data[2]}` : null;
+    if (path25 === "/_next" || path25.startsWith("/_next/")) return null;
+    return path25;
+  };
+  const covers = (bound, page) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
+  const key = (method, path25) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path25)}`;
   const invocations = [];
   for (const invocation of input2.invocations) {
+    if (stopped) break;
     const runs = [...new Set(invocation.attempts.map((a) => a.run))].sort();
     if (invocation.buildChanged) refuse("build_changed");
     if (invocation.log.state === "request_log_lost") refuse("request_log_lost");
     if (invocation.log.state === "transport_uncounted") refuse("transport_uncounted");
     const seen = /* @__PURE__ */ new Map();
     for (const attempt of [...invocation.attempts].sort((a, b) => a.run < b.run ? -1 : a.run > b.run ? 1 : a.retry - b.retry)) {
+      if (!attempt.complete) refuse("exact_base_incomplete", attempt.run);
       for (const request of attempt.requests) {
-        if (++spent > budget) refuse("closure_over_budget");
+        ++spent;
+        if (over()) break;
         if (request.cached) continue;
-        seen.set(request.path, (seen.get(request.path) ?? 0) + 1);
-        const page = pageOf(request.path, input2.buildId, input2.staticAssets);
+        const k = key(request.method, request.path);
+        seen.set(k, (seen.get(k) ?? 0) + 1);
+        const page = pageOf(request.path);
         if (page === "static") continue;
-        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, request.path);
+        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
       }
     }
     const served2 = /* @__PURE__ */ new Map();
     for (const l of invocation.log.lines) {
-      if (++spent > budget) refuse("closure_over_budget");
-      served2.set(l.path, (served2.get(l.path) ?? 0) + 1);
+      ++spent;
+      if (over()) break;
+      const k = key(l.method, l.path);
+      served2.set(k, (served2.get(k) ?? 0) + 1);
     }
     const excess = /* @__PURE__ */ new Set();
     let servedUnexplained = false;
-    if (invocation.log.state === "ok") {
-      for (const [path25, count] of seen) {
-        if ((served2.get(path25) ?? 0) < count) refuse("served_unexplained", null, path25);
+    if (invocation.log.state === "ok" && !stopped) {
+      for (const [k, count] of seen) {
+        if ((served2.get(k) ?? 0) < count) refuse("served_unexplained", null, k.slice(k.indexOf(" ") + 1));
       }
-      for (const [path25, count] of served2) {
-        if (count <= (seen.get(path25) ?? 0)) continue;
-        const page = pageOf(path25, input2.buildId, input2.staticAssets);
+      for (const [k, count] of served2) {
+        if (count <= (seen.get(k) ?? 0)) continue;
+        const page = pageOf(k.slice(k.indexOf(" ") + 1));
         if (page === "static") continue;
-        const route = page === null ? null : input2.routes.find((r) => surfaceMeetsFetched(r, page));
-        if (page !== null && route && invocation.attempts.some((a) => covers(a.bound, page))) excess.add(route);
+        const route = page === null ? void 0 : knownRoute(page);
+        if (route) excess.add(route);
         else {
           servedUnexplained = true;
-          refuse("served_unexplained", null, path25);
+          refuse("served_unexplained", null, page ?? k.slice(k.indexOf(" ") + 1));
         }
       }
     }
     invocations.push({ runs, excess: [...excess].sort(), servedUnexplained });
   }
+  if (stopped) refuse("closure_over_budget");
   return { qualification, invocations };
 }
 var LOST = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
@@ -1739,17 +1774,20 @@ function attributionInputOf(gathered) {
         attempts: gathered.records.filter((record) => tests.has(record.testId)).map((record) => ({
           run: record.runId,
           retry: record.retry,
-          bound: gathered.bounds.get(record.testId) ?? { state: "all_routes", cause: "address" },
-          requests: record.har?.requests ?? []
+          bound: gathered.boundFor(record) ?? { state: "all_routes", cause: "address" },
+          requests: record.har?.requests ?? [],
+          // No HAR, a partial one, or one with no physical requests read: the check can't pass on it.
+          complete: record.har !== null && record.har.complete !== false && record.har.requests !== void 0
         }))
       };
     })
   };
 }
-function attributionLines(result) {
+function attributionLines(result, routes = []) {
+  const shown = (path25) => routes.find((r) => surfaceMeetsFetched(r, path25)) ?? path25.split("/").map((seg) => /\d|^.{25,}$/.test(seg) ? ":id" : seg).join("/");
   const lines = result.invocations.map((invocation, i) => `invocation ${i + 1}: excess ${invocation.excess.length > 0 ? invocation.excess.join(", ") : "none"}, served unexplained: ${invocation.servedUnexplained ? "yes" : "no"}`);
   const { cause, run, route } = result.qualification;
-  lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${route}` : ""}`);
+  lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${shown(route)}` : ""}`);
   return lines;
 }
 
@@ -2334,6 +2372,7 @@ function settleBuildDir(dir, snapshot) {
     if (before === void 0) created.push(file);
     else if (before !== stamp) changed.push(file);
   }
+  for (const file of snapshot.keys()) if (!now.has(file)) changed.push(file);
   for (const file of created) (0, import_node_fs5.rmSync)(import_node_path11.default.join(dir, file), { force: true });
   return { created: created.sort(), changed: changed.sort() };
 }
@@ -2704,6 +2743,7 @@ async function recordServer(input2) {
   let deferred = () => {
     const coverage = ambientRun.read();
     served("ambient", coverage);
+    ambientInvocation.log = coverage.requests ?? null;
     ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say4(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
@@ -2713,7 +2753,8 @@ async function recordServer(input2) {
     work?.();
   };
   const byTest = /* @__PURE__ */ new Map();
-  const invocations = [];
+  const ambientInvocation = { log: null, tests: [], buildChanged: ambientRun.rewrote };
+  const invocations = [ambientInvocation];
   const counts = () => {
     const out = /* @__PURE__ */ new Map();
     for (const { testId, file } of input2.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });
@@ -3072,7 +3113,9 @@ async function runReport(env, peeps) {
     const planned = recorded && recorded.length > 0 ? serverPlanOf(env, recorded, rootDirAbs, testFilesOf(list), list.config.shard) : null;
     const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
     if (earlyAmbient && !server) await earlyAmbient;
-    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, bounds: () => boundsOf(env, list, rootDirAbs, specFiles) } } : {};
+    const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
+    const bounds = wantsV3 ? boundsOf(env, specFiles, list) : void 0;
+    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {} } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
     console.log(
@@ -3159,7 +3202,7 @@ async function executeAndReport(env, peeps, input2) {
   if (input2.narrowed) plan.narrowed = true;
   if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
   const evidence = input2.impact ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
-  if (evidence) plan.evidence = { dir: evidence.dir };
+  if (evidence) plan.evidence = { dir: evidence.dir, ...input2.impact?.bounds ? { physical: true } : {} };
   await (0, import_promises10.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
   try {
@@ -3221,37 +3264,52 @@ async function executeAndReport(env, peeps, input2) {
 }
 var MAX_RECEIPTS = 16;
 var BOUNDS_BUDGET_MS = 2e4;
-async function boundsOf(env, list, rootDirAbs, specFiles) {
-  const appRoot = import_node_path16.default.relative(env.workspace, env.workingDirectory).split(import_node_path16.default.sep).join("/");
-  const answer = await runBundled(
-    import_node_path16.default.join(__dirname, "reach.js"),
-    { kind: "testBounds", root: env.workspace, specs: specFiles, appRoots: [appRoot === "." ? "" : appRoot] },
-    BOUNDS_BUDGET_MS
-  ).catch(() => null);
-  if (!answer || answer === "timeout") return null;
-  const ids = /* @__PURE__ */ new Map();
-  const walk3 = (suite) => {
-    for (const spec of suite.specs ?? []) {
-      if (!spec.id) continue;
-      const key = `${import_node_path16.default.relative(env.workspace, import_node_path16.default.join(rootDirAbs, spec.file)).split(import_node_path16.default.sep).join("/")}:${spec.line}`;
-      ids.set(key, [...ids.get(key) ?? [], spec.id]);
-    }
-    for (const child of suite.suites ?? []) walk3(child);
+function unionBounds(results) {
+  const out = /* @__PURE__ */ new Map();
+  for (const r of results) {
+    const key = `${r.file}:${r.line}`;
+    const had = out.get(key);
+    const producers = [.../* @__PURE__ */ new Set([...had?.producers ?? [], ...r.producers ?? []])].sort();
+    if (!had) out.set(key, { bound: r.bound, producers });
+    else if (had.bound.state !== "verified") out.set(key, { bound: had.bound, producers });
+    else if (r.bound.state !== "verified") out.set(key, { bound: r.bound, producers });
+    else out.set(key, { bound: { state: "verified", routes: [.../* @__PURE__ */ new Set([...had.bound.routes, ...r.bound.routes])].sort() }, producers });
+  }
+  return out;
+}
+function boundsRequestOf(env, specFiles, list, files) {
+  const rel = (file) => import_node_path16.default.relative(env.workspace, file).split(import_node_path16.default.sep).join("/");
+  const appRoot = rel(env.workingDirectory);
+  const hooks = [...list.config.globalSetups ?? [], ...list.config.globalTeardowns ?? []];
+  return {
+    kind: "testBounds",
+    root: env.workspace,
+    specs: specFiles,
+    appRoots: [appRoot === "" || appRoot === "." ? "" : appRoot],
+    files,
+    globalSetups: hooks.map(rel),
+    // Hooks the --list couldn't list while the config names one: what they do is unknown.
+    ...list.config.globalSetups === void 0 && (list.config.globalSetup || list.config.globalTeardown) ? { hooksUnread: true } : {},
+    ...list.config.configFile ? { config: rel(list.config.configFile) } : {}
   };
-  for (const suite of list.suites) walk3(suite);
-  const bounds = /* @__PURE__ */ new Map();
-  for (const result of answer.results) for (const id of ids.get(`${result.file}:${result.line}`) ?? []) bounds.set(id, result.bound);
-  return { bounds, routes: answer.routes };
+}
+async function boundsOf(env, specFiles, list) {
+  const files = await localRepository(env.workspace).then((repo) => repo.git("ls-files", "-z")).then((out) => out.split("\0").filter(Boolean)).catch(() => null);
+  if (!files) return null;
+  const answer = await runBundled(import_node_path16.default.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
+  if (!answer || answer === "timeout") return null;
+  return { byLocation: unionBounds(answer.results), routes: answer.routes };
 }
 async function recordEvidence(env, peeps, impact, scratch, collected, server) {
   const records = scratch.read("att-");
   const coverage = scratch.read("cov-");
   const contexts = scratch.read("ctx-");
   const taints = scratch.read("taint-");
-  if (server?.invocations && impact.bounds && impact.projects.some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3)) {
+  let attributed = null;
+  if (server?.invocations && impact.bounds) {
     const started = Date.now();
-    const got = await impact.bounds();
-    if (!got) console.log("[peeps] attribution: the tests' bounds couldn't be read in time");
+    const got = await impact.bounds;
+    if (!got) console.log("[peeps] attribution: the tests' bounds couldn't be read in time, so these footprints stay at version 2");
     else {
       const staticAssets = new Set([...impact.fingerprint.scripts.keys(), ...impact.fingerprint.sheets.keys()].filter((f) => f.startsWith("static/")).map((f) => `/_next/${f}`));
       let buildId = "";
@@ -3260,9 +3318,15 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       } catch {
         buildId = "";
       }
-      const result = attribute(attributionInputOf({ invocations: server.invocations, records, bounds: got.bounds, routes: got.routes, staticAssets, buildId }));
-      for (const line of attributionLines(result)) console.log(`[peeps] ${line}`);
+      const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path16.default.relative(env.workspace, record.file).split(import_node_path16.default.sep).join("/")}:${record.line}`) : void 0;
+      const deadline = Date.now() + 5e3;
+      const result = attribute({
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId }),
+        shouldStop: () => Date.now() > deadline
+      });
+      for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
       console.log(`[peeps] attribution took ${Date.now() - started} ms`);
+      attributed = { result, bounds: got, locate };
     }
   }
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
@@ -3298,10 +3362,25 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       ambient: job.ambient,
       browser: job.browser,
       codecVersion: project.collect.codecVersion,
-      members: job.members
+      members: job.members,
+      // A4's part of version 3: each member's bound and producers, the invocations and the
+      // verdict, refusal included (review sol 17). The rest (A7, A9, A11) completes it; until
+      // then the composer writes version 2.
+      ...attributed ? { v3: v3PartsOf(own, attributed) } : {}
     });
     if (ok) console.log(`[peeps] recorded what ${job.members.length} test(s) ran`);
   }
+}
+function v3PartsOf(records, attributed) {
+  const bounds = /* @__PURE__ */ new Map();
+  const producers = /* @__PURE__ */ new Map();
+  for (const record of records) {
+    const found = attributed.locate(record);
+    bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
+    producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
+  }
+  const { cause, run } = attributed.result.qualification;
+  return { bounds, producers, isolation: /* @__PURE__ */ new Map(), effects: /* @__PURE__ */ new Map(), invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
 }
 async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation) {
   const reporterPath = import_node_path16.default.join(__dirname, "reporter.js");

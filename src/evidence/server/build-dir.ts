@@ -4,7 +4,8 @@
  * later run's app would serve them without running the code that made them, and that
  * code would be missing from its footprint (PQA-3201 PR 3). So after each run, what it
  * created is removed; a file it rewrote can't be put back, and every later run then
- * reads partial. A file it removed serves nothing, so it's harmless.
+ * reads partial. A file it removed is a change too: a prerendered page gone renders another
+ * way (review sol 13).
  */
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -45,6 +46,7 @@ export function settleBuildDir(dir: string, snapshot: BuildSnapshot): { created:
     if (before === undefined) created.push(file);
     else if (before !== stamp) changed.push(file);
   }
+  for (const file of snapshot.keys()) if (!now.has(file)) changed.push(file);
   for (const file of created) rmSync(path.join(dir, file), { force: true });
   return { created: created.sort(), changed: changed.sort() };
 }
