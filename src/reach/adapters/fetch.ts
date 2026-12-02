@@ -34,7 +34,11 @@ interface Marks {
  * counts too (an extra edge only widens); one with an unread address is left out unless `x`
  * is a known client, as the reach leaves a binding it can't prove is one.
  */
-export function requestsIn(file: string, text: string, importedClients: ReadonlySet<string> = new Set()): { paths: string[]; opaque: boolean } {
+/**
+ * `resolve`: the paths an address the syntax alone can't read can only be, or null (the
+ * scanner's producer trace: `fetch(ownHost("/api/health"))`, BUILD-PLAN §10).
+ */
+export function requestsIn(file: string, text: string, importedClients: ReadonlySet<string> = new Set(), resolve?: (address: ts.Expression) => string[] | null): { paths: string[]; opaque: boolean } {
   const paths = new Set<string>();
   let opaque = false;
   if (!MENTIONS_REQUEST.test(text)) return { paths: [], opaque };
@@ -56,7 +60,11 @@ export function requestsIn(file: string, text: string, importedClients: Readonly
         const client = request.direct || (request.root !== undefined && clients.has(request.root));
         const path = pathOf(node);
         if (path !== null) paths.add(path.path);
-        else if (client) opaque = true;
+        else if (client) {
+          const traced = node.arguments[0] && resolve ? resolve(node.arguments[0]) : null;
+          if (traced === null) opaque = true;
+          else for (const p of traced) paths.add(p);
+        }
       }
     }
     ts.forEachChild(node, visit);

@@ -34,7 +34,7 @@ import { nextEntry } from "../reach/adapters/next";
 import { surfaceMeetsFetched } from "../reach/match";
 import { Resolver } from "../reach/text-graph";
 import type { AllRoutesCause, TestBound } from "../evidence/server/bound-types";
-import { Producers, type PValue } from "./producer-trace";
+import { PROVEN_ORIGIN, Producers, type PValue } from "./producer-trace";
 
 export interface TestBoundInput {
   /** Tracked files, repo-relative. */
@@ -206,12 +206,6 @@ function appPaths(node: ts.Expression | undefined): string[] | null {
   return address === null ? null : pathsOfAddress(address);
 }
 
-/**
- * A proven origin: `${origin}` (a URL's or request's `.origin`), or a scheme and host however
- * built (`${proto}://${host}`, `${url.protocol}//${host}`, `https://h`). A leading value without `://` is not one: it can
- * carry a path prefix (`${process.env.PUBLIC_BASE}/a`, review sol 8).
- */
-const PROVEN_ORIGIN = /^(?:\$\{origin\}|(?:\$\{x\}:?|[a-zA-Z][\w+.-]*:)\/\/[^/]*)+(?=\/|$)/;
 
 function pathsOfAddress(address: string): string[] | null {
   const proven = address.replace(PROVEN_ORIGIN, "");

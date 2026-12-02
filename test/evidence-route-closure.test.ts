@@ -507,3 +507,25 @@ test("the enrichment walks the repository listing once, for consumers and the su
   enrichNextDir(next, "", fingerprintNextDir(next, ""), repo, { config: null, specs: [], globalSetups: [] }, () => ((walks += 1), ["src/app/api/items/route.ts"]));
   assert.equal(walks, 1);
 });
+
+test("a request through a one-argument passthrough (fetch(ownHost(\"/sso\"))) is a consumer edge, not opaque; a computed base stays opaque (BUILD-PLAN §10, Fable A2 blocking 3)", () => {
+  const { writeFileSync, mkdirSync } = require("node:fs") as typeof import("node:fs");
+  const nodePath = require("node:path") as typeof import("node:path");
+  const { enrichNextDir } = require("../src/evidence/enrich") as typeof import("../src/evidence/enrich");
+  const { fingerprintNextDir } = require("../src/evidence/fingerprint/read-build") as typeof import("../src/evidence/fingerprint/read-build");
+  const { unfactor } = require("../src/evidence/enrich-wire") as typeof import("../src/evidence/enrich-wire");
+  const listing = (repo: string) => () => require("node:child_process").execSync("find . -type f -not -path './.next/*'", { cwd: repo }).toString().trim().split("\n").map((f: string) => f.slice(2));
+  const relay = (route: string, helper: string) => {
+    const { repo, next } = onDisk(build(), (source) => /node_modules\//.test(source));
+    writeFileSync(nodePath.join(repo, "src/app/api/items/route.ts"), route);
+    mkdirSync(nodePath.join(repo, "src/lib"), { recursive: true });
+    writeFileSync(nodePath.join(repo, "src/lib/own-host.ts"), helper);
+    return unfactor(enrichNextDir(next, "", fingerprintNextDir(next, ""), repo, undefined, listing(repo)).closures);
+  };
+  const route = 'import { ownHost } from "../../../lib/own-host";\nexport async function GET() { return fetch(ownHost("/sso")); }\n';
+  const literal = relay(route, "const PORT = process.env.PORT ?? 3000;\nexport function ownHost(path) { return `http://127.0.0.1:${PORT}${path}`; }\n");
+  assert.deepEqual(literal.routes.find((r) => r.id === "route:/sso")!.consumers, ["route:/api/items"]);
+  assert.deepEqual(literal.routes.find((r) => r.id === "route:/api/items")!.flags, []);
+  const computed = relay(route, "export function ownHost(path) { return `${process.env.BASE}${path}`; }\n");
+  assert.deepEqual(computed.routes.find((r) => r.id === "route:/api/items")!.flags, ["opaque_dispatch"]);
+});
