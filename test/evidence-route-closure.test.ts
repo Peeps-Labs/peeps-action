@@ -460,3 +460,43 @@ test("a traced workspace file outside the app directory keeps its repository pat
   assert.ok(api.closure.includes("file:packages/ui/x.json"), api.closure.join(", "));
   assert.ok(!api.closure.some((id) => id.includes("outside.ts") || id.includes("..")), api.closure.join(", "));
 });
+
+test("the committed dist/reach.js answers kind enrich as the job drives it: fingerprint, then enrichment over the fingerprint file (Fable A2 #14)", async () => {
+  const nodePath = require("node:path") as typeof import("node:path");
+  const { writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const { runBundled } = require("../src/reach/process") as typeof import("../src/reach/process");
+  const { toWire, fromWire } = require("../src/evidence/fingerprint/wire") as typeof import("../src/evidence/fingerprint/wire");
+  const { enrichNextDir } = require("../src/evidence/enrich") as typeof import("../src/evidence/enrich");
+  const files = build();
+  const { repo, next } = onDisk(files, (source) => /node_modules\//.test(source));
+  const scanner = nodePath.join(__dirname, "../dist/reach.js");
+  const wire = await runBundled<import("../src/evidence/fingerprint/wire").WireFingerprint>(scanner, { kind: "fingerprint", root: next, nextDir: next, sourcePrefix: "" }, 60_000);
+  assert.ok(wire && wire !== "timeout");
+  const fingerprintFile = nodePath.join(repo, "fingerprint.json");
+  writeFileSync(fingerprintFile, JSON.stringify(wire));
+  const answer = await runBundled<import("../src/evidence/enrich-wire").Enrichment>(scanner, { kind: "enrich", root: next, nextDir: next, sourcePrefix: "", fingerprintFile, repoRoot: repo }, 60_000);
+  assert.ok(answer && answer !== "timeout");
+  const inProcess = enrichNextDir(next, "", fromWire(JSON.parse(JSON.stringify(toWire(fromWire(wire))))), repo);
+  assert.deepEqual({ ...answer, ms: 0 }, JSON.parse(JSON.stringify({ ...inProcess, ms: 0 })));
+  assert.ok(answer.closures.routes.length >= 3);
+});
+
+test("a client chunk shared by many routes is read once, not once per route (Fable A2 #10)", () => {
+  const files = build((f) => f.set("server/app/w/page_client-reference-manifest.js", f.get("server/app/sso/page_client-reference-manifest.js")!));
+  const reads = new Map<string, number>();
+  const read = (file: string) => ((reads.set(file, (reads.get(file) ?? 0) + 1)), files.get(file) ?? null);
+  const fingerprint = fingerprintBuild({ files: [...files.keys()], read: (file) => files.get(file) ?? null, sourcePrefix: "" });
+  const all = routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint });
+  const shared = `static/chunks/${BASE.hash}c1.js`;
+  assert.ok(route(all, "route:/w").closure.some((id) => route(all, "route:/sso").closure.includes(id) && id.includes("Login")), "both routes reach the shared client chunk");
+  assert.equal(reads.get(shared), 1, [...reads].filter(([f]) => f.startsWith("static/")).join("; "));
+});
+
+test("the enrichment walks the repository listing once, for consumers and the suite alike (Fable A2 #10)", () => {
+  const { enrichNextDir } = require("../src/evidence/enrich") as typeof import("../src/evidence/enrich");
+  const { fingerprintNextDir } = require("../src/evidence/fingerprint/read-build") as typeof import("../src/evidence/fingerprint/read-build");
+  const { repo, next } = onDisk(build(), (source) => /node_modules\//.test(source));
+  let walks = 0;
+  enrichNextDir(next, "", fingerprintNextDir(next, ""), repo, { config: null, specs: [], globalSetups: [] }, () => ((walks += 1), ["src/app/api/items/route.ts"]));
+  assert.equal(walks, 1);
+});

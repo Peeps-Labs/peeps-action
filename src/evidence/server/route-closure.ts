@@ -144,7 +144,7 @@ const chunkPaths = (text: string) => [...text.matchAll(CHUNK_PATHS)].map((m) => 
  * later (`import()`, `next/dynamic`): a chunk that names another static chunk can load it, so it
  * is in the closure too (review opus #3b). Relative to `.next`.
  */
-function clientChunks(input: BuildInput, entry: Entry, buildManifest: Record<string, unknown>): string[] {
+function clientChunks(input: BuildInput, entry: Entry, buildManifest: Record<string, unknown>, linksOf: Map<string, string[]>): string[] {
   const seeds =
     entry.router === "pages"
       ? (Array.isArray(buildManifest[entry.key]) ? (buildManifest[entry.key] as unknown[]) : []).filter((f): f is string => typeof f === "string")
@@ -156,8 +156,14 @@ function clientChunks(input: BuildInput, entry: Entry, buildManifest: Record<str
     if (seen.has(file)) continue;
     seen.add(file);
     if (!file.endsWith(".js")) continue;
-    const text = input.read(file);
-    if (text !== null) stack.push(...chunkPaths(text));
+    // Each chunk read once for the whole build, however many routes share it (review Fable A2 #10).
+    let links = linksOf.get(file);
+    if (!links) {
+      const text = input.read(file);
+      links = text === null ? [] : chunkPaths(text);
+      linksOf.set(file, links);
+    }
+    stack.push(...links);
   }
   return [...seen];
 }
@@ -235,6 +241,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   // Closures: every entry of a route adds to it. A route's server sources are its entry
   // chunk, its trace's server chunks and traced workspace sources; its client chunks are the rest.
   const closures = new Map<string, Set<string>>();
+  const chunkLinks = new Map<string, string[]>();
   const serverSources = new Set<string>();
   const edgeFunctions = isRecord(middleware.value) && isRecord(middleware.value.functions) ? middleware.value.functions : {};
   const buildManifestJson = json(input.read, "build-manifest.json");
@@ -272,7 +279,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
       closure.add(key);
       if (key.startsWith("file:")) serverSources.add(key.slice("file:".length));
     }
-    for (const file of clientChunks(input, entry, buildPages)) {
+    for (const file of clientChunks(input, entry, buildPages, chunkLinks)) {
       keysOf(fingerprint.scripts.get(file), closure);
       keysOf(fingerprint.sheets.get(file), closure);
     }

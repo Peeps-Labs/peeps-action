@@ -1426,6 +1426,14 @@ function harnessInputOf(job, enriched, read) {
   const env = sources && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
 }
+function realOf(file) {
+  try {
+    return (0, import_node_fs3.realpathSync)(file);
+  } catch {
+    const parent = import_node_path7.default.dirname(file);
+    return parent === file ? file : import_node_path7.default.join(realOf(parent), import_node_path7.default.basename(file));
+  }
+}
 var FINGERPRINT_BUDGET_MS = 9e4;
 var ENRICH_BUDGET_MS = 6e4;
 async function scannerFingerprint(nextDir, sourcePrefix) {
@@ -1486,7 +1494,7 @@ async function prepareImpact(input2, log = say2) {
     try {
       const repoRoot = (0, import_node_fs3.realpathSync)((await input2.repository.git("rev-parse", "--show-toplevel")).trim());
       repoRootAbs = repoRoot;
-      const rel = (file) => import_node_path7.default.relative(repoRoot, file).split(import_node_path7.default.sep).join("/");
+      const rel = (file) => import_node_path7.default.relative(repoRoot, realOf(file)).split(import_node_path7.default.sep).join("/");
       const suite = input2.harness ? { config: input2.harness.suite.config === null ? null : rel(input2.harness.suite.config), specs: input2.harness.suite.specs.map(rel), globalSetups: input2.harness.suite.globalSetups.map(rel) } : void 0;
       enriched = await (input2.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...suite ? { suite } : {} });
     } catch {

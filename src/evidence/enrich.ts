@@ -35,9 +35,12 @@ export function enrichNextDir(
   fingerprint: Fingerprint,
   repoRoot: string,
   suite?: { config: string | null; specs: string[]; globalSetups: string[] },
-  listFiles?: () => string[],
+  walkFiles?: () => string[],
 ): Enrichment {
   const started = Date.now();
+  // One walk of the repository for the consumers and the suite (review Fable A2 #10).
+  let listed: string[] | undefined;
+  const listFiles = walkFiles ? () => (listed ??= walkFiles()) : undefined;
   const fromRepo = (file: string) => readFileSync(path.join(repoRoot, ...file.split("/")), "utf8");
   const parsed = new Map<string, RouteRequests | null>();
   // Clients other modules made, by the names a source imports them under (review sol P1-1).
