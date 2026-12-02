@@ -131,7 +131,7 @@ const proven = (over: Partial<ComposeInput> = {}): ComposeInput => {
   return {
     ...base,
     isolation: { resetPath: RESET, workers: 1, teardownProven: true },
-    states: [...base.states!, { route: `route:${RESET}`, stores: [{ id: "store:process:*", access: "writer" }], guards: [] }],
+    states: [...base.states!, { route: `route:${RESET}`, stores: [{ id: "store:process:*", access: "writer" }], guards: [], totalReset: true }],
     routes: ["/a", RESET],
     ...over,
   };

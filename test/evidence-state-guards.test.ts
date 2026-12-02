@@ -435,3 +435,26 @@ test("a deadline that passes inside a route's walk makes that route every store 
   assert.deepEqual(out[0]!.stores, [{ id: "store:*", access: "writer" }]);
   assert.match(out[0]!.why?.["store:*"] ?? "", /deadline/);
 });
+
+// Fable B4: only the registry's proven total reset (it drops every slot it iterates) is a reset;
+// a direct globalThis write, or a registry function Peeps couldn't read, writes every process
+// store too, but drops nothing. Action-only, never uploaded.
+test("totalReset: the bench's reset route drops every registry slot; a globalThis write doesn't", () => {
+  const out = routeStates(
+    [route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts"), route("/g", "app/api/g/route.ts")],
+    sourceTree({ ...BENCH, "app/api/g/route.ts": `export function POST() { (globalThis as any).sessions = {}; return new Response(""); }\n` }),
+  );
+  assert.equal(out[0]!.totalReset, true);
+  assert.ok(out[1]!.stores.some((s) => s.id === "store:process:*" && s.access === "writer"), JSON.stringify(out[1]));
+  assert.equal(out[1]!.totalReset, undefined);
+});
+
+// Fable N14: a creator reached through `export * as ns from "./process-state"` is out of sight: no key is proven.
+test("membership: a namespace re-export of the registry makes every key unprovable", () => {
+  const files = {
+    ...lateRoute(`return Response.json({ n: processState("pair", () => ({ n: 0 })).n });`, `import { processState } from "@/lib/process-state";\n`),
+    "lib/state.ts": `export * as ps from "./process-state";\n`,
+    "lib/other.ts": `import { ps } from "./state";\nexport function other() { return ps.processState("pair", () => ({ n: 1 })); }\n`,
+  };
+  assert.equal(lateOf(files), true);
+});

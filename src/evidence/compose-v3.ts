@@ -37,7 +37,7 @@ export interface ComposeInput {
   /** A11: the project's total-reset route, whether its fixture's teardown is proven, and the resolved workers; null when unknown. */
   isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean } | null;
   /** A9/A10: each route's stores and guards, as the build's enrichment read them; null when none. */
-  states: Array<{ route: string } & RouteState & { lateRegistration?: boolean }> | null;
+  states: Array<{ route: string } & RouteState & { lateRegistration?: boolean; totalReset?: boolean }> | null;
   /** A5: the app's routes as the test bounds name them (patterns); null when unknown. */
   routes: readonly string[] | null;
   /** Each spec's direct store effects (its fixtures, hooks and helpers), by workspace-relative path; null when they couldn't be read. */

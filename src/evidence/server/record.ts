@@ -122,7 +122,8 @@ export interface RecordServerInput {
   /** Run Playwright on these test files, or on none (null) for the ambient invocation. */
   runTests: (files: string[] | null, index: number) => Promise<number>;
   /** Every attempt the reporter has recorded so far: its test id, and the real path of the test's file. */
-  attempts: () => Array<{ testId: string; file: string | null }>;
+  /** Every attempt record so far; an unplanned one (run "") is in its invocation's tests but holds no footprint. */
+  attempts: () => Array<{ testId: string; file: string | null; unplanned?: boolean }>;
   invoke?: Invoke;
   /** The build directory between runs (`build-dir.ts`); by default the real `nextDir`. */
   buildDir?: BuildDir;
@@ -174,8 +175,8 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   const ambientInvocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: ambientRun.rewrote };
   const invocations: NonNullable<ServerEvidence["invocations"]> = [ambientInvocation];
   const counts = () => {
-    const out = new Map<string, { count: number; file: string | null }>();
-    for (const { testId, file } of input.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });
+    const out = new Map<string, { count: number; file: string | null; unplanned: boolean }>();
+    for (const { testId, file, unplanned } of input.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file, unplanned: unplanned === true });
     return out;
   };
   for (const [i, files] of groupsOf(input.specs, input.perRun).entries()) {
@@ -219,8 +220,13 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say(`${label}: server evidence partial (${own.reasons.join(", ")})`);
-      for (const [id, { count, file }] of after) {
+      for (const [id, { count, file, unplanned }] of after) {
         if (count === (before.get(id)?.count ?? 0)) continue;
+        // An attempt Peeps never planned ran here: attribution checks its requests as all-routes, and its window bounds isolation.
+        if (unplanned) {
+          invocation.tests.push(id);
+          continue;
+        }
         // Each attempt is recorded once (the reporter never overwrites one), so a test that ran in the
         // wrong invocation is caught where it first ran, and stays unknown.
         byTest.set(id, file !== null && files.includes(file) && !byTest.has(id) ? own : elsewhere);

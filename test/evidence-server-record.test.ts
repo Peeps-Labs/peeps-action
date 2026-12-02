@@ -295,3 +295,24 @@ test("each invocation carries its app's lifecycle problems, so a log from an app
   });
   assert.deepEqual(result.server.invocations!.map((i) => i.problems), [[], ["ready_before_start"], []]);
 });
+
+test("an unplanned attempt (a setup project's) is in its invocation's tests, so attribution checks its requests and isolation sees its window, but holds no server footprint (A12 merge, I3 note 2)", async () => {
+  const ids: Array<{ testId: string; file: string | null; unplanned?: boolean }> = [];
+  const result = await recordServer({
+    perRun: 1,
+    app,
+    specs: ["/s/a.spec.ts"],
+    preload: "/p",
+    coverageDir: "/c",
+    scripts: fingerprint.scripts,
+    nextDir: NEXT,
+    runTests: async (files) => {
+      if (files) ids.push({ testId: "setup", file: "/s/setup.ts", unplanned: true }, { testId: "a", file: "/s/a.spec.ts" });
+      return 0;
+    },
+    attempts: () => [...ids],
+    invoke: async (_a, _o, tests) => ({ exitCode: await tests(), coverage: ran("Badge") }),
+  });
+  assert.deepEqual(result.server.invocations![1]!.tests, ["setup", "a"]);
+  assert.deepEqual([...result.server.byTest.keys()], ["a"]);
+});

@@ -354,6 +354,43 @@ export default class PeepsCiReporter implements Reporter {
     }
   }
 
+  /**
+   * The one record of an attempt, planned or not (A4, A7, A11): its v2 footprint as today; on a
+   * physical recording its requests and their capture (review Fable B11, B12); its window,
+   * worker slot and identity for isolation and the three sets.
+   */
+  private recordAttempt(test: TestCase, result: TestResult, now: number, runId: string, footprint: ReturnType<typeof takeFootprint> | undefined, hidden: boolean): void {
+    if (!this.plan.evidence) return;
+    const sent = footprint
+      ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: hidden })
+      : undefined;
+    const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, hidden) : null;
+    // A planned attempt keeps v2's footprint as today; an unplanned one has none unless physical.
+    const v2 = runId !== "" && sent ? { paths: sent.paths, complete: sent.complete } : null;
+    const record = {
+      testId: test.id,
+      runId,
+      ...(runId === "" ? { unplanned: true } : {}),
+      retry: result.retry,
+      passed: result.status === "passed",
+      har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : v2,
+      file: testFileOf(test),
+      line: test.location?.line,
+      beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
+      // Its identity as the three sets name it, for the completion's isolation entries (A7).
+      identity: this.setIdentity(test),
+      ...windowOf(test, result),
+      endMs: now,
+    };
+    const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
+    try {
+      writeFileSync(path.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      // No record is no member: Peeps reads that test as not recorded, and runs it.
+      console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
+    }
+  }
+
   private testEnded(test: TestCase, result: TestResult, now: number): void {
     // Every test Playwright ends has a terminal, planned or not: the latest attempt stands.
     if (this.plan.sets) {
@@ -370,17 +407,10 @@ export default class PeepsCiReporter implements Reporter {
         )
       : undefined;
     const entry = this.entryFor(test);
-    if (!entry && this.plan.evidence?.physical) {
-      // An attempt Peeps never planned still ran against the app: attribution must see its requests (review sol 11).
-      const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : undefined;
-      const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line, ...windowOf(test, result) };
-      try {
-        writeFileSync(path.join(this.plan.evidence.dir, `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 0o600, flag: "wx" });
-      } catch (error) {
-        console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
-      }
-    }
+    // An attempt Peeps never planned (a setup project, an unmatched or run-time test) still ran
+    // against the app: its window lets A11 check what it left running (Fable B2), and on a
+    // physical recording its requests are checked as all-routes (review sol 11). One record.
+    if (!entry && this.plan.evidence) this.recordAttempt(test, result, now, "", footprint, false);
     if (!entry) {
       // An attached run Peeps never planned has said so once already; it reports nothing.
       if (this.attachDir && this.batches.length === 0) return;
@@ -396,31 +426,9 @@ export default class PeepsCiReporter implements Reporter {
           hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false,
         })
       : undefined;
-    if (this.plan.evidence) {
-      // v2's footprint as today; the physical requests and their capture only when v3 asked (review Fable B11, B12).
-      const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false) : null;
-      const record = {
-        testId: test.id,
-        runId: entry.runId,
-        retry: result.retry,
-        passed: result.status === "passed",
-        har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null,
-        file: testFileOf(test),
-        line: test.location?.line,
-        beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
-        identity: this.setIdentity(test),
-        ...windowOf(test, result),
-        endMs: now,
-      };
-      const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
-      try {
-        writeFileSync(path.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 0o600, flag: "wx" });
-      } catch (error) {
-        // No record is no member: Peeps reads that test as not recorded, and runs it.
-        console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
-      }
-    }
+    if (this.plan.evidence) this.recordAttempt(test, result, now, entry.runId, footprint, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false);
     const narrowed = this.plan.narrowed === true;
+
     const outcome = narrowed ? narrowedOutcome(test, result) : null;
     const error = outcome ? outcome.error : result.errors[0];
     this.enqueue(entry, {

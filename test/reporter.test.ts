@@ -298,7 +298,9 @@ test("the plan key joins project, path and title path with NUL, and reporter.ts 
   assert.equal((await readFile(path.join(__dirname, "../src/reporter.ts"))).includes(0), false);
 });
 
-test("with physical evidence on, an attempt Peeps never planned still leaves a record, so attribution sees its requests (review sol 11)", async (t) => {
+// Fable B2: an attempt Peeps didn't plan (a setup project, an unmatched or run-time test) still
+// gets its window, so whatever it leaves running is checked; recording reads planned runs only.
+test("with evidence on, an attempt Peeps didn't plan still leaves its window record, marked unplanned", async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const evidence = path.join(dir, "evidence");
@@ -308,7 +310,7 @@ test("with physical evidence on, an attempt Peeps never planned still leaves a r
     peepsUrl: "https://peeps.test",
     rootDir: "e2e",
     runs: [{ runId: "run-1", path: "e2e/other.spec.ts", titlePath: "something else", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
-    evidence: { dir: evidence, physical: true },
+    evidence: { dir: evidence },
   };
   const planFile = path.join(dir, "plan.json");
   await writeFile(planFile, JSON.stringify(plan));
@@ -323,15 +325,14 @@ test("with physical evidence on, an attempt Peeps never planned still leaves a r
   const rootDir = path.join(dir, "e2e");
   reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
   const spec = { ...fakeTest(rootDir, 0), id: "unplanned-1" } as unknown as TestCase;
-  reporter.onTestBegin(spec);
+  reporter.onTestBegin(spec, fakeResult(0, "passed"));
   reporter.onTestEnd(spec, fakeResult(0, "passed"));
   await reporter.onEnd();
   const files = (await readdir(evidence)).filter((f) => f.startsWith("att-"));
   assert.equal(files.length, 1);
   const record = JSON.parse(await readFile(path.join(evidence, files[0]!), "utf8"));
-  assert.deepEqual([record.testId, record.runId, record.unplanned], ["unplanned-1", "", true]);
-  // Its window too: an unplanned attempt between two planned ones bounds their isolation (A12 review: sol 2, Opus 7).
-  assert.deepEqual([record.status, Math.round(record.workerEndMs - record.workerStartMs), record.parallelIndex], ["passed", 12, 0]);
+  assert.deepEqual([record.testId, record.runId, record.unplanned, record.parallelIndex], ["unplanned-1", "", true, 0]);
+  assert.ok(typeof record.workerStartMs === "number" && typeof record.workerEndMs === "number");
 });
 
 test("a test Playwright skipped before it started (no fixture, no body, duration 0) made no request: its HAR is whole and empty; one skipped part way is still incomplete (A4 acceptance: lab.spec.ts:443)", async (t) => {
@@ -446,4 +447,39 @@ test("a physical recording prunes forced traces even when Peeps asked for no v2 
   assert.equal(existsSync(trace), false);
   const [file] = (await readdir(evidence)).filter((f) => f.startsWith("att-"));
   assert.ok("captured" in JSON.parse(await readFile(path.join(evidence, file!), "utf8")).har);
+});
+
+test("one record per unplanned attempt on a physical recording: A4's physical requests and A11/A7's window together (A12 merge, I3 note 1)", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const evidence = path.join(dir, "evidence");
+  const { mkdir, readdir, readFile } = await import("node:fs/promises");
+  await mkdir(evidence);
+  const plan: PlanFile = {
+    peepsUrl: "https://peeps.test",
+    rootDir: "e2e",
+    runs: [{ runId: "run-1", path: "e2e/other.spec.ts", titlePath: "something else", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+    evidence: { dir: evidence, physical: true },
+  };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.PEEPS_PLAN_FILE;
+  });
+  const reporter = new PeepsCiReporter();
+  const rootDir = path.join(dir, "e2e");
+  reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
+  const spec = { ...fakeTest(rootDir, 0), id: "unplanned-1" } as unknown as TestCase;
+  reporter.onTestBegin(spec, fakeResult(0, "passed"));
+  reporter.onTestEnd(spec, fakeResult(0, "passed"));
+  await reporter.onEnd();
+  const files = (await readdir(evidence)).filter((f) => f.startsWith("att-"));
+  assert.equal(files.length, 1, "one writer per attempt");
+  const record = JSON.parse(await readFile(path.join(evidence, files[0]!), "utf8"));
+  assert.deepEqual([record.runId, record.unplanned, record.status, record.parallelIndex, Math.round(record.workerEndMs - record.workerStartMs)], ["", true, "passed", 0, 12]);
+  assert.ok(Array.isArray(record.har?.requests) && typeof record.har.captured === "boolean", JSON.stringify(record.har));
 });
