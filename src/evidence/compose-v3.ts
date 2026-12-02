@@ -6,7 +6,9 @@
  * - the keyed inventory: A7's, every identity the repository config's `--list` discovers;
  * - the contract runs: A11's contract files, their identities, as the member runs that ran them;
  * - per-member isolation: A11's bits over each invocation's request log and attempt windows;
- * - per-member effects: A9's, over the routes each test's bound reaches and the route states.
+ * - per-member effects: A9's, over the routes each test's bound reaches and the route states;
+ *   an all-routes member's over its spec's direct effects and the reset fixture's route alone,
+ *   as Peeps unions the recorded routes itself (all_routes precision, §10 2026-12-02 12:25).
  *
  * A part that can't be read is left out, never written empty: the composer (`footprintsV3`)
  * then writes version 2, so nothing missing is read as complete.
@@ -104,17 +106,23 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
     const blindReset = input.isolation?.resetBlind === true && resetPath !== null && resetIsTotal(input.states, resetPath) ? new Set(input.states.filter((st) => routeMeetsPath(st.route, resetPath)).map((st) => st.route)) : new Set<string>();
     const contractSpecs = new Set(input.contractFiles ?? []);
     for (const [run, bound] of bounds) {
-      if (bound.state !== "verified") {
-        effects.set(run, EVERY_STORE);
+      // What its spec touches directly could be anything when it wasn't read: no effects part (v2)
+      // for a verified member; an all-routes member stays every store, as before.
+      if (!input.direct) {
+        if (bound.state !== "verified") effects.set(run, EVERY_STORE);
         continue;
       }
-      // What its spec touches directly could be anything when it wasn't read: no effects part (v2).
-      if (!input.direct) continue;
       const record = planned.find((r) => r.runId === run)!;
       const direct = specOf(record, input.direct);
       // A route the table doesn't hold is unbounded (`testEffects`): never dropped (A12 review).
       const blind = direct !== null && input.contractFiles !== null && !contractSpecs.has(direct) ? blindReset : new Set<string>();
-      effects.set(run, testEffects(table, reachedRoutes(bound.routes, input.states, input.routes), direct ? input.direct.get(direct) : EVERY_STORE, blind));
+      // All_routes precision (BUILD-PLAN §10 2026-12-02 12:25): Peeps keeps a member's own effects and,
+      // on a closed world where every attempt landed on a recorded route, unions the recorded routes
+      // itself; `store:*` here would defeat that. So an all-routes member reaches only the reset
+      // fixture's route (the project's auto fixture, every test runs it), and composes it with its
+      // spec's direct effects under the same blind rule; a spec that wasn't read is every store still.
+      const reached = bound.state === "verified" ? bound.routes : resetPath !== null ? [resetPath] : [];
+      effects.set(run, testEffects(table, reachedRoutes(reached, input.states, input.routes), direct ? input.direct.get(direct) : EVERY_STORE, blind));
     }
   }
 

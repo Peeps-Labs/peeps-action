@@ -54,7 +54,9 @@ test("with every part, a recording composes v3: inventory, contract runs, per-me
   assert.equal(parts.inventory?.length, 2);
   assert.deepEqual([...parts.isolation.keys()].sort(), ["r1", "r2"]);
   assert.deepEqual(parts.effects.get("r1"), { writes: ["store:process:cart"], reads: ["store:process:cart"] });
-  assert.deepEqual(parts.effects.get("r2"), { writes: ["store:*"], reads: ["store:*"] }, "an all-routes test can write every store");
+  // An all-routes member's effects are its spec's direct ones (none here) plus the reset fixture's write (here the reset route
+  // serves no state and no app route: nothing), never every store: Peeps unions the recorded routes itself (all_routes precision).
+  assert.deepEqual(parts.effects.get("r2"), { writes: [], reads: [] }, "an all-routes test's own effects, not every store");
   const blob = compose(parts);
   assert.ok("inventory" in blob && "contracts" in blob, JSON.stringify(Object.keys(blob)));
   assert.equal(encodePayload(blob, 3, 3)[4], 3);
@@ -292,8 +294,9 @@ test("what a test's spec, fixtures and hooks touch directly joins its effects; a
   const direct = new Map([["e2e/a.spec.ts", { writes: ["store:fs"], reads: ["store:fs"] }]]);
   const parts = composeV3Parts(input({ direct }));
   assert.deepEqual(parts.effects.get("r1"), { writes: ["store:fs", "store:process:cart"], reads: ["store:fs", "store:process:cart"] });
-  // r2's bound is every route: every store whatever its spec does.
+  // r2's bound is every route: its spec's direct effects alone (none read for it: every store), the routes are Peeps' union.
   assert.deepEqual(parts.effects.get("r2"), { writes: ["store:*"], reads: ["store:*"] });
+  assert.deepEqual(composeV3Parts(input({ direct: new Map([...direct, ["e2e/contract.spec.ts", { writes: ["store:fs"], reads: [] }]]) })).effects.get("r2"), { writes: ["store:fs"], reads: ["store:fs"] });
   // r1's spec not among those read: every store.
   assert.deepEqual(composeV3Parts(input({ direct: new Map() })).effects.get("r1"), { writes: ["store:*", "store:process:cart"], reads: ["store:*", "store:process:cart"] });
   // Not read at all: no effects for a verified test, so version 2.
@@ -378,6 +381,48 @@ test("a blind total reset's store:process:* is a write, not a read, outside the 
   for (const [blind, total, why] of [[false, true, "unproven"], [undefined, true, "unread"], [true, false, "not total"]] as const) {
     assert.deepEqual(at(blind, total).get("r1"), { writes: ["store:process:*", "store:process:cart"], reads: ["store:process:*", "store:process:cart"] }, why);
   }
+});
+
+// All_routes precision (BUILD-PLAN §10 2026-12-02 12:25, F3): Peeps keeps an all-routes member's own effects and, on a closed
+// world where every attempt landed on a recorded route, unions the recorded routes itself. `store:*` here would defeat that
+// union, so the member composes what a verified member's direct effects compose: its spec's direct effects and the reset
+// fixture's write, under the same blind-reset rule. Only a spec whose direct effects couldn't be read stays every store.
+test("an all-routes member composes its spec's direct effects and the reset fixture's write, never every store; a spec it couldn't read stays every store", () => {
+  const states = [
+    { route: "route:/a", stores: [{ id: "store:process:cart", access: "writer" as const }], guards: [] },
+    { route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" as const }], guards: [], totalReset: true },
+  ];
+  const bounds = new Map([
+    ["e2e/a.spec.ts:3", { bound: { state: "all_routes" as const, cause: "address" as const }, producers: [] }],
+    ["e2e/contract.spec.ts:5", { bound: { state: "all_routes" as const, cause: "address" as const }, producers: [] }],
+  ]);
+  // `resetBlind` null: the fixture's answer unread (no `resetBlind` at all).
+  const at = (overrides: Partial<ComposeInput> = {}, resetBlind: boolean | null = true) => {
+    const base = input({ states, routes: ["/a", "/api/bench/test-reset"], ...overrides });
+    return composeV3Parts({ ...base, attributed: { ...base.attributed, locate: (r) => bounds.get(`${r.file!.replace("/repo/", "")}:${r.line}`) }, isolation: { ...base.isolation!, ...(resetBlind === null ? {} : { resetBlind }) } }).effects;
+  };
+  // No direct effects: empty, plus the blind reset's write; a contract file's own code calls the reset, so it reads it too.
+  assert.deepEqual(at().get("r1"), { writes: ["store:process:*"], reads: [] });
+  assert.deepEqual(at().get("r2"), { writes: ["store:process:*"], reads: ["store:process:*"] }, "a contract file's own code calls the reset");
+  // The reset unproven blind: its write is a read as ever (the same rule as a verified member's).
+  assert.deepEqual(at({}, false).get("r1"), { writes: ["store:process:*"], reads: ["store:process:*"] });
+  assert.deepEqual(at({}, null).get("r1"), { writes: ["store:process:*"], reads: ["store:process:*"] });
+  // Its spec's direct effects join: an external store written, a named key read, as a verified member's do.
+  const direct = new Map([["e2e/a.spec.ts", { writes: ["store:external:mail"], reads: ["store:process:cart"] }], ["e2e/contract.spec.ts", { writes: [], reads: [] }]]);
+  assert.deepEqual(at({ direct }).get("r1"), { writes: ["store:external:mail", "store:process:*"], reads: ["store:external:mail", "store:process:cart"] });
+  // No reset known: its direct effects alone, as a verified member whose bound holds no reset.
+  const base = input();
+  assert.deepEqual(at({ direct, isolation: { ...base.isolation!, resetPath: null } }).get("r1"), { writes: ["store:external:mail"], reads: ["store:external:mail", "store:process:cart"] });
+  // A reset the app's routes serve but no state names is an unknown route: every store, never dropped.
+  assert.deepEqual(at({ states: [states[0]!] }).get("r1"), { writes: ["store:*"], reads: ["store:*"] });
+  // Unreadable: a spec not among those read, one the scanner gave every store, or none read at all stays every store.
+  for (const [why, effects] of [
+    ["not among those read", at({ direct: new Map([["e2e/contract.spec.ts", { writes: [], reads: [] }]]) }).get("r1")],
+    ["every store from the scanner", at({ direct: new Map([...direct, ["e2e/a.spec.ts", { writes: ["store:*"], reads: ["store:*"] }]]) }).get("r1")],
+  ] as const) {
+    assert.ok(effects!.writes.includes("store:*") && effects!.reads.includes("store:*"), `${why}: ${JSON.stringify(effects)}`);
+  }
+  assert.deepEqual(at({ direct: null }).get("r1"), { writes: ["store:*"], reads: ["store:*"] }, "none read at all");
 });
 
 // I6 item 3: a v3 member keeps the legacy tokens the v2 path writes, so today's rules still read it.
