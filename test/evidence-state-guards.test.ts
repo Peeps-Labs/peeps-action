@@ -568,6 +568,45 @@ test("a module-level Set or Map of primitives that nothing mutates, hands out or
     ["exported", `export const ALLOWED = new Set(["a"]);\nexport function allowed(x: string) { return ALLOWED.has(x); }\n`],
     ["empty, filled at run time", table(`const ALLOWED = new Set<string>();`, `ALLOWED.add(x);`)],
     ["holding objects", table(`const ALLOWED = new Map([["a", { n: 1 }]]);`)],
-    ["a let", table(`let ALLOWED = new Set(["a"]);`)],
+    ["a let a function assigns", table(`let ALLOWED = new Set(["a"]);`, `if (x === "") ALLOWED = new Set();`)],
   ] as const) assert.ok(flags(lib).includes("shared_state"), label);
+});
+
+// Orchestrator ruling (a): outsideState reads only expression-position globalThis/global, not names or types.
+test("a property named global, a local named global, or globalThis in a type is no process state: the bench's reset stays total", () => {
+  const files = {
+    "lib/misc.ts": `const o = { global: true };\nexport const g = o.global;\nexport function f(x: unknown) { const global = new RegExp("a", "g"); return [global, x as globalThis.Required<{ a?: 1 }>]; }\ntype E = globalThis.PointerEvent;\nexport type { E };\nexport interface F { global: string[] }\n`,
+    "app/api/m/route.ts": `import { g, f } from "@/lib/misc";\nexport function GET() { return Response.json({ g, f: f(1) }); }\n`,
+  };
+  const state = routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...files }))[0]!;
+  assert.equal(state.totalReset, true, state.notTotal);
+  // Node's global written, or bound, still is.
+  notTotal("global written", { "lib/misc.ts": `export function f() { (global as any).thing = 1; }\n` });
+  notTotal("global bound", { "lib/misc.ts": `export const g = global;\n` });
+});
+
+// Orchestrator ruling (b): a client cache on globalThis (one connection from a known client) isn't test state.
+test("a globalThis client cache (Peeps' globalForDb shape) keeps the reset total; an emitter, a second write, a delete or an unknown value doesn't", () => {
+  const db = (body: string) => ({ "server/db.ts": `import { drizzle } from "drizzle-orm/postgres-js";\nimport postgres from "postgres";\nconst globalForDb = globalThis as unknown as { conn: postgres.Sql | undefined };\n${body}\nexport const db = drizzle(conn);\n` });
+  const shape = `const conn = globalForDb.conn ?? postgres(process.env.DATABASE_URL!, { max: 1 });\nif (process.env.NODE_ENV !== "production") globalForDb.conn = conn;`;
+  const total = (files: Record<string, string>) => routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...files }))[0]!;
+  assert.equal(total(db(shape)).totalReset, true, total(db(shape)).notTotal);
+  assert.equal(total({ "server/prisma.ts": `import { PrismaClient } from "@prisma/client";\nconst g = globalThis as unknown as { prisma?: PrismaClient };\nexport const prisma = (g.prisma ??= new PrismaClient());\n` }).totalReset, true);
+  notTotal("an emitter", { "lib/emitter.ts": `import { EventEmitter } from "node:events";\nclass Bus extends EventEmitter {}\nconst g = globalThis as unknown as { bus: Bus | undefined };\nexport const bus = g.bus ?? new Bus();\ng.bus = bus;\n` });
+  notTotal("written twice", db(`${shape}\nexport function reconnect() { globalForDb.conn = postgres(process.env.OTHER!); }`));
+  notTotal("deleted", db(`${shape}\nexport function close() { delete globalForDb.conn; }`));
+  notTotal("an unknown value", { "lib/cache.ts": `const g = globalThis as unknown as { cache: Map<string, string> | undefined };\nexport const cache = g.cache ?? new Map<string, string>();\ng.cache = cache;\n` });
+  notTotal("mutated through the cache", db(`${shape}\nexport function bump() { (globalForDb as any).conn.count = 1; }`));
+});
+
+// Orchestrator ruling 4: what runs only at module initialization doesn't make a binding shared.
+test("module initialization: a displayName set at the top level, a let reassigned only there, and a value handed to a package by a function the module calls at load don't trip shared_state; the same in a function called later does", () => {
+  const flags = (lib: string, expr = "x") => one({ "lib/m.ts": lib, "app/api/x/route.ts": `import { x } from "@/lib/m";\nexport function GET() { return Response.json({ v: String(${expr}) }); }\n` }, "app/api/x/route.ts")!;
+  assert.ok(!flags(`const Table = (p: unknown) => p;\nTable.displayName = "Table";\nexport const x = Table;\n`).includes("shared_state"));
+  assert.ok(!flags(`let mode = "a";\nif (process.env.X) mode = "b";\nexport const x = mode;\n`).includes("shared_state"));
+  assert.ok(!flags(`import pino from "pino";\nconst PATHS = ["authorization"];\nfunction root() { return pino({ redact: { paths: PATHS } }); }\nexport const x = root();\n`).includes("shared_state"));
+  // Later: still shared.
+  assert.ok(flags(`let on = false;\nexport function x() { on = true; return on; }\n`, "x()").includes("shared_state"));
+  assert.ok(flags(`import pino from "pino";\nconst PATHS = ["authorization"];\nexport function x() { return pino({ redact: { paths: PATHS } }); }\n`, "x()").includes("shared_state"));
+  assert.ok(flags(`let n = 0;\nsetInterval(() => { n++; }, 1000);\nexport const x = () => n;\n`, "x()").includes("shared_state"));
 });

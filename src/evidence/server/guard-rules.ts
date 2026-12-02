@@ -48,7 +48,7 @@ function root(node: ts.Expression): string | null {
  * A write through a member of a binding: `x.a = …`, `x[k]++`, `delete x.a`, `x.push(…)`,
  * `Object.assign(x, …)`, through any alias of it in the module (`const t = x; t.a++`).
  */
-function mutatedRoots(source: ts.SourceFile): Set<string> {
+function mutatedRoots(source: ts.SourceFile, inFunctionsOnly = false): Set<string> {
   const aliases = new Map<string, string>();
   const collect = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isIdentifier(unwrap(node.initializer))) aliases.set(node.name.text, (unwrap(node.initializer) as ts.Identifier).text);
@@ -73,19 +73,39 @@ function mutatedRoots(source: ts.SourceFile): Set<string> {
     if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return;
     add(root(target));
   };
-  const visit = (node: ts.Node) => {
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) member(node.left);
-    else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) member(node.operand);
-    else if (ts.isDeleteExpression(node)) member(node.expression);
-    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+  const visit = (node: ts.Node, inFunction: boolean) => {
+    const counts = !inFunctionsOnly || inFunction;
+    if (counts && ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) member(node.left);
+    else if (counts && (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) member(node.operand);
+    else if (counts && ts.isDeleteExpression(node)) member(node.expression);
+    else if (counts && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const callee = node.expression;
       if (MUTATORS.has(callee.name.text)) add(root(callee.expression));
       const receiver = unwrap(callee.expression);
       if (ts.isIdentifier(receiver) && (receiver.text === "Object" || receiver.text === "Reflect") && OBJECT_WRITERS.has(callee.name.text) && node.arguments[0]) add(root(node.arguments[0]));
     }
-    ts.forEachChild(node, visit);
+    const inner = inFunction || isFunctionLike(node);
+    ts.forEachChild(node, (child) => visit(child, inner));
   };
-  visit(source);
+  visit(source, false);
+  return out;
+}
+
+const isFunctionLike = (node: ts.Node): boolean =>
+  ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node) || ts.isGetAccessor(node) || ts.isSetAccessor(node);
+
+/** Bindings a function assigns (`x = …`, `x += …`, `x++`): a `let` assigned only at the top runs once, at initialization (orchestrator ruling 4). */
+function assignedInFunctions(source: ts.SourceFile): Set<string> {
+  const out = new Set<string>();
+  const visit = (node: ts.Node, inFunction: boolean) => {
+    if (inFunction) {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(unwrap(node.left))) out.add((unwrap(node.left) as ts.Identifier).text);
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(unwrap(node.operand))) out.add((unwrap(node.operand) as ts.Identifier).text);
+    }
+    const inner = inFunction || isFunctionLike(node);
+    ts.forEachChild(node, (child) => visit(child, inner));
+  };
+  visit(source, false);
   return out;
 }
 
@@ -179,6 +199,7 @@ export function sharedBindings(source: ts.SourceFile, registrySlots: string | nu
   const literals = new Set<string>();
   // Containers of primitives: shared only when something changes them or they leave the module (S4b review).
   const containers = new Set<string>();
+  const lets = new Set<string>();
   const consts = new Map<string, ts.Expression>();
   for (const statement of source.statements) {
     if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
@@ -198,8 +219,9 @@ export function sharedBindings(source: ts.SourceFile, registrySlots: string | nu
       if (!ts.isIdentifier(declaration.name)) continue;
       const name = declaration.name.text;
       if (name === registrySlots) continue;
+      // A `let`: shared when a function assigns it or changes what it holds; one set only at the top runs once.
       if (!constant) {
-        shared.add(name);
+        lets.add(name);
         continue;
       }
       const init = declaration.initializer && unwrap(declaration.initializer);
@@ -218,10 +240,12 @@ export function sharedBindings(source: ts.SourceFile, registrySlots: string | nu
       else if (ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init)) literals.add(name);
     }
   }
-  if (literals.size > 0 || containers.size > 0) {
-    const mutated = mutatedRoots(source);
-    for (const name of mutated) if (literals.has(name) || containers.has(name)) shared.add(name);
+  if (literals.size > 0 || containers.size > 0 || lets.size > 0) {
+    // Only what a function does: writes at the top of the module run once, at initialization (orchestrator ruling 4).
+    const mutated = mutatedRoots(source, true);
+    for (const name of mutated) if (literals.has(name) || containers.has(name) || lets.has(name)) shared.add(name);
   }
+  if (lets.size > 0) for (const name of assignedInFunctions(source)) if (lets.has(name)) shared.add(name);
   if (containers.size > 0) {
     for (const name of escapedRoots(source, containers)) shared.add(name);
     // A constant array a container is built from, changed later, changes nothing in the container: it copied it.
