@@ -2629,7 +2629,7 @@ function confinedBy(states) {
   if (!states) return () => false;
   return (line) => {
     const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
-    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && state.stores.every((store) => store.id.startsWith("store:process:")));
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:")));
   };
 }
 
