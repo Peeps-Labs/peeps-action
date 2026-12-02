@@ -50,8 +50,10 @@ import { composeV3Parts } from "./evidence/compose-v3";
 import {
   announceSetsOf,
   bounded,
-  capForLeg,
-  matrixLegOf,
+  legGate,
+  namedLegCodec,
+  takeMatrixLeg,
+  type matrixLegOf,
   testedTreeSha,
   boundedIsolation,
   completionFields,
@@ -166,7 +168,16 @@ export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: s
   };
 }
 
-export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
+export async function runReport(
+  env: RunnerEnv,
+  peeps: PeepsClient,
+  options: {
+    matrixLeg?: ReturnType<typeof matrixLegOf>;
+    /** Seams for the A13 wiring test: the negotiation and the fingerprint (`prepareImpact`). */
+    negotiate?: typeof negotiateTargetedRuns;
+    prepareImpact?: typeof prepareImpact;
+  } = {},
+): Promise<void> {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
@@ -181,20 +192,19 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
   const specFiles = specFilesOf(list).map((file) => path.relative(env.workspace, path.join(rootDirAbs, file)).split(path.sep).join("/"));
   const started = Date.now();
   // A13: which matrix entry this job is; one the action can't tell apart runs as version 2.
-  const matrixLeg = matrixLegOf(process.env);
-  if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
-  const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
+  const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
+  const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : undefined;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   // The negotiated codec (the highest a project's Peeps reads and this action writes): version 3
   // sends the three sets (A7) and collects per-attempt isolation evidence (A11).
-  const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
+  let codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
   // A config that shards lists its own shard: the announce's tests stay that shard's, Peeps
   // plans from them, and a targeted run's selection isn't sharded again (`selectionArgs`).
   const sharded = filterOf(list.config).length > 0;
   // Every test the repository's own config discovers, unfiltered (its shard lifted); past Peeps' bounds, none.
   const whole = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
-  const setsFields = announceSetsOf({ codecVersion, list, whole, rootDir, leg: null });
+  let setsFields = announceSetsOf({ codecVersion, list, whole, rootDir, leg: null });
   if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
   // Only when Peeps asked: the head build's fingerprint, whose receipt the announce cites.
   // The ambient run (its reset, start, global setup and stop) runs beside the fingerprint and the announce.
@@ -204,7 +214,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
   const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list, fingerprintRead) : undefined;
   try {
     let impact = negotiated.collect
-      ? await prepareImpact({
+      ? await (options.prepareImpact ?? prepareImpact)({
           appDir: env.workingDirectory,
           sha: env.sha,
           eventName: env.eventName,
@@ -220,8 +230,14 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // The leg Peeps groups this job's attempts by, and the recording's upload label at version 3:
     // from every project's harness digests, taken before any upload, or none (review sol 12).
     const leg = impact?.leg ?? null;
+    // A13 review (sol 5): version 3's fields go up only with a leg they name; with none, the job announces as version 2.
+    const named = namedLegCodec(codecVersion, leg);
+    if (named.log) console.log(`[peeps] ${named.log}`);
+    if (named.codecVersion !== codecVersion) {
+      codecVersion = named.codecVersion;
+      setsFields = announceSetsOf({ codecVersion, list, whole, rootDir, leg: null });
+    }
     const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
-    if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
       jobUrl,

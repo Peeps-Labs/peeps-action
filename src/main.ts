@@ -35,6 +35,7 @@ import {
 } from "./attach";
 import { warnIfBrowsersMissing } from "./browser-check";
 import { PREVIEW_URL_VAR, dispatchedPreviewUrl, headSha, previewBaseUrl, takeGithubToken } from "./preview";
+import { takeMatrixLeg } from "./three-sets";
 import {
   resolveFramework,
   runPytestDispatched,
@@ -55,6 +56,8 @@ async function main(): Promise<void> {
   // First, before anything can spawn: no test process, inventory or agent
   // tool may inherit the repository token (preview.ts).
   const githubToken = takeGithubToken(process.env);
+  // And the job's matrix leg (A13): read, then out of the environment children copy.
+  const matrixLeg = takeMatrixLeg(process.env);
   // The attach steps sit in the customer's own workflow, around their own test step, so
   // nothing in them may fail the job: not even an environment Peeps cannot read.
   const requested = resolveMode(process.env).trim();
@@ -157,7 +160,7 @@ async function main(): Promise<void> {
           console.log(`[peeps] inventory skipped: ${String(error)}`),
         );
       }
-      await runReport(env, peeps);
+      await runReport(env, peeps, { matrixLeg });
       return;
     case "run":
       await runDispatched(env, peeps);

@@ -1129,7 +1129,112 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
 }
 
 // src/three-sets.ts
+var import_node_crypto4 = require("node:crypto");
+
+// src/evidence/hash.ts
 var import_node_crypto3 = require("node:crypto");
+var ROUTE_ENCODER_VERSION = 1;
+var KEY_BYTES = 32;
+var ID_HEX = 32;
+var SEGMENT_HEX = 16;
+var KINDS = /* @__PURE__ */ new Set(["fn", "file", "css", "out", "store"]);
+function parseProjectKey(text2) {
+  if (typeof text2 !== "string") return null;
+  if (/^[0-9a-f]{64}$/.test(text2)) return Buffer.from(text2, "hex");
+  if (!/^[A-Za-z0-9_-]+$/.test(text2)) return null;
+  const key = Buffer.from(text2, "base64url");
+  return key.length === KEY_BYTES && key.toString("base64url") === text2 ? key : null;
+}
+function keyedId(key, kind, value) {
+  return (0, import_node_crypto3.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
+}
+function segmentId(key, segment) {
+  return (0, import_node_crypto3.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
+}
+function tokenOf(key, plain) {
+  const table = /^(table:[rw]):(.+)$/s.exec(plain);
+  if (table) return `${table[1]}:${keyedId(key, "table", table[2])}`;
+  const colon = plain.indexOf(":");
+  const kind = plain.slice(0, colon);
+  const rest = plain.slice(colon + 1);
+  if (kind === "route") return `route:${encodeMatcher(key, rest)}`;
+  if (colon < 1 || !KINDS.has(kind)) throw new Error(`No token kind for ${kind || "an unnamed key"}`);
+  return `${kind}:${keyedId(key, kind, rest)}`;
+}
+function identityToken(key, identity2) {
+  return `test:${keyedId(key, "test", JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]))}`;
+}
+function pathToken(key, path26) {
+  return `route:${encodePath(key, path26)}`;
+}
+function segmentsOf(route) {
+  return route.split("/").map((raw) => raw.split(";", 1)[0]).filter((segment) => segment !== "").map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return ":id";
+    }
+  });
+}
+function encodeMatcher(key, route) {
+  const out = segmentsOf(route).map((segment) => {
+    if (segment === "*" || segment === "**" || segment === "*+") return segment;
+    if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
+    if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
+    if (segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment)) return ":id";
+    return segmentId(key, segment.toLowerCase());
+  });
+  return `/${out.join("/")}`;
+}
+function encodePath(key, path26) {
+  const out = segmentsOf(path26).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
+  return `/${out.join("/")}`;
+}
+function evidenceTokens(key, evidence) {
+  return [.../* @__PURE__ */ new Set([...evidence.keys.map((k) => tokenOf(key, k)), ...evidence.paths.map((p) => pathToken(key, p))])].sort();
+}
+
+// src/evidence/harness.ts
+var NOT_HARNESS = /^(?:GITHUB_|RUNNER_|ACTIONS_|PEEPS_)|^CI$/;
+function harnessEnvNames(extraEnv, referenced) {
+  return [.../* @__PURE__ */ new Set([...extraEnv, ...referenced])].filter((name) => !NOT_HARNESS.test(name)).sort();
+}
+var byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value).filter(([, v]) => v !== void 0);
+    return `{${entries.sort(([a], [b]) => byText(a, b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+function harnessDigests(key, input2) {
+  const of = (component, value) => ({ component, digest: keyedId(key, "harness", `${component}\0${canonical(value)}`).slice(0, 16) });
+  const out = /* @__PURE__ */ new Map();
+  out.set("app_start", of("app_start", input2.appStart));
+  out.set(
+    "environment",
+    input2.env === "unreadable" ? { component: "environment", digest: null } : of("environment", [...new Set(input2.env.names)].sort(byText).map((name) => [name, input2.env === "unreadable" ? null : input2.env.values[name] ?? null]))
+  );
+  out.set(
+    "fixtures",
+    input2.fixtures === "unreadable" ? { component: "fixtures", digest: null } : of("fixtures", [...input2.fixtures].sort((a, b) => byText(a.file, b.file)).map((f) => [f.file, f.bytes]))
+  );
+  if (input2.projects)
+    out.set(
+      "project",
+      of(
+        "project",
+        [...input2.projects].sort((a, b) => byText(a.name, b.name)).map((p) => ({ name: p.name, dependencies: [...p.dependencies ?? []].sort(byText), baseURL: p.use?.baseURL ?? null, extraHTTPHeaders: p.use?.extraHTTPHeaders ?? null }))
+      )
+    );
+  out.set("matrix", of("matrix", input2.matrix));
+  if (input2.workers !== void 0) out.set("workers", of("workers", input2.workers));
+  if (input2.retries) out.set("retries", of("retries", [...input2.retries].sort((a, b) => byText(a.project, b.project)).map((r) => [r.project, r.retries])));
+  return HARNESS_COMPONENTS.filter((c) => out.has(c)).map((c) => out.get(c));
+}
+
+// src/three-sets.ts
 var THREE_SETS_LIMITS = {
   identities: 2e4,
   path: 600,
@@ -1254,21 +1359,45 @@ function legOf(input2) {
   const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
   const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
   const entry = [...input2.matrix ? [["matrix", input2.matrix]] : [], ...input2.key ? [["key", input2.key]] : []];
-  return (0, import_node_crypto3.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard, ...entry])).digest("hex");
+  return (0, import_node_crypto4.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard, ...entry])).digest("hex");
 }
 function matrixLegOf(env) {
   const read = (name) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
-  const hash = (value) => (0, import_node_crypto3.createHash)("sha256").update(value).digest("hex");
+  const hash = (value) => (0, import_node_crypto4.createHash)("sha256").update(value).digest("hex");
+  const matrixText = read("leg-matrix");
+  let matrixValue = null;
+  try {
+    matrixValue = matrixText ? JSON.parse(matrixText) : null;
+  } catch {
+    return { parts: {}, ambiguous: "a matrix the action couldn't read; give it a leg-key" };
+  }
+  const isEmpty = matrixValue === null || typeof matrixValue === "object" && !Array.isArray(matrixValue) && Object.keys(matrixValue).length === 0;
   const key = read("leg-key");
-  if (key) return { parts: { key: hash(key) }, ambiguous: null };
-  const matrix = read("leg-matrix");
-  const parts = matrix && matrix !== "null" ? { matrix: hash(matrix) } : {};
+  const parts = { ...isEmpty ? {} : { matrix: hash(canonical(matrixValue)) }, ...key ? { key: hash(key) } : {} };
+  if (key) return { parts, ambiguous: null };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
+  const fileOf = (ref2) => ref2.replace(/@.*$/, "").toLowerCase();
   const ref = read("leg-workflow-ref");
   const runRef = (env.GITHUB_WORKFLOW_REF ?? "").trim();
-  if (ref && runRef && ref !== runRef) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
+  if (!runRef) return { parts, ambiguous: null };
+  if (!ref) return { parts, ambiguous: "a job whose workflow file the runner didn't name (GitHub Enterprise Server, or an older runner), so a called workflow can't be told apart; give it a leg-key" };
+  if (fileOf(ref) !== fileOf(runRef)) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
   return { parts, ambiguous: null };
+}
+var LEG_INPUTS = ["INPUT_LEG-MATRIX", "INPUT_LEG-JOB-TOTAL", "INPUT_LEG-WORKFLOW-REF", "INPUT_LEG-KEY"];
+function takeMatrixLeg(env) {
+  const leg = matrixLegOf(env);
+  for (const name of LEG_INPUTS) delete env[name];
+  return leg;
+}
+function legGate(negotiated, ambiguous, log) {
+  if (ambiguous && negotiated.collect?.some((c) => c.codecVersion >= 3)) log(`recording at version 2 for verified selection because this job's leg can't be told apart: ${ambiguous}`);
+  return capForLeg(negotiated, ambiguous);
+}
+function namedLegCodec(codecVersion, leg) {
+  if (codecVersion < 3 || leg) return { codecVersion, log: null };
+  return { codecVersion: 2, log: "recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read, or no fingerprint went up)" };
 }
 function capForLeg(negotiated, ambiguous) {
   if (!ambiguous || !negotiated.collect) return negotiated;
@@ -1339,109 +1468,6 @@ function unfactor(factored) {
   return { ...rest, routes: routes.map((r) => ({ ...r, closure: r.closure.flatMap((at) => sets[at] ?? []) })) };
 }
 var referencesOf = (factored) => factored.routes.reduce((n, r) => n + r.closure.length, 0);
-
-// src/evidence/hash.ts
-var import_node_crypto4 = require("node:crypto");
-var ROUTE_ENCODER_VERSION = 1;
-var KEY_BYTES = 32;
-var ID_HEX = 32;
-var SEGMENT_HEX = 16;
-var KINDS = /* @__PURE__ */ new Set(["fn", "file", "css", "out", "store"]);
-function parseProjectKey(text2) {
-  if (typeof text2 !== "string") return null;
-  if (/^[0-9a-f]{64}$/.test(text2)) return Buffer.from(text2, "hex");
-  if (!/^[A-Za-z0-9_-]+$/.test(text2)) return null;
-  const key = Buffer.from(text2, "base64url");
-  return key.length === KEY_BYTES && key.toString("base64url") === text2 ? key : null;
-}
-function keyedId(key, kind, value) {
-  return (0, import_node_crypto4.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
-}
-function segmentId(key, segment) {
-  return (0, import_node_crypto4.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
-}
-function tokenOf(key, plain) {
-  const table = /^(table:[rw]):(.+)$/s.exec(plain);
-  if (table) return `${table[1]}:${keyedId(key, "table", table[2])}`;
-  const colon = plain.indexOf(":");
-  const kind = plain.slice(0, colon);
-  const rest = plain.slice(colon + 1);
-  if (kind === "route") return `route:${encodeMatcher(key, rest)}`;
-  if (colon < 1 || !KINDS.has(kind)) throw new Error(`No token kind for ${kind || "an unnamed key"}`);
-  return `${kind}:${keyedId(key, kind, rest)}`;
-}
-function identityToken(key, identity2) {
-  return `test:${keyedId(key, "test", JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]))}`;
-}
-function pathToken(key, path26) {
-  return `route:${encodePath(key, path26)}`;
-}
-function segmentsOf(route) {
-  return route.split("/").map((raw) => raw.split(";", 1)[0]).filter((segment) => segment !== "").map((segment) => {
-    try {
-      return decodeURIComponent(segment);
-    } catch {
-      return ":id";
-    }
-  });
-}
-function encodeMatcher(key, route) {
-  const out = segmentsOf(route).map((segment) => {
-    if (segment === "*" || segment === "**" || segment === "*+") return segment;
-    if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
-    if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
-    if (segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment)) return ":id";
-    return segmentId(key, segment.toLowerCase());
-  });
-  return `/${out.join("/")}`;
-}
-function encodePath(key, path26) {
-  const out = segmentsOf(path26).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
-  return `/${out.join("/")}`;
-}
-function evidenceTokens(key, evidence) {
-  return [.../* @__PURE__ */ new Set([...evidence.keys.map((k) => tokenOf(key, k)), ...evidence.paths.map((p) => pathToken(key, p))])].sort();
-}
-
-// src/evidence/harness.ts
-var NOT_HARNESS = /^(?:GITHUB_|RUNNER_|ACTIONS_|PEEPS_)|^CI$/;
-function harnessEnvNames(extraEnv, referenced) {
-  return [.../* @__PURE__ */ new Set([...extraEnv, ...referenced])].filter((name) => !NOT_HARNESS.test(name)).sort();
-}
-var byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-function canonical(value) {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value).filter(([, v]) => v !== void 0);
-    return `{${entries.sort(([a], [b]) => byText(a, b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value ?? null);
-}
-function harnessDigests(key, input2) {
-  const of = (component, value) => ({ component, digest: keyedId(key, "harness", `${component}\0${canonical(value)}`).slice(0, 16) });
-  const out = /* @__PURE__ */ new Map();
-  out.set("app_start", of("app_start", input2.appStart));
-  out.set(
-    "environment",
-    input2.env === "unreadable" ? { component: "environment", digest: null } : of("environment", [...new Set(input2.env.names)].sort(byText).map((name) => [name, input2.env === "unreadable" ? null : input2.env.values[name] ?? null]))
-  );
-  out.set(
-    "fixtures",
-    input2.fixtures === "unreadable" ? { component: "fixtures", digest: null } : of("fixtures", [...input2.fixtures].sort((a, b) => byText(a.file, b.file)).map((f) => [f.file, f.bytes]))
-  );
-  if (input2.projects)
-    out.set(
-      "project",
-      of(
-        "project",
-        [...input2.projects].sort((a, b) => byText(a.name, b.name)).map((p) => ({ name: p.name, dependencies: [...p.dependencies ?? []].sort(byText), baseURL: p.use?.baseURL ?? null, extraHTTPHeaders: p.use?.extraHTTPHeaders ?? null }))
-      )
-    );
-  out.set("matrix", of("matrix", input2.matrix));
-  if (input2.workers !== void 0) out.set("workers", of("workers", input2.workers));
-  if (input2.retries) out.set("retries", of("retries", [...input2.retries].sort((a, b) => byText(a.project, b.project)).map((r) => [r.project, r.retries])));
-  return HARNESS_COMPONENTS.filter((c) => out.has(c)).map((c) => out.get(c));
-}
 
 // src/evidence/fingerprint/wire.ts
 function toWire(fingerprint) {
@@ -1746,8 +1772,11 @@ async function prepareImpact(input2, log = say2) {
   const closures = enriched ? unfactor(enriched.closures) : null;
   const digests = new Map(asked.map((collect) => [collect.projectId, harnessInput ? harnessDigests(collect.key, harnessInput) : null]));
   const leg = input2.legParts ? legOf({ ...input2.legParts, harness: asked.map((collect) => ({ projectId: collect.projectId, digests: digests.get(collect.projectId) ?? null })) }) : null;
+  const unnamed = leg === null && asked.some((c) => Math.min(c.codecVersion, writer) >= 3);
+  if (unnamed) log("recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read)");
   const projects = [];
-  for (const collect of asked) {
+  for (const asks of asked) {
+    const collect = unnamed ? { ...asks, codecVersion: Math.min(asks.codecVersion, 2) } : asks;
     let blob = fingerprintRecording(fingerprint, collect.key);
     const harness = digests.get(collect.projectId) ?? null;
     const codecVersion = Math.min(collect.codecVersion, writer);
@@ -3521,7 +3550,7 @@ function harnessJobOf(env, list, rootDirAbs, specFiles) {
     matrix: { leg: process.env.GITHUB_JOB ?? "", values: null }
   };
 }
-async function runReport(env, peeps) {
+async function runReport(env, peeps, options = {}) {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
@@ -3532,21 +3561,20 @@ async function runReport(env, peeps) {
   const files = await specFilePayload(env, list);
   const specFiles = specFilesOf(list).map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.join(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
   const started = Date.now();
-  const matrixLeg = matrixLegOf(process.env);
-  if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
-  const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
+  const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
+  const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
-  const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
+  let codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
   const sharded = filterOf(list.config).length > 0;
   const whole2 = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
-  const setsFields = announceSetsOf({ codecVersion, list, whole: whole2, rootDir, leg: null });
+  let setsFields = announceSetsOf({ codecVersion, list, whole: whole2, rootDir, leg: null });
   if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
   let fingerprinted;
   const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
   const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list, fingerprintRead) : void 0;
   try {
-    let impact = negotiated.collect ? await prepareImpact({
+    let impact = negotiated.collect ? await (options.prepareImpact ?? prepareImpact)({
       appDir: env.workingDirectory,
       sha: env.sha,
       eventName: env.eventName,
@@ -3559,8 +3587,13 @@ async function runReport(env, peeps) {
     }) : null;
     fingerprinted();
     const leg = impact?.leg ?? null;
+    const named2 = namedLegCodec(codecVersion, leg);
+    if (named2.log) console.log(`[peeps] ${named2.log}`);
+    if (named2.codecVersion !== codecVersion) {
+      codecVersion = named2.codecVersion;
+      setsFields = announceSetsOf({ codecVersion, list, whole: whole2, rootDir, leg: null });
+    }
     const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
-    if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,
       jobUrl,
@@ -7915,6 +7948,7 @@ function onDefaultBranch(env) {
 }
 async function main() {
   const githubToken = takeGithubToken(process.env);
+  const matrixLeg = takeMatrixLeg(process.env);
   const requested = resolveMode(process.env).trim();
   const attach = (process.env["INPUT_MODE"] ?? process.env.PEEPS_MODE ?? "").trim();
   if (attach === "attach-start" || attach === "attach-finish") {
@@ -7979,7 +8013,7 @@ async function main() {
           (error) => console.log(`[peeps] inventory skipped: ${String(error)}`)
         );
       }
-      await runReport(env, peeps);
+      await runReport(env, peeps, { matrixLeg });
       return;
     case "run":
       await runDispatched(env, peeps);

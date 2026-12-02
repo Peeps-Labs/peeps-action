@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 
 import { ISOLATION_FLAGS, type HarnessDigest } from "./evidence/server/bound-types";
+import { canonical } from "./evidence/harness";
 import type { PlaywrightList, PlaywrightSuite } from "./inventory";
 
 /** One test execution's identity, as Peeps' `hashIdentityToken` keys it. */
@@ -315,29 +316,79 @@ export function legOf(input: LegInput): string | null {
  * harness are the same for every entry of a matrix, so two entries would share a leg and one's
  * retry would supersede the other's batch. The runner evaluates action.yml's hidden input
  * defaults (`leg-matrix: ${{ toJSON(matrix) }}`, `leg-job-total: ${{ strategy.job-total }}`,
- * `leg-workflow-ref: ${{ job.workflow_ref }}`); a customer's `leg-key` wins over all of them.
- * Hashed here, so no matrix value leaves the job. The entry's own values, not its index: a re-run
+ * `leg-workflow-ref: ${{ job.workflow_ref }}`); a customer's `leg-key` joins them, and settles the
+ * ambiguity below, but never replaces the job's own matrix.
+ * Only a hash of them goes to Peeps (a plain SHA-256: values with little entropy could be guessed
+ * from it), and the inputs are taken out of the environment before anything spawns
+ * (`takeMatrixLeg`). The entry's own values, not its index: a re-run
  * is the same leg, and an entry added to the matrix moves no other.
  *
  * Ambiguous, so version 3 is refused for the job (`capForLeg`), never a leg the server would guess:
  * - a matrix job (`job-total` above 1) whose matrix didn't arrive;
- * - a job in a called workflow (`job.workflow_ref` isn't the run's `GITHUB_WORKFLOW_REF`): the
- *   caller's matrix is out of its sight. GitHub Enterprise Server gives no `job.workflow_ref`,
- *   so there only the first test applies.
+ * - a job in a called workflow (`job.workflow_ref`'s owner/repo/path isn't the run's
+ *   `GITHUB_WORKFLOW_REF`'s): the caller's matrix is out of its sight;
+ * - a GitHub job whose `job.workflow_ref` is empty (GitHub Enterprise Server, an older runner):
+ *   it can't be told from a called workflow.
  */
 export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): { parts: { matrix?: string; key?: string }; ambiguous: string | null } {
   const read = (name: string) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  // The entry's values, canonical (keys sorted): the runner's text of them, its key order or spacing, moves no leg.
+  const matrixText = read("leg-matrix");
+  let matrixValue: unknown = null;
+  try {
+    matrixValue = matrixText ? JSON.parse(matrixText) : null;
+  } catch {
+    return { parts: {}, ambiguous: "a matrix the action couldn't read; give it a leg-key" };
+  }
+  const isEmpty = matrixValue === null || (typeof matrixValue === "object" && !Array.isArray(matrixValue) && Object.keys(matrixValue).length === 0);
+  // A customer's leg-key adds a distinction and never removes one: the job's own matrix stays a part beside it (A13 review).
   const key = read("leg-key");
-  if (key) return { parts: { key: hash(key) }, ambiguous: null };
-  const matrix = read("leg-matrix");
-  const parts = matrix && matrix !== "null" ? { matrix: hash(matrix) } : {};
+  const parts: { matrix?: string; key?: string } = { ...(isEmpty ? {} : { matrix: hash(canonical(matrixValue)) }), ...(key ? { key: hash(key) } : {}) };
+  if (key) return { parts, ambiguous: null };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
+  // Only the workflow file names the workflow: the @ref part differs by event (a pull request's merge ref, a merge queue's), and GitHub folds case.
+  const fileOf = (ref: string) => ref.replace(/@.*$/, "").toLowerCase();
   const ref = read("leg-workflow-ref");
   const runRef = (env.GITHUB_WORKFLOW_REF ?? "").trim();
-  if (ref && runRef && ref !== runRef) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
+  if (!runRef) return { parts, ambiguous: null };
+  if (!ref) return { parts, ambiguous: "a job whose workflow file the runner didn't name (GitHub Enterprise Server, or an older runner), so a called workflow can't be told apart; give it a leg-key" };
+  if (fileOf(ref) !== fileOf(runRef)) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
   return { parts, ambiguous: null };
+}
+
+/** The action.yml inputs `matrixLegOf` reads. */
+export const LEG_INPUTS = ["INPUT_LEG-MATRIX", "INPUT_LEG-JOB-TOTAL", "INPUT_LEG-WORKFLOW-REF", "INPUT_LEG-KEY"] as const;
+
+/**
+ * `matrixLegOf`, then the inputs removed from `env`, as the github token is (`preview.ts`): the
+ * app, the tests and agent tools copy the action's environment, and the matrix's values or a
+ * customer's key need go no further. Call it before anything spawns.
+ */
+export function takeMatrixLeg(env: NodeJS.ProcessEnv): ReturnType<typeof matrixLegOf> {
+  const leg = matrixLegOf(env);
+  for (const name of LEG_INPUTS) delete env[name];
+  return leg;
+}
+
+/**
+ * `capForLeg`, saying so only when it costs something: a project negotiated version 3. Older
+ * versions are recorded as before, so the line says what still happens.
+ */
+export function legGate<T extends { collect?: ReadonlyArray<{ codecVersion: number }> }>(negotiated: T, ambiguous: string | null, log: (line: string) => void): T {
+  if (ambiguous && negotiated.collect?.some((c) => c.codecVersion >= 3)) log(`recording at version 2 for verified selection because this job's leg can't be told apart: ${ambiguous}`);
+  return capForLeg(negotiated, ambiguous);
+}
+
+/**
+ * The codec a job announces with (A13 review, sol 5): version 3's fields (the inventory, the
+ * filter, the tree, the leg) go up only with a leg the job names. With none (a project's harness
+ * unread, no fingerprint uploaded), it announces as version 2, never leaving Peeps to infer one.
+ */
+export function namedLegCodec(codecVersion: number, leg: string | null): { codecVersion: number; log: string | null } {
+  if (codecVersion < 3 || leg) return { codecVersion, log: null };
+  return { codecVersion: 2, log: "recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read, or no fingerprint went up)" };
 }
 
 /** A job whose leg is ambiguous runs as version 2: every project's codec capped, so no leg, no sets and no v3 recording go up. */
