@@ -41,6 +41,12 @@ export interface RouteBuildInput extends BuildInput {
   requests?: ReadonlyMap<string, RouteRequests>;
   /** The same, read on demand, once per source: `server` says it runs on the server in some route. */
   requestsFor?: (source: string, server: boolean) => RouteRequests | undefined;
+  /**
+   * The app's `public/` files, each by the URL path Next serves it at and its repository path.
+   * One no app route claims is a static route: no code runs, so its closure is the file alone (I6).
+   * Absent is none known, and none placed.
+   */
+  publicFiles?: ReadonlyArray<{ path: string; file: string }>;
   /** Closure ids across every route, at most; past it, no closures (`closure_over_budget`). */
   budget?: number;
 }
@@ -301,6 +307,18 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
       }
     }
   }
+  // Public files (I6, the bench's /robots.txt): Next serves one no route claims as it is, with no
+  // app code, so it is a route whose closure is the file: no stores, no guards, no edges. Middleware
+  // or a proxy would run first, and returned above with no closures at all.
+  const appPatterns = [...new Set(routes.flatMap((e) => (e.pattern === null ? [] : [e.pattern])))];
+  const staticRoutes: string[] = [];
+  for (const { path: served, file } of input.publicFiles ?? []) {
+    const id = `route:${served}`;
+    if (closures.has(id) || appPatterns.some((pattern) => surfaceMeetsFetched(pattern, served))) continue;
+    closures.set(id, new Set([`file:${file}`]));
+    staticRoutes.push(id);
+  }
+
   // Distinct ids plus each route's set references: what the fingerprint stores once closures are sets.
   const { sets, byRoute } = closureSetsOf([...closures.values()].map((c) => [...c]));
   const total = sets.reduce((n, set) => n + set.length, 0) + byRoute.reduce((n, refs) => n + refs.length, 0);
@@ -380,13 +398,13 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();
   const flagsOf = (id: string): RouteFlag[] => [...(opaque.has(id) ? ["opaque_dispatch" as const] : []), ...(prerenderedRoutes.has(id) ? ["prerendered" as const] : [])];
   // A route Peeps can't place is no `route:` entity: the recording names it by its qualification cause instead.
-  const out: RouteBuild[] = [...new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.id, e])).values()].map((e) => ({
-    id: e.id,
-    closure: sorted(closures.get(e.id)),
-    outputs: sorted(outputs.get(e.id)),
-    consumers: sorted(consumers.get(e.id)),
-    navigates: sorted(navigates.get(e.id)),
-    flags: flagsOf(e.id),
+  const out: RouteBuild[] = [...new Set([...routes.flatMap((e) => (e.pattern === null ? [] : [e.id])), ...staticRoutes])].map((id) => ({
+    id,
+    closure: sorted(closures.get(id)),
+    outputs: sorted(outputs.get(id)),
+    consumers: sorted(consumers.get(id)),
+    navigates: sorted(navigates.get(id)),
+    flags: flagsOf(id),
   }));
   out.sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
   return { routes: out, admission, closureBudgetExceeded: false, unplaced };

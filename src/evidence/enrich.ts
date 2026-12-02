@@ -121,7 +121,14 @@ export function enrichNextDir(
     }
     return got ?? undefined;
   };
-  const closures = routeClosures({ ...buildInputOf(nextDir, sourcePrefix), fingerprint, requestsFor });
+  // The app's public files, by the path Next serves each at; a name that reads as a pattern is left out.
+  const publicDir = `${sourcePrefix && sourcePrefix !== "." ? `${sourcePrefix.replace(/\/+$/, "")}/` : ""}public/`;
+  const publicFiles = listFiles
+    ? listFiles()
+        .filter((file) => file.startsWith(publicDir) && !/[:*[\]\\]/.test(file))
+        .map((file) => ({ path: `/${file.slice(publicDir.length)}`, file }))
+    : undefined;
+  const closures = routeClosures({ ...buildInputOf(nextDir, sourcePrefix), fingerprint, requestsFor, ...(publicFiles ? { publicFiles } : {}) });
   const named = new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`)]);
   const traceOnly: Array<[string, string]> = [];
   for (const id of new Set(closures.routes.flatMap((r) => r.closure))) {
