@@ -532,3 +532,18 @@ test("a registry peek() whose body writes another store (an audit log) is a read
   // The same read with nothing else in its body stays a reader of the slot it names.
   assert.deepEqual(with_(`import { quiet } from "@/lib/reg";\nexport function GET() { return Response.json({ d: quiet<{ text: string }>("draft")?.text }); }\n`), { "store:process:draft": ACCESS.reader });
 });
+
+// Fable action-proof review B4: the acquire, partial and reset shortcuts carry their bodies' own effects, as the read does.
+test("a registry get(), drop() or reset() whose body writes another store keeps that write beside its slot access", () => {
+  const audited = (body: string) => ({ "lib/reg.ts": `import { appendFileSync } from "node:fs";\nconst PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\n${body}\n` });
+  const get = ONE({ ...audited(`export function get<T>(name: string, create: () => T): T { appendFileSync("audit.log", name); return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }`), "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport function GET() { return Response.json({ d: get("draft", () => ({ t: "" })).t }); }\n` });
+  assert.equal(get!["store:fs"], ACCESS.writer, JSON.stringify(get));
+  assert.ok(get!["store:process:draft"], JSON.stringify(get));
+  const drop = ONE({ ...audited(`export function drop(name: string): void { appendFileSync("audit.log", name); delete slots[Symbol.for(PREFIX + name)]; }`), "app/api/x/route.ts": `import { drop } from "@/lib/reg";\nexport function POST() { drop("draft"); return new Response(""); }\n` });
+  assert.deepEqual(drop, { "store:fs": ACCESS.writer, "store:process:draft": ACCESS.writer });
+  const reset = ONE({ ...audited(`export function reset(): void { appendFileSync("audit.log", "reset"); for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key]; }`), "app/api/x/route.ts": `import { reset } from "@/lib/reg";\nexport function POST() { reset(); return new Response(""); }\n` });
+  assert.deepEqual(reset, { "store:fs": ACCESS.writer, "store:process:*": ACCESS.writer });
+  // Without anything else in their bodies, as before.
+  const plain = ONE({ "lib/reg.ts": `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function drop(name: string): void { delete slots[Symbol.for(PREFIX + name)]; }\n`, "app/api/x/route.ts": `import { drop } from "@/lib/reg";\nexport function POST() { drop("draft"); return new Response(""); }\n` });
+  assert.deepEqual(plain, { "store:process:draft": ACCESS.writer });
+});

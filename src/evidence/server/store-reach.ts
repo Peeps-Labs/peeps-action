@@ -1244,6 +1244,18 @@ export class StoreProgram {
   }
 
   /**
+   * A registry function's body beside its own slot accesses (S4b review, Fable B4): what its
+   * shortcut doesn't account for, an audit write or a module counter. Its writes to the
+   * registry's slots aren't module state here: the shortcut already says what they are.
+   */
+  bodySummary(module: Module, name: string): Summary {
+    return this.memo(`${module.file}\0${name}\0body`, () => {
+      const decl = module.decls.get(name);
+      return decl ? new FunctionWalk(this, module, true).run(decl) : unboundedSummary(`${module.file}: no declaration of ${name}`);
+    });
+  }
+
+  /**
    * What loading a module does: its top-level code, and that of every module it imports or
    * runs for its side effects. One it can't read, or a local import it can't resolve: every
    * store and every guard.
@@ -1314,6 +1326,8 @@ class FunctionWalk {
   constructor(
     private program: StoreProgram,
     private module: Module,
+    /** Walking a registry function's body for its shortcut: its own slot writes are accounted for there (`bodySummary`). */
+    private ownSlots = false,
   ) {}
 
   run(decl: ts.Node): Summary {
@@ -1562,7 +1576,10 @@ class FunctionWalk {
         this.takes(val);
       } else if (val.kind === "param") this.writesParams.add(val.index);
       // Module state outlives the reset, wherever the write is made from.
-      else if (val.kind === "binding") this.trip("shared", `writes module state ${val.name} in ${val.file}`);
+      else if (val.kind === "binding") {
+        if (this.ownSlots && val.file === this.module.file && val.name === this.module.registry?.slots) continue;
+        this.trip("shared", `writes module state ${val.name} in ${val.file}`);
+      }
     }
   }
 
@@ -2068,11 +2085,19 @@ class FunctionWalk {
       const literal = keyOf(nodes[index], this.module.strings, shadowed);
       return literal === undefined ? ALL_PROCESS : `store:process:${literal}`;
     };
+    // Every registry shortcut carries what its function's body does beside its slot access (an audit write, a call): S4b review, Fable B4.
+    // Its own slot writes are what the shortcut accounts for, so the body is read without them (`bodySummary`).
+    const bodyEffects = () => {
+      const body = this.program.bodySummary(module, name);
+      for (const [other, access] of body.effects) add(this.effects, other, access);
+      this.applyGuards(body.guards);
+    };
     if (registry?.acquire.has(name)) {
       const store = named(registry.acquire.get(name)!);
       // One that may overwrite a live value writes it.
       add(this.effects, store, registry.replaces.has(name) ? ACCESS.writer : ACCESS.registers);
       if (registry.unknown.has(name)) add(this.effects, ALL_PROCESS, ACCESS.writer);
+      bodyEffects();
       const create = nodes.find((n) => ts.isArrowFunction(unwrap(n)) || ts.isFunctionExpression(unwrap(n)));
       const val = { kind: "store" as const, store, seed: seedOf(create, this.module), path: [] };
       // A proven-fresh registration is a membership write and a value read: it takes nothing
@@ -2091,18 +2116,17 @@ class FunctionWalk {
     if (registry?.read.has(name)) {
       const store = named(registry.read.get(name)!);
       add(this.effects, store, ACCESS.reader);
-      // And whatever else its body does (an audit write, a call): a read only of its slot, never of the whole body (S4b review).
-      const body = this.program.summary(module, name);
-      for (const [other, access] of body.effects) add(this.effects, other, access);
-      this.applyGuards(body.guards);
+      bodyEffects();
       return [{ kind: "store", store, seed: null, path: [] }];
     }
     if (registry?.partial.has(name)) {
       add(this.effects, named(registry.partial.get(name)!), ACCESS.writer);
+      bodyEffects();
       return [];
     }
     if (registry?.reset.has(name) || registry?.unknown.has(name)) {
       add(this.effects, ALL_PROCESS, ACCESS.writer);
+      bodyEffects();
       // Only the proven total reset drops every slot (Fable B4), and only when it runs on every
       // path that answers success and its prefix covers every registry prefix the program makes (S4b review).
       if (registry.reset.has(name)) {
