@@ -349,7 +349,8 @@ export function appEdges(file: string, text: string): AppEdges {
   visit(source);
   // Clients made by a factory or imported (`api.get`): the reach's own reading of requests.
   try {
-    const more = requestsIn(file, text);
+    // Its own requests only: links and redirects are read above, each by the rule a test follows it with (A2 navigation edges are for consumers).
+    const more = requestsIn(file, text, new Set(), { navigation: false });
     out.requests.push(...more.paths);
     if (more.opaque) out.unresolvedRequests = true;
   } catch {
