@@ -91,3 +91,19 @@ export default defineConfig({ testDir: "./specs", workers: process.env.CI ? 1 : 
   assert.deepEqual(projects.api?.use, { baseURL: "http://localhost:4000", extraHTTPHeaders: { "x-bench": "1" } });
   assert.equal(list.config.configFile, path.join(root, "playwright.config.ts"));
 });
+
+test("the --list says every global setup and teardown, absolute, not only the first (PQA-3201 A2, review sol P1-5)", async (t) => {
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "peeps-hooks-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(path.resolve(__dirname, "../node_modules"), path.join(root, "node_modules"), "dir");
+  await mkdir(path.join(root, "specs"));
+  for (const hook of ["setup-a.ts", "setup-b.ts", "teardown.ts"]) await writeFile(path.join(root, hook), "export default async () => {};\n");
+  await writeFile(path.join(root, "playwright.config.ts"), `import { defineConfig } from "@playwright/test";
+export default defineConfig({ testDir: "./specs", globalSetup: ["./setup-a.ts", "./setup-b.ts"], globalTeardown: "./teardown.ts" });
+`);
+  await writeFile(path.join(root, "specs", "a.spec.ts"), `import { test } from "@playwright/test";\ntest("a", () => {});\n`);
+  const list = await listTests(readRunnerEnv({ GITHUB_WORKSPACE: root }));
+  assert.deepEqual(list.config.globalSetups, [path.join(root, "setup-a.ts"), path.join(root, "setup-b.ts")]);
+  assert.deepEqual(list.config.globalTeardowns, [path.join(root, "teardown.ts")]);
+});

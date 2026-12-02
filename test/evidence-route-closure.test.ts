@@ -25,6 +25,8 @@ function build(extra: (files: Map<string, string>) => void = () => {}): Map<stri
     "server/app-paths-manifest.json",
     JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js" }),
   );
+  // A complete build writes its server config (required by the closure reader).
+  files.set("required-server-files.json", JSON.stringify({ version: 1, config: {} }));
   extra(files);
   return files;
 }
@@ -259,4 +261,130 @@ test("a consumer whose request folds to *+ still consumes the deeper route it ma
   const all = closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js", "/w/deep/er/page": "app/w/deep/er/page.js" }))), requests);
   assert.deepEqual(route(all, "route:/w/deep/er").consumers, ["route:/api/items"]);
   assert.deepEqual(route(all, "route:/w").consumers, [], "*+ needs a segment");
+});
+
+// ---- review fixes (sol, opus on A2) ----
+
+test("a page and its parallel @slot entries normalise to one route: every entry's closure is that route's (sol P1-2, opus #3a)", () => {
+  const all = closures(
+    build((files) => {
+      const slot = chunk([{ source: `${P}src/app/sso/@panel/page.tsx`, code: "function Panel() {\n  return 1;\n}" }], "slot.js.map");
+      files.set("server/app/sso/@panel/page.js", slot.code);
+      files.set("server/app/sso/@panel/page.js.map", slot.map);
+      files.set("server/app/sso/@panel/page.js.nft.json", JSON.stringify({ version: 1, files: [] }));
+      files.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/sso/@panel/page": "app/sso/@panel/page.js" }));
+    }),
+  );
+  const sso = route(all, "route:/sso");
+  assert.ok(sso.closure.includes("file:src/app/sso/page.tsx") && sso.closure.includes("file:src/app/sso/@panel/page.tsx"), sso.closure.join(", "));
+  assert.equal(all.routes.filter((r) => r.id === "route:/sso").length, 1);
+});
+
+test("incomplete build metadata refuses as manifests_unreadable, never an admitted empty closure (sol P1-3, opus #5)", () => {
+  const bit = (extra: (files: Map<string, string>) => void) => closures(build(extra)).admission.includes("manifests_unreadable");
+  assert.equal(bit(() => {}), false);
+  assert.equal(bit((f) => f.set("server/app/sso/page.js.nft.json", JSON.stringify({}))), true, "a trace with no files list");
+  assert.equal(bit((f) => f.delete("server/app/w/page.js.nft.json")), true, "a route with no trace");
+  assert.equal(bit((f) => (f.delete("server/app/w/page.js"), f.delete("server/app/w/page.js.map"))), true, "an entry the fingerprint never indexed");
+  for (const required of ["routes-manifest.json", "required-server-files.json", "prerender-manifest.json"]) assert.equal(bit((f) => f.delete(required)), true, required);
+  assert.equal(bit((f) => f.set("server/app-paths-manifest.json", JSON.stringify(["not", "a", "map"]))), true, "a manifest of the wrong shape");
+});
+
+test("a Pages Router page Next made static (pages/about.html) is placed by its URL, not unplaced (sol P2-8, opus #2)", () => {
+  const all = closures(
+    build((f) => {
+      f.set("server/pages-manifest.json", JSON.stringify({ "/about": "pages/about.html", "/_app": "pages/_app.js" }));
+      f.set("server/pages/about.html", "<p>about</p>");
+    }),
+  );
+  assert.deepEqual(all.unplaced, []);
+  assert.ok(!all.admission.includes("route_unplaced"));
+  assert.deepEqual(route(all, "route:/about").outputs, ["out:server/pages/about.html"]);
+});
+
+test("a chunk a client chunk loads later (import(), next/dynamic) is in the closure too (opus #3b)", () => {
+  const all = closures(
+    build((files) => {
+      const lazy = chunk([{ source: `${P}src/components/Lazy.tsx`, code: "function Lazy() {\n  return 2;\n}" }], `${BASE.hash}lazy.js.map`);
+      files.set(`static/chunks/${BASE.hash}lazy.js`, lazy.code);
+      files.set(`static/chunks/${BASE.hash}lazy.js.map`, lazy.map);
+      // The client chunk the route's manifest names loads the lazy one by its path.
+      files.set(`static/chunks/${BASE.hash}c1.js`, `${files.get(`static/chunks/${BASE.hash}c1.js`)}\n__turbopack_load__("/_next/static/chunks/${BASE.hash}lazy.js");`);
+    }),
+  );
+  assert.ok(route(all, "route:/sso").closure.includes("file:src/components/Lazy.tsx"), route(all, "route:/sso").closure.join(", "));
+});
+
+test("consumer edges come from each source's own requests, read once per source, server and client alike (sol P1-1, P2-10)", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  const sources: Record<string, string> = { "src/app/api/items/route.ts": 'export async function GET() { return fetch("/sso"); }' };
+  const seen: string[] = [];
+  const files = build();
+  const read = (file: string) => files.get(file) ?? null;
+  const fingerprint = fingerprintBuild({ files: [...files.keys()], read, sourcePrefix: "" });
+  const all = routeClosures({
+    files: [...files.keys()],
+    read,
+    sourcePrefix: "",
+    fingerprint,
+    requestsFor: (source, server) => {
+      seen.push(`${source}:${server}`);
+      const text = sources[source];
+      return text === undefined ? undefined : requestsIn(source, text);
+    },
+  });
+  assert.deepEqual(route(all, "route:/sso").consumers, ["route:/api/items"]);
+  assert.equal(new Set(seen).size, seen.length, "each source asked once per route at most, never per target");
+  assert.ok(seen.includes("src/app/api/items/route.ts:true"));
+});
+
+test("the closure budget counts a heavily shared closure factored, far below its expanded size (sol P2-10)", () => {
+  const shared = (files: Map<string, string>) => {
+    const manifest: Record<string, string> = {};
+    for (let i = 0; i < 20; i++) {
+      const page = chunk([{ source: `${P}src/app/p${i}/page.tsx`, code: `function P${i}() {\n  return ${i};\n}` }], `p${i}.js.map`);
+      files.set(`server/app/p${i}/page.js`, page.code);
+      files.set(`server/app/p${i}/page.js.map`, page.map);
+      files.set(`server/app/p${i}/page.js.nft.json`, JSON.stringify({ version: 1, files: [`../../chunks/ssr/${BASE.hash}s1.js`] }));
+      manifest[`/p${i}/page`] = `app/p${i}/page.js`;
+    }
+    files.set("server/app-paths-manifest.json", JSON.stringify(manifest));
+  };
+  const all = closures(build(shared));
+  const expanded = all.routes.reduce((n, r) => n + r.closure.length, 0);
+  const { closureSetsOf } = require("../src/evidence/server/closure-sets") as typeof import("../src/evidence/server/closure-sets");
+  const { sets, byRoute } = closureSetsOf(all.routes.map((r) => r.closure));
+  const factored = sets.reduce((n, s) => n + s.length, 0) + byRoute.reduce((n, r) => n + r.length, 0);
+  assert.ok(expanded > 2 * factored, `${expanded} vs ${factored}`);
+  assert.equal(closures(build(shared), undefined, factored).closureBudgetExceeded, false);
+  assert.equal(closures(build(shared), undefined, factored - 1).closureBudgetExceeded, true);
+});
+
+test("requestsIn: a client a factory makes (axios.create), here or imported from another module, requests like the factory's own (sol P1-1)", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  assert.deepEqual(requestsIn("a.ts", `const api = axios.create({ baseURL: "/" });\nexport const load = () => api.get("/api/items");`), { paths: ["/api/items"], opaque: false });
+  assert.deepEqual(requestsIn("b.ts", `const api = axios.create();\nexport const load = (u) => api.post(u);`), { paths: [], opaque: true });
+  assert.deepEqual(requestsIn("c.ts", `import { api } from "./client";\nexport const load = (u) => api.get(u);`, new Set(["api"])), { paths: [], opaque: true });
+  assert.deepEqual(requestsIn("d.ts", `import { api } from "./client";\nexport const load = () => api.get("/c/x");`, new Set(["api"])), { paths: ["/c/x"], opaque: false });
+  // Not a client: a Map's get stays no request.
+  assert.deepEqual(requestsIn("e.ts", `const m = new Map();\nexport const f = (k) => m.get(k);`), { paths: [], opaque: false });
+});
+
+test("Peeps' own Next 16.4.3 build (src/proxy.ts): its real server/middleware.js and empty middleware manifest read as a proxy (review opus #5)", () => {
+  const { readFileSync } = require("node:fs") as typeof import("node:fs");
+  const dir = require("node:path").join(__dirname, "fixtures/next16-proxy");
+  const middleware = readFileSync(`${dir}/middleware.js`, "utf8");
+  const sources = JSON.parse(readFileSync(`${dir}/chunk-sources.json`, "utf8")) as string[];
+  const all = closures(
+    build((files) => {
+      files.set("server/middleware.js", middleware);
+      files.set("server/middleware-manifest.json", readFileSync(`${dir}/middleware-manifest.json`, "utf8"));
+      // The chunk middleware.js loads, with its map's real sources (the code is a stand-in).
+      const name = /R\.c\("server\/chunks\/(\[root-of-the-server\][^"]+)"\)/.exec(middleware)![1]!;
+      const root = chunk(sources.map((source, i) => ({ source, code: `function m${i}() {\n  return ${i};\n}` })), `${name}.map`);
+      files.set(`server/chunks/${name}`, root.code);
+      files.set(`server/chunks/${name}.map`, root.map);
+    }),
+  );
+  assert.deepEqual([all.routes, all.admission], [[], ["proxy"]]);
 });

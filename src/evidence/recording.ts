@@ -26,6 +26,8 @@ export interface FingerprintV3Input {
   /** Each route's stores and guards (A9, A10), by route id. A route without one leaves the fingerprint at version 1. */
   states: ReadonlyMap<string, RouteState>;
   harness: HarnessDigest[];
+  /** Plaintext `file:` ids the closures name that no legacy entity holds, each with its value hash: v3 entities only (review sol P2-7). */
+  extraEntities?: Array<[string, string]>;
 }
 
 /** The version 3 sections, every id keyed; null when a route has no state, so nothing reads a missing state as none. */
@@ -41,7 +43,8 @@ function fingerprintV3(fingerprint: Fingerprint, key: Buffer, input: Fingerprint
   // A closure entry is one the fingerprint names (an entity or an entity's file), as Peeps
   // checks. A traced source no entity holds is left out: a change to it is in no closure, so
   // it runs everything, as an unaccounted change does. An output is an `out:` entity.
-  const named = new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`)]);
+  const extra = new Map(input.extraEntities ?? []);
+  const named = new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`), ...extra.keys()]);
   const { sets, byRoute } = closureSetsOf(input.closures.routes.map((route) => keyed(route.closure.filter((id) => named.has(id)))));
   const routes: RecordedRoute[] = input.closures.routes.map((route, i) => ({
     id: tokenOf(key, route.id),
@@ -70,6 +73,10 @@ export function fingerprintRecording(fingerprint: Fingerprint, key: Buffer, v3?:
   // Only what the upload names: a global id that is no entity can't be read.
   const global = fingerprint.global.filter((plain) => fingerprint.entities.has(plain)).map((plain) => tokenOf(key, plain));
   const sections = v3 ? fingerprintV3(fingerprint, key, v3) : null;
+  // A trace-only workspace source is a v3 entity of its own, so its closures can name it; a legacy payload never has it.
+  if (sections && v3?.extraEntities) {
+    for (const [plain, hash] of v3.extraEntities) if (!fingerprint.entities.has(plain)) entities.push({ id: tokenOf(key, plain), file: null, layer: "server", valueHash: keyedId(key, "value", hash).slice(0, VALUE_HEX) });
+  }
   return { kind: "fingerprint", entities, global, ...(sections ?? {}) };
 }
 

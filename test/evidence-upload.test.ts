@@ -303,3 +303,28 @@ test("v3 footprints: each member's bound, isolation, producers and effects, and 
     assert.equal(partial.kind === "footprints" && "inventory" in partial, false);
   }
 });
+
+test("legacy payloads are A1's bytes, pinned, whatever Peeps reads (review sol P2-10)", async () => {
+  const { createHash } = await import("node:crypto");
+  const { fingerprintRecording: fp, footprintsRecording: fps } = await import("../src/evidence/recording");
+  const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+  const members = [{ run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: ["file:a.ts"], paths: ["/x"], partial: ["code" as const], layers: ["browser" as const], reasons: ["x"] }] }];
+  // Digests taken at A1 (28e0ea3), before any A2 change.
+  for (const negotiated of [2, 3]) {
+    assert.equal(sha(encodePayload(fp(fingerprint, key), negotiated)), "e7ed35c96eadeda81ed6b498ac65fc418eb572b3ed1cae517287d99a35a7129a");
+    assert.equal(sha(encodePayload(fps(key, { layers: ["browser", "server"], measured: ["code"], members, codecVersion: 2 }), negotiated)), "04db56c4188e4dfe6c92c488bb67e18ddbe6ab4d6043cfc7a163067d720333dc");
+  }
+  assert.equal(sha(encodePayload(fps(key, { layers: ["browser"], measured: ["code"], members }))), "e63141923a153b5e0dbe4d7e04505b77060797448b9e27ef9b41b3deb4667d96");
+});
+
+test("the action's own encoder refuses what Peeps' checkV3 refuses: a kind-only id, the reserved unplaced flag, an unrecorded route: entity (review opus #9)", async () => {
+  const { fingerprintRecording: compose } = await import("../src/evidence/recording");
+  const closures = { routes: [{ id: "route:/sso", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], flags: [] as never[] }], admission: [] as never[], closureBudgetExceeded: false, unplaced: [] };
+  const blob = compose(fingerprint, key, { closures, states: new Map([["route:/sso", { stores: [], guards: [] }]]), harness: [] });
+  assert.ok(blob.kind === "fingerprint" && blob.routes);
+  if (blob.kind !== "fingerprint") return;
+  assert.doesNotThrow(() => encodePayload(blob, 3, 3));
+  assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, consumers: ["route:"] })) }, 3, 3), /only its kind/);
+  assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, flags: ["unplaced" as const] })) }, 3, 3), /reserved/);
+  assert.throws(() => encodePayload({ ...blob, routes: [] }, 3, 3), /no route record/);
+});

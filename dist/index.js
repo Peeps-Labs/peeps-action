@@ -264,12 +264,18 @@ function withProjectLinks(list, file) {
   } catch {
     return list;
   }
+  let hooks = {};
+  try {
+    hooks = JSON.parse((0, import_node_fs2.readFileSync)(`${file}.hooks.json`, "utf8"));
+  } catch {
+    hooks = {};
+  }
   const byName = new Map(links.map((link) => [link.name, link]));
   const projects = (list.config.projects ?? []).map((project) => {
     const link = byName.get(project.name);
     return link ? { ...project, dependencies: link.dependencies ?? [], ...link.teardown ? { teardown: link.teardown } : {}, ...link.use ? { use: link.use } : {} } : project;
   });
-  return { ...list, config: { ...list.config, projects } };
+  return { ...list, config: { ...list.config, projects, ...hooks.setups && hooks.teardowns ? { globalSetups: hooks.setups, globalTeardowns: hooks.teardowns } : {} } };
 }
 async function specFilePayload(env, list) {
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
@@ -646,8 +652,8 @@ return { default: withEvidence };
 }
 
 // src/report.ts
-var import_promises9 = require("node:fs/promises");
-var import_node_os3 = require("node:os");
+var import_promises10 = require("node:fs/promises");
+var import_node_os4 = require("node:os");
 var import_node_path16 = __toESM(require("node:path"));
 
 // src/narrow.ts
@@ -748,6 +754,9 @@ async function workspaceTestSources(workspace, specs, globalSetups, options = {}
 
 // src/evidence/job.ts
 var import_node_fs3 = require("node:fs");
+var import_promises5 = require("node:fs/promises");
+var import_node_os3 = require("node:os");
+var import_node_zlib2 = require("node:zlib");
 var import_node_path7 = __toESM(require("node:path"));
 
 // src/version.ts
@@ -1101,6 +1110,55 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
   return new Uint8Array(bytes);
 }
 
+// src/evidence/server/closure-sets.ts
+function closureSetsOf(closures) {
+  const groups = [];
+  const groupOf = /* @__PURE__ */ new Map();
+  closures.forEach((closure, route) => {
+    const touched = /* @__PURE__ */ new Map();
+    const fresh = [];
+    for (const id of new Set(closure)) {
+      const g = groupOf.get(id);
+      if (g === void 0) fresh.push(id);
+      else {
+        let list = touched.get(g);
+        if (!list) touched.set(g, list = []);
+        list.push(id);
+      }
+    }
+    for (const [g, ids] of touched) {
+      const group = groups[g];
+      if (ids.length === group.ids.size) group.routes.push(route);
+      else {
+        const at = groups.push({ ids: new Set(ids), routes: [...group.routes, route] }) - 1;
+        for (const id of ids) {
+          group.ids.delete(id);
+          groupOf.set(id, at);
+        }
+      }
+    }
+    if (fresh.length > 0) {
+      const at = groups.push({ ids: new Set(fresh), routes: [route] }) - 1;
+      for (const id of fresh) groupOf.set(id, at);
+    }
+  });
+  const sets = [];
+  const byRoute = closures.map(() => []);
+  for (const { ids, routes } of groups) {
+    if (ids.size === 0) continue;
+    const at = sets.push([...ids].sort()) - 1;
+    for (const route of routes) byRoute[route].push(at);
+  }
+  return { sets, byRoute };
+}
+
+// src/evidence/enrich-wire.ts
+function unfactor(factored) {
+  const { sets, routes, ...rest } = factored;
+  return { ...rest, routes: routes.map((r) => ({ ...r, closure: r.closure.flatMap((at) => sets[at] ?? []) })) };
+}
+var referencesOf = (factored) => factored.routes.reduce((n, r) => n + r.closure.length, 0);
+
 // src/evidence/hash.ts
 var import_node_crypto3 = require("node:crypto");
 var ROUTE_ENCODER_VERSION = 1;
@@ -1169,9 +1227,6 @@ var NOT_HARNESS = /^(?:GITHUB_|RUNNER_|ACTIONS_|PEEPS_)|^CI$/;
 function harnessEnvNames(extraEnv, referenced) {
   return [.../* @__PURE__ */ new Set([...extraEnv, ...referenced])].filter((name) => !NOT_HARNESS.test(name)).sort();
 }
-var NAME = "[A-Za-z_][A-Za-z0-9_]*";
-var DOTTED = new RegExp(`\\bprocess\\.env\\.(${NAME})`, "g");
-var BRACKETED = new RegExp(`\\bprocess\\.env\\[\\s*(["'\`])(${NAME})\\1\\s*\\]`, "g");
 var byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
@@ -1208,6 +1263,15 @@ function harnessDigests(key, input2) {
 }
 
 // src/evidence/fingerprint/wire.ts
+function toWire(fingerprint) {
+  return {
+    entities: [...fingerprint.entities],
+    files: [...fingerprint.files],
+    global: fingerprint.global,
+    scripts: [...fingerprint.scripts],
+    sheets: [...fingerprint.sheets]
+  };
+}
 function fromWire(wire) {
   return {
     entities: new Map(wire.entities),
@@ -1216,32 +1280,6 @@ function fromWire(wire) {
     scripts: new Map(wire.scripts),
     sheets: new Map(wire.sheets)
   };
-}
-
-// src/evidence/server/closure-sets.ts
-function closureSetsOf(closures) {
-  const holders = /* @__PURE__ */ new Map();
-  closures.forEach((closure, route) => {
-    for (const id of new Set(closure)) {
-      let list = holders.get(id);
-      if (!list) holders.set(id, list = []);
-      list.push(route);
-    }
-  });
-  const groups = /* @__PURE__ */ new Map();
-  for (const [id, routes] of holders) {
-    const group = routes.join(",");
-    let entry = groups.get(group);
-    if (!entry) groups.set(group, entry = { ids: [], routes });
-    entry.ids.push(id);
-  }
-  const sets = [];
-  const byRoute = closures.map(() => []);
-  for (const { ids, routes } of groups.values()) {
-    const at = sets.push(ids.sort()) - 1;
-    for (const route of routes) byRoute[route].push(at);
-  }
-  return { sets, byRoute };
 }
 
 // src/evidence/port.ts
@@ -1271,7 +1309,8 @@ function fingerprintV3(fingerprint, key, input2) {
   const records = new Set(input2.closures.routes.map((route) => route.id));
   if (input2.closures.admission.length === 0 && [...fingerprint.entities.keys()].some((id) => id.startsWith("route:") && !records.has(id))) return null;
   const keyed = (ids) => ids.map((id) => tokenOf(key, id));
-  const named2 = /* @__PURE__ */ new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`)]);
+  const extra = new Map(input2.extraEntities ?? []);
+  const named2 = /* @__PURE__ */ new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`), ...extra.keys()]);
   const { sets, byRoute } = closureSetsOf(input2.closures.routes.map((route) => keyed(route.closure.filter((id) => named2.has(id)))));
   const routes = input2.closures.routes.map((route, i) => ({
     id: tokenOf(key, route.id),
@@ -1298,6 +1337,9 @@ function fingerprintRecording(fingerprint, key, v3) {
   }
   const global = fingerprint.global.filter((plain) => fingerprint.entities.has(plain)).map((plain) => tokenOf(key, plain));
   const sections = v3 ? fingerprintV3(fingerprint, key, v3) : null;
+  if (sections && v3?.extraEntities) {
+    for (const [plain, hash] of v3.extraEntities) if (!fingerprint.entities.has(plain)) entities.push({ id: tokenOf(key, plain), file: null, layer: "server", valueHash: keyedId(key, "value", hash).slice(0, VALUE_HEX) });
+  }
   return { kind: "fingerprint", entities, global, ...sections ?? {} };
 }
 function footprintsV3(key, members, input2) {
@@ -1373,7 +1415,7 @@ function gzipRecording(blob, codecVersion) {
 var say = (message) => console.log(`[peeps] ${message}`);
 async function uploadFingerprint(transport, input2, log = say) {
   try {
-    const payload = encodePayload(input2.blob, input2.codecVersion);
+    const payload = encodePayload(input2.blob, input2.codecVersion, input2.writer);
     const digest = (0, import_node_crypto4.createHash)("sha256").update(payload).digest("hex");
     const bytes = (0, import_node_zlib.gzipSync)(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the fingerprint is ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
@@ -1405,24 +1447,36 @@ async function uploadEvidence(transport, input2, log = say) {
 
 // src/evidence/job.ts
 var toolchain = (codecVersion = RECORDING_CODEC_VERSION) => `peeps-action@${ACTION_VERSION}/codec${codecVersion}/routes${ROUTE_ENCODER_VERSION}`;
-function harnessInputOf(job, scanned) {
-  const sources = scanned.harness;
-  const routes = scanned.routes;
+function harnessInputOf(job, enriched, read) {
+  const sources = enriched.harness;
   let fixtures = "unreadable";
-  if (sources && !sources.unreadable) {
+  if (sources && !sources.unreadable && !job.hooksUnreadable) {
     try {
-      fixtures = sources.fixtures.map((file) => ({ file, bytes: job.read(file) }));
+      fixtures = sources.fixtures.map((file) => ({ file, bytes: read(file) }));
     } catch {
       fixtures = "unreadable";
     }
   }
-  const env = sources && routes && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...routes.envNames]), values: job.env } : "unreadable";
+  const whole = enriched.wholeEnv.length > 0 || (sources?.dynamic.length ?? 0) > 0;
+  const env = sources && !sources.unreadable && !whole ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
 }
 var FINGERPRINT_BUDGET_MS = 9e4;
-async function scannerBuild(nextDir, sourcePrefix, extras) {
-  const answer = await runBundled(import_node_path7.default.join(__dirname, "reach.js"), { kind: "fingerprint", root: nextDir, nextDir, sourcePrefix, ...extras }, FINGERPRINT_BUDGET_MS);
-  return answer && answer !== "timeout" ? { fingerprint: fromWire(answer), routes: answer.routes, harness: answer.harness } : null;
+var ENRICH_BUDGET_MS = 6e4;
+async function scannerFingerprint(nextDir, sourcePrefix) {
+  const answer = await runBundled(import_node_path7.default.join(__dirname, "reach.js"), { kind: "fingerprint", root: nextDir, nextDir, sourcePrefix }, FINGERPRINT_BUDGET_MS);
+  return answer && answer !== "timeout" ? fromWire(answer) : null;
+}
+async function scannerEnrich(nextDir, sourcePrefix, fingerprint, extras) {
+  const scratch = await (0, import_promises5.mkdtemp)(import_node_path7.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os3.tmpdir)(), "peeps-enrich-"));
+  try {
+    const fingerprintFile = import_node_path7.default.join(scratch, "fingerprint.json");
+    await (0, import_promises5.writeFile)(fingerprintFile, JSON.stringify(toWire(fingerprint)), { mode: 384 });
+    const answer = await runBundled(import_node_path7.default.join(__dirname, "reach.js"), { kind: "enrich", root: nextDir, nextDir, sourcePrefix, fingerprintFile, ...extras }, ENRICH_BUDGET_MS);
+    return answer && answer !== "timeout" ? answer : null;
+  } finally {
+    await (0, import_promises5.rm)(scratch, { recursive: true, force: true }).catch(() => void 0);
+  }
 }
 var say2 = (line) => console.log(`[peeps] ${line}`);
 async function prepareImpact(input2, log = say2) {
@@ -1450,39 +1504,67 @@ async function prepareImpact(input2, log = say2) {
     log("not recording what this job's tests ran: the checkout isn't the job's commit, or a pull request's isn't GitHub's merge");
     return null;
   }
-  let scanned;
+  let fingerprint;
   try {
-    const repoRoot = (0, import_node_fs3.realpathSync)((await input2.repository.git("rev-parse", "--show-toplevel")).trim());
-    const fingerprintOnly = input2.fingerprint;
-    scanned = fingerprintOnly ? await fingerprintOnly(nextDir, sourcePrefix).then((fingerprint2) => fingerprint2 && { fingerprint: fingerprint2 }) : await (input2.scan ?? scannerBuild)(nextDir, sourcePrefix, { repoRoot, ...input2.harness ? { suite: input2.harness.suite } : {} });
-    if (!scanned) throw new Error("no answer in time");
+    fingerprint = await (input2.fingerprint ?? scannerFingerprint)(nextDir, sourcePrefix);
+    if (!fingerprint) throw new Error("no answer in time");
   } catch (error) {
     log(`not recording what this job's tests ran: the build couldn't be fingerprinted (${String(error).slice(0, 300)})`);
     return null;
   }
-  const { fingerprint } = scanned;
-  if (scanned.routes) {
-    const { closures, ms, dynamicEnv } = scanned.routes;
-    const bytes = Buffer.byteLength(JSON.stringify(closures.routes));
-    const refused = closures.admission.length > 0 ? ` (${closures.admission.join(", ")}: no closures)` : closures.closureBudgetExceeded ? " (over budget)" : "";
-    log(`route closures: ${closures.routes.length} route(s), ${bytes} bytes, ${ms} ms${refused}`);
-    if (closures.unplaced.length > 0) log(`${closures.unplaced.length} route(s) Peeps can't place, such as ${closures.unplaced[0]}`);
-    if (dynamicEnv.length > 0) log(`the app's server code reads process.env[\u2026] with a computed name in ${dynamicEnv.length} file(s), such as ${dynamicEnv[0]}: those names aren't bound`);
+  const writer = input2.writer ?? RECORDING_CODEC_VERSION;
+  const v3Wanted = asked.some((c) => Math.min(c.codecVersion, writer) >= 3);
+  let enriched = null;
+  let repoRootAbs = "";
+  if (v3Wanted) {
+    const started = Date.now();
+    try {
+      const repoRoot = (0, import_node_fs3.realpathSync)((await input2.repository.git("rev-parse", "--show-toplevel")).trim());
+      repoRootAbs = repoRoot;
+      const rel = (file) => import_node_path7.default.relative(repoRoot, file).split(import_node_path7.default.sep).join("/");
+      const suite = input2.harness ? { config: input2.harness.suite.config === null ? null : rel(input2.harness.suite.config), specs: input2.harness.suite.specs.map(rel), globalSetups: input2.harness.suite.globalSetups.map(rel) } : void 0;
+      enriched = await (input2.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...suite ? { suite } : {} });
+    } catch {
+      enriched = null;
+    }
+    if (!enriched) log(`route evidence: couldn't be read in time, so this fingerprint stays at version 1 (${Date.now() - started} ms)`);
+    else {
+      const c = enriched.closures;
+      const result = c.admission.includes("middleware") || c.admission.includes("proxy") ? ` (${c.admission.join(", ")}: no closures)` : c.closureBudgetExceeded ? " (over budget: no closures)" : c.admission.length > 0 ? ` (admission: ${c.admission.join(", ")})` : "";
+      log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
+      if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
+      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: the environment can't be bound`);
+      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic[0]}: the environment can't be bound`);
+    }
   }
-  if (scanned.harness?.dynamic.length) log(`the suite's config reads process.env[\u2026] with a computed name in ${scanned.harness.dynamic[0]}: those names aren't bound`);
-  const harnessInput = input2.harness ? harnessInputOf(input2.harness, scanned) : null;
+  const harnessInput = input2.harness && enriched ? { ...harnessInputOf(input2.harness, enriched, (file) => (0, import_node_fs3.readFileSync)(import_node_path7.default.join(repoRootAbs, ...file.split("/")), "utf8")), matrix: { ...input2.harness.matrix, leg: input2.leg } } : null;
+  if (harnessInput) {
+    const omitted = ["projects", "workers", "retries"].filter((k) => harnessInput[k] === void 0);
+    if (omitted.length > 0) log(`the harness leaves out what the --list didn't say: ${omitted.join(", ")}`);
+  }
+  const closures = enriched ? unfactor(enriched.closures) : null;
   const projects = [];
   for (const collect of asked) {
-    const v3 = scanned.routes && harnessInput && Math.min(collect.codecVersion, RECORDING_CODEC_VERSION) >= 3 ? { closures: scanned.routes.closures, states: /* @__PURE__ */ new Map(), harness: harnessDigests(collect.key, harnessInput) } : void 0;
-    const blob = fingerprintRecording(fingerprint, collect.key, v3);
-    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion }, log);
+    let blob = fingerprintRecording(fingerprint, collect.key);
+    const codecVersion = Math.min(collect.codecVersion, writer);
+    if (closures && enriched && harnessInput && input2.states && codecVersion >= 3) {
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: input2.states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
+      try {
+        if (!("routes" in v3)) log(closures.closureBudgetExceeded ? "route evidence: over the closure budget, so this fingerprint goes up as version 1" : "route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
+        else if ((0, import_node_zlib2.gzipSync)(encodePayload(v3, codecVersion, writer)).length <= MAX_BLOB_BYTES) blob = v3;
+        else log("route evidence: the version 3 fingerprint is over the upload cap, so it goes up as version 1");
+      } catch (error) {
+        log(`route evidence: the version 3 fingerprint couldn't be encoded (${String(error).slice(0, 200)}), so it goes up as version 1`);
+      }
+    }
+    const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
     if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
   }
   return projects.length > 0 ? { fingerprint, projects } : null;
 }
 
 // src/evidence/browser/conflict.ts
-var import_promises5 = require("node:fs/promises");
+var import_promises6 = require("node:fs/promises");
 var import_node_path8 = __toESM(require("node:path"));
 var SOURCE = /\.(?:[cm]?[jt]sx?)$/;
 var STARTS_COVERAGE = /\b(?:startJSCoverage|startCSSCoverage)\b|Profiler\.(?:start|take)PreciseCoverage/;
@@ -1511,7 +1593,7 @@ async function coverageConflictIn(dirs, budget = {}) {
   const walk3 = async (dir) => {
     let entries;
     try {
-      entries = await (0, import_promises5.readdir)(dir, { withFileTypes: true });
+      entries = await (0, import_promises6.readdir)(dir, { withFileTypes: true });
     } catch {
       return null;
     }
@@ -1524,7 +1606,7 @@ async function coverageConflictIn(dirs, budget = {}) {
       } else if (entry.isFile() && (SOURCE.test(entry.name) || entry.name === "package.json") && !seen.has(full)) {
         seen.add(full);
         if (seen.size > maxFiles) return `the suite has too many files to read (over ${maxFiles})`;
-        const text2 = await (0, import_promises5.readFile)(full, "utf8").catch(() => "");
+        const text2 = await (0, import_promises6.readFile)(full, "utf8").catch(() => "");
         bytesLeft -= text2.length;
         if (bytesLeft < 0) return "the suite is too large to read";
         (entry.name === "package.json" ? packages : sources).push({ path: full, text: text2 });
@@ -1711,7 +1793,7 @@ function membersOf(records, coverage, fingerprint, collected, contexts, taints =
 }
 
 // src/evidence/pg/collector.ts
-var import_promises6 = require("node:fs/promises");
+var import_promises7 = require("node:fs/promises");
 var import_node_path9 = __toESM(require("node:path"));
 
 // src/evidence/pg/log.ts
@@ -1899,11 +1981,11 @@ var partial = (reasons, errored = 0) => ({
   ...errored > 0 ? { errored } : {}
 });
 var SETTLE = { quietMs: 500, limitMs: 1e4, pollMs: 100 };
-var jsonFiles = async (dir) => (await (0, import_promises6.readdir)(dir)).filter((n) => n.endsWith(".json")).sort();
+var jsonFiles = async (dir) => (await (0, import_promises7.readdir)(dir)).filter((n) => n.endsWith(".json")).sort();
 async function signature(dir) {
   const parts = [];
   for (const name of await jsonFiles(dir)) {
-    const { size, mtimeMs } = await (0, import_promises6.stat)(import_node_path9.default.join(dir, name));
+    const { size, mtimeMs } = await (0, import_promises7.stat)(import_node_path9.default.join(dir, name));
     parts.push(`${name}\0${size}\0${mtimeMs}`);
   }
   return parts.join("\n");
@@ -1927,7 +2009,7 @@ async function collectTables(dir, settle = SETTLE) {
   const texts = [];
   try {
     if (!await settled(dir, settle)) return partial(["pg_log_unsettled"]);
-    for (const name of await jsonFiles(dir)) texts.push(await (0, import_promises6.readFile)(import_node_path9.default.join(dir, name), "utf8"));
+    for (const name of await jsonFiles(dir)) texts.push(await (0, import_promises7.readFile)(import_node_path9.default.join(dir, name), "utf8"));
   } catch {
     return partial(["pg_log_unreadable"]);
   }
@@ -1991,10 +2073,10 @@ function tablesOfLog(texts) {
 
 // src/evidence/scratch.ts
 var import_node_fs4 = require("node:fs");
-var import_promises7 = require("node:fs/promises");
+var import_promises8 = require("node:fs/promises");
 var import_node_path10 = __toESM(require("node:path"));
 async function openScratch(parent) {
-  const dir = await (0, import_promises7.mkdtemp)(import_node_path10.default.join(parent, "peeps-evidence-"));
+  const dir = await (0, import_promises8.mkdtemp)(import_node_path10.default.join(parent, "peeps-evidence-"));
   const signals = ["SIGTERM", "SIGINT"];
   const onSignal = (signal) => {
     (0, import_node_fs4.rmSync)(dir, { recursive: true, force: true });
@@ -2021,7 +2103,7 @@ async function openScratch(parent) {
     },
     async dispose() {
       for (const s2 of signals) process.off(s2, onSignal);
-      await (0, import_promises7.rm)(dir, { recursive: true, force: true });
+      await (0, import_promises8.rm)(dir, { recursive: true, force: true });
     }
   };
 }
@@ -2587,13 +2669,13 @@ function parseDiff(diff) {
 
 // src/reach/git.ts
 var import_node_child_process4 = require("node:child_process");
-var import_promises8 = require("node:fs/promises");
+var import_promises9 = require("node:fs/promises");
 var import_node_util2 = require("node:util");
 var execFileAsync2 = (0, import_node_util2.promisify)(import_node_child_process4.execFile);
 var MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 async function localRepository(workspace, deadline = Number.POSITIVE_INFINITY) {
   return {
-    workspace: await (0, import_promises8.realpath)(workspace),
+    workspace: await (0, import_promises9.realpath)(workspace),
     async git(...args) {
       const left = deadline - Date.now();
       if (left <= 0) throw new Error("Out of time");
@@ -2726,22 +2808,24 @@ function listedTestsOf(list, rootDir) {
   return out;
 }
 function harnessJobOf(env, list, rootDirAbs, specFiles) {
-  const rel = (file) => import_node_path16.default.relative(env.workspace, import_node_path16.default.resolve(rootDirAbs, file)).split(import_node_path16.default.sep).join("/");
+  const abs = (file) => import_node_path16.default.resolve(rootDirAbs, file);
   const projects = list.config.projects ?? [];
+  const hooks = list.config.globalSetups && list.config.globalTeardowns ? [...list.config.globalSetups, ...list.config.globalTeardowns] : null;
   return {
     appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
     extraEnv: [],
     env: { ...process.env, CI: "1" },
+    // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
     suite: {
-      config: list.config.configFile ? rel(list.config.configFile) : null,
-      specs: specFiles,
-      globalSetups: [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat().map(rel)
+      config: list.config.configFile ? abs(list.config.configFile) : null,
+      specs: specFiles.map((file) => import_node_path16.default.resolve(env.workspace, file)),
+      globalSetups: (hooks ?? [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat()).map(abs)
     },
+    hooksUnreadable: hooks === null,
     projects: projects.length > 0 ? projects.map((p) => ({ name: p.name, dependencies: p.dependencies, use: p.use })) : void 0,
     workers: list.config.workers,
     retries: projects.every((p) => typeof p.retries === "number") && projects.length > 0 ? projects.map((p) => ({ project: p.name, retries: p.retries })) : void 0,
-    matrix: { leg: process.env.GITHUB_JOB ?? "", values: null },
-    read: (file) => (0, import_node_fs7.readFileSync)(import_node_path16.default.join(env.workspace, file), "utf8")
+    matrix: { leg: process.env.GITHUB_JOB ?? "", values: null }
   };
 }
 async function runReport(env, peeps) {
@@ -2878,15 +2962,15 @@ async function completeBatches(peeps, batches, executed) {
   }
 }
 async function executeAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises9.mkdtemp)(import_node_path16.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os3.tmpdir)(), "peeps-"));
+  const scratch = await (0, import_promises10.mkdtemp)(import_node_path16.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
   const planFile = import_node_path16.default.join(scratch, "plan.json");
   const reportDir = import_node_path16.default.join(scratch, "report");
   const plan = { peepsUrl: env.peepsUrl, rootDir: input2.rootDir, runs: input2.runs };
   if (input2.narrowed) plan.narrowed = true;
   if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
-  const evidence = input2.impact ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os3.tmpdir)()).catch(() => null) : null;
+  const evidence = input2.impact ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir };
-  await (0, import_promises9.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
+  await (0, import_promises10.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
   try {
     const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path16.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
@@ -3059,7 +3143,7 @@ function startEarlyAmbient(env, collect, list, startAfter) {
   }
   const app = env.app;
   return (async () => {
-    const dir = await (0, import_promises9.mkdtemp)(import_node_path16.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os3.tmpdir)(), "peeps-ambient-"));
+    const dir = await (0, import_promises10.mkdtemp)(import_node_path16.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-ambient-"));
     return runAmbient({
       app: { ...app, cwd: env.workingDirectory, env: { ...process.env, CI: "1" } },
       preload: realOr(import_node_path16.default.join(__dirname, "evidence-preload.js")),
@@ -3120,7 +3204,7 @@ async function mergeReports(env, blobDir, reportDir) {
 async function* walk2(dir, rel = "") {
   let entries;
   try {
-    entries = await (0, import_promises9.readdir)(dir, { withFileTypes: true });
+    entries = await (0, import_promises10.readdir)(dir, { withFileTypes: true });
   } catch {
     return;
   }
@@ -3134,12 +3218,12 @@ async function* walk2(dir, rel = "") {
 async function uploadReport(peeps, batchId, reportDir) {
   let uploaded = 0;
   for await (const file of walk2(reportDir)) {
-    const info = await (0, import_promises9.stat)(file.abs);
+    const info = await (0, import_promises10.stat)(file.abs);
     if (info.size > MAX_UPLOAD_BYTES) {
       console.log(`[peeps] skipping ${file.rel}: ${info.size} bytes exceeds the upload limit`);
       continue;
     }
-    const bytes = await (0, import_promises9.readFile)(file.abs);
+    const bytes = await (0, import_promises10.readFile)(file.abs);
     try {
       await peeps.postBytes(
         `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(file.rel)}`,
@@ -3342,15 +3426,15 @@ async function exportDispatchedVariables(env, peeps) {
 
 // src/agent.ts
 var import_node_child_process10 = require("node:child_process");
-var import_promises15 = require("node:fs/promises");
+var import_promises16 = require("node:fs/promises");
 var import_node_util4 = require("node:util");
 
 // src/appium.ts
 var import_node_child_process7 = require("node:child_process");
 var import_node_crypto7 = require("node:crypto");
 var import_node_fs10 = require("node:fs");
-var import_promises11 = require("node:fs/promises");
-var import_node_os5 = require("node:os");
+var import_promises12 = require("node:fs/promises");
+var import_node_os6 = require("node:os");
 var import_node_path20 = __toESM(require("node:path"));
 var import_node_url3 = require("node:url");
 
@@ -3392,8 +3476,8 @@ var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 var import_node_child_process6 = require("node:child_process");
 var import_node_crypto6 = require("node:crypto");
 var import_node_fs9 = require("node:fs");
-var import_promises10 = require("node:fs/promises");
-var import_node_os4 = require("node:os");
+var import_promises11 = require("node:fs/promises");
+var import_node_os5 = require("node:os");
 var import_node_path19 = __toESM(require("node:path"));
 var WDIO_CONFIG = /^wdio(\..+)?\.conf\.[cm]?[jt]s$/;
 var PLUGIN_DIR = import_node_path19.default.join(__dirname, "..", "python");
@@ -3520,7 +3604,7 @@ function configArgs(env) {
   return env.configPath ? ["-c", env.configPath] : [];
 }
 async function collectPytest(env) {
-  const scratch = await (0, import_promises10.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-collect-"));
+  const scratch = await (0, import_promises11.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-collect-"));
   const out = import_node_path19.default.join(scratch, "collection.json");
   const { code, output } = await spawnPytest(
     ["--collect-only", "-q", "-p", PLUGIN, ...configArgs(env)],
@@ -3530,7 +3614,7 @@ async function collectPytest(env) {
     throw new Error(`pytest --collect-only exited with ${code}:
 ${output.slice(-4e3)}`);
   }
-  const collection = JSON.parse(await (0, import_promises10.readFile)(out, "utf8"));
+  const collection = JSON.parse(await (0, import_promises11.readFile)(out, "utf8"));
   for (const error of collection.errors) {
     console.log(`[peeps] collection error in ${error.nodeId}:
 ${error.message}`);
@@ -3559,7 +3643,7 @@ async function moduleFilePayload(env, collection) {
   const files = [];
   for (const file of [...modules].sort()) {
     const abs = import_node_path19.default.join(collection.rootDir, file);
-    const bytes = await (0, import_promises10.readFile)(abs);
+    const bytes = await (0, import_promises11.readFile)(abs);
     files.push({
       path: repoRelative2(env, abs),
       blobSha: gitBlobSha(bytes),
@@ -3669,19 +3753,19 @@ function nodeIdArgument(nodeId, rootDirAbs, cwd) {
   return relative + rest;
 }
 async function executePytestAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises10.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
+  const scratch = await (0, import_promises11.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-"));
   const planFile = import_node_path19.default.join(scratch, "plan.json");
   const resultsFile = import_node_path19.default.join(scratch, "results.json");
   const outputDir = import_node_path19.default.join(scratch, "output");
   const artifactsDir = import_node_path19.default.join(scratch, "evidence");
-  await (0, import_promises10.mkdir)(artifactsDir);
+  await (0, import_promises11.mkdir)(artifactsDir);
   const runs = Object.fromEntries(
     Object.entries(input2.byNodeId).map(([nodeId, run]) => [
       nodeId,
       { runId: run.runId, credential: run.credential }
     ])
   );
-  await (0, import_promises10.writeFile)(planFile, JSON.stringify({ peepsUrl: env.peepsUrl, runs }), { mode: 384 });
+  await (0, import_promises11.writeFile)(planFile, JSON.stringify({ peepsUrl: env.peepsUrl, runs }), { mode: 384 });
   const config = env.configPath ? configArgs(env) : input2.collection.iniPath ? ["-c", input2.collection.iniPath] : [];
   const args = ["-p", PLUGIN, "--rootdir", input2.collection.rootDir, ...config];
   if (input2.collection.playwright) args.push("--output", outputDir);
@@ -3739,7 +3823,7 @@ async function executePytestAndReport(env, peeps, input2) {
 async function readOutputDirs(resultsFile, byNodeId) {
   const map = /* @__PURE__ */ new Map();
   try {
-    const results = JSON.parse(await (0, import_promises10.readFile)(resultsFile, "utf8"));
+    const results = JSON.parse(await (0, import_promises11.readFile)(resultsFile, "utf8"));
     for (const [nodeId, dir] of Object.entries(results.outputDirs ?? {})) {
       const run = byNodeId[nodeId];
       if (run) map.set(import_node_path19.default.basename(dir), run.runId);
@@ -3760,7 +3844,7 @@ function artifactName(rel, runIdByOutputDir) {
 async function* walkOutput(dir, rel = "") {
   let entries;
   try {
-    entries = await (0, import_promises10.readdir)(dir, { withFileTypes: true });
+    entries = await (0, import_promises11.readdir)(dir, { withFileTypes: true });
   } catch {
     return;
   }
@@ -3774,13 +3858,13 @@ async function* walkOutput(dir, rel = "") {
 var MAX_EVIDENCE_BYTES = 25 * 1024 * 1024;
 async function stagedEvidence(uploadDir, byNodeId) {
   try {
-    if (!(await (0, import_promises10.lstat)(uploadDir)).isDirectory()) return [];
+    if (!(await (0, import_promises11.lstat)(uploadDir)).isDirectory()) return [];
   } catch {
     return [];
   }
   const runIds = Object.values(byNodeId).map((run) => run.runId);
   const staged = [];
-  for (const entry of await (0, import_promises10.readdir)(uploadDir, { withFileTypes: true })) {
+  for (const entry of await (0, import_promises11.readdir)(uploadDir, { withFileTypes: true })) {
     const name = entry.name;
     if (!entry.isFile() || !/^[A-Za-z0-9._-]{1,200}$/.test(name)) {
       console.log(`[peeps] not uploading ${JSON.stringify(name)}: not a staged attachment`);
@@ -3796,7 +3880,7 @@ async function uploadEvidence2(peeps, batchId, files) {
   let uploaded = 0;
   for (const file of files) {
     try {
-      const info = await (0, import_promises10.lstat)(file.abs);
+      const info = await (0, import_promises11.lstat)(file.abs);
       const cap = /-evidence-video\.mp4$/.test(file.name) ? MAX_VIDEO_BYTES : MAX_EVIDENCE_BYTES;
       if (!info.isFile() || info.size > cap) {
         console.log(`[peeps] skipping attachment ${file.name}: not a file within ${cap} bytes`);
@@ -3804,7 +3888,7 @@ async function uploadEvidence2(peeps, batchId, files) {
       }
       await peeps.postBytes(
         `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(`data/${file.name}`)}`,
-        await (0, import_promises10.readFile)(file.abs)
+        await (0, import_promises11.readFile)(file.abs)
       );
       uploaded += 1;
     } catch (error) {
@@ -3816,7 +3900,7 @@ async function uploadEvidence2(peeps, batchId, files) {
 async function uploadOutput(peeps, batchId, outputDir, runIdByOutputDir) {
   let uploaded = 0;
   for await (const file of walkOutput(outputDir)) {
-    const info = await (0, import_promises10.stat)(file.abs);
+    const info = await (0, import_promises11.stat)(file.abs);
     if (info.size > MAX_UPLOAD_BYTES2) {
       console.log(`[peeps] skipping ${file.rel}: ${info.size} bytes exceeds the upload limit`);
       continue;
@@ -3825,7 +3909,7 @@ async function uploadOutput(peeps, batchId, outputDir, runIdByOutputDir) {
     try {
       await peeps.postBytes(
         `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(name)}`,
-        await (0, import_promises10.readFile)(file.abs)
+        await (0, import_promises11.readFile)(file.abs)
       );
       uploaded += 1;
     } catch (error) {
@@ -3863,7 +3947,7 @@ function wdioConfigPath(env) {
   );
 }
 async function runCollector(env, args, what, extraEnv = {}) {
-  const scratch = await (0, import_promises11.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-collect-"));
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-collect-"));
   const out = import_node_path20.default.join(scratch, "collection.json");
   const { code, output } = await new Promise((resolve, reject) => {
     const child = (0, import_node_child_process7.spawn)(process.execPath, [COLLECTOR, ...args, out], {
@@ -3895,7 +3979,7 @@ async function runCollector(env, args, what, extraEnv = {}) {
     throw new Error(`${what} failed (${code}):
 ${output.slice(-4e3)}`);
   }
-  return JSON.parse(await (0, import_promises11.readFile)(out, "utf8"));
+  return JSON.parse(await (0, import_promises12.readFile)(out, "utf8"));
 }
 async function collectAppium(env, configPath = wdioConfigPath(env)) {
   const collection = await runCollector(env, [configPath], "collecting the WebdriverIO suite");
@@ -3953,7 +4037,7 @@ async function buildAppiumList(env, collection) {
     const file = relativeToRoot(test.file);
     let source = sources.get(test.file);
     if (source === void 0) {
-      const bytes = await (0, import_promises11.readFile)(test.file);
+      const bytes = await (0, import_promises12.readFile)(test.file);
       source = bytes.toString("utf8");
       sources.set(test.file, source);
       files.push({ path: prefix + file, blobSha: gitBlobSha(bytes), content: source });
@@ -4274,13 +4358,13 @@ async function writeWrapperConfig(configPath, options) {
     `export const config = withPeeps(base, ${JSON.stringify(options)});`,
     ""
   ].join("\n");
-  await (0, import_promises11.writeFile)(wrapper, source, { flag: "wx", mode: 384 });
+  await (0, import_promises12.writeFile)(wrapper, source, { flag: "wx", mode: 384 });
   liveWrappers.add(wrapper);
   return {
     configPath: wrapper,
     cleanup: async () => {
       liveWrappers.delete(wrapper);
-      await (0, import_promises11.unlink)(wrapper).catch((error) => {
+      await (0, import_promises12.unlink)(wrapper).catch((error) => {
         if (error.code !== "ENOENT") throw error;
       });
     }
@@ -4304,10 +4388,10 @@ function runWdio(env, configPath, extraEnv) {
   });
 }
 async function executeAppiumAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises11.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-"));
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-"));
   const planFile = import_node_path20.default.join(scratch, "plan.json");
   const artifactsDir = import_node_path20.default.join(scratch, "evidence");
-  await (0, import_promises11.mkdir)(artifactsDir);
+  await (0, import_promises12.mkdir)(artifactsDir);
   const plan = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: input2.runs };
   if (input2.selection) plan.onlyPlanned = true;
   if (input2.selection?.alsoRun?.length) plan.alsoRun = input2.selection.alsoRun;
@@ -4318,7 +4402,7 @@ async function executeAppiumAndReport(env, peeps, input2) {
       `[peeps] Record video is on: recording ${input2.recordVideoRunIds.length} run(s)` + (plan.ffmpeg ? "" : "; ffmpeg is not on this runner, so iOS does not record, Android stops at 3 minutes and no frames are cut")
     );
   }
-  await (0, import_promises11.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
+  await (0, import_promises12.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   const junitDir = hasPackage("@wdio/junit-reporter", import_node_path20.default.dirname(input2.configPath)) ? import_node_path20.default.join(scratch, "junit") : null;
   const options = { junitDir };
   if (input2.selection) {
@@ -4374,7 +4458,7 @@ function junitArtifactName(file) {
 async function uploadJunit(peeps, batchId, junitDir) {
   let names;
   try {
-    names = (await (0, import_promises11.readdir)(junitDir)).filter((name) => name.endsWith(".xml")).sort();
+    names = (await (0, import_promises12.readdir)(junitDir)).filter((name) => name.endsWith(".xml")).sort();
   } catch {
     return;
   }
@@ -4382,10 +4466,10 @@ async function uploadJunit(peeps, batchId, junitDir) {
   for (const name of names) {
     const file = import_node_path20.default.join(junitDir, name);
     try {
-      if ((await (0, import_promises11.stat)(file)).size > MAX_UPLOAD_BYTES3) continue;
+      if ((await (0, import_promises12.stat)(file)).size > MAX_UPLOAD_BYTES3) continue;
       await peeps.postBytes(
         `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(junitArtifactName(name))}`,
-        await (0, import_promises11.readFile)(file)
+        await (0, import_promises12.readFile)(file)
       );
       uploaded += 1;
     } catch (error) {
@@ -4437,13 +4521,13 @@ could not start WebdriverIO: ${error.message}` });
 async function readLocalResults(resultsDir) {
   let names;
   try {
-    names = (await (0, import_promises11.readdir)(resultsDir)).filter((name) => name.endsWith(".jsonl")).sort();
+    names = (await (0, import_promises12.readdir)(resultsDir)).filter((name) => name.endsWith(".jsonl")).sort();
   } catch {
     return [];
   }
   const byRunId = /* @__PURE__ */ new Map();
   for (const name of names) {
-    for (const raw of (await (0, import_promises11.readFile)(import_node_path20.default.join(resultsDir, name), "utf8")).split("\n")) {
+    for (const raw of (await (0, import_promises12.readFile)(import_node_path20.default.join(resultsDir, name), "utf8")).split("\n")) {
       if (!raw.trim()) continue;
       let line;
       try {
@@ -4461,13 +4545,13 @@ async function readLocalResults(resultsDir) {
 async function runAppiumTests(env, input2, options = {}) {
   const redact = options.redact ?? ((text2) => text2);
   const configPath = wdioConfigPath(env);
-  const scratch = await (0, import_promises11.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-agent-run-"));
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-agent-run-"));
   const planFile = import_node_path20.default.join(scratch, "plan.json");
   const artifactsDir = import_node_path20.default.join(scratch, "evidence");
   const resultsDir = import_node_path20.default.join(scratch, "results");
-  await (0, import_promises11.mkdir)(artifactsDir);
+  await (0, import_promises12.mkdir)(artifactsDir);
   const plan = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: [], resultsDir };
-  await (0, import_promises11.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
+  await (0, import_promises12.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   const wdioOptions = {
     junitDir: null,
     // As a file URL: WebdriverIO globs a plain path, and `[id].spec.ts` is a glob.
@@ -4488,7 +4572,7 @@ async function runAppiumTests(env, input2, options = {}) {
   }
   const sources = /* @__PURE__ */ new Map();
   const sourceOf = async (rel) => {
-    if (!sources.has(rel)) sources.set(rel, await (0, import_promises11.readFile)(import_node_path20.default.join(env.workspace, rel), "utf8").catch(() => null));
+    if (!sources.has(rel)) sources.set(rel, await (0, import_promises12.readFile)(import_node_path20.default.join(env.workspace, rel), "utf8").catch(() => null));
     return sources.get(rel) ?? null;
   };
   const results = [];
@@ -4514,7 +4598,7 @@ async function runAppiumTests(env, input2, options = {}) {
       }));
       const pageSource = result.evidence.find((e) => e.name.startsWith("page-source"));
       if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS) {
-        const text2 = await (0, import_promises11.readFile)(pageSource.path, "utf8").catch(() => null);
+        const text2 = await (0, import_promises12.readFile)(pageSource.path, "utf8").catch(() => null);
         if (text2 !== null) {
           inlined += 1;
           result.pageSource = redact(text2.slice(0, AGENT_PAGE_SOURCE_CHARS));
@@ -4537,9 +4621,9 @@ async function runAppiumTests(env, input2, options = {}) {
 // src/device-tools.ts
 var import_node_child_process8 = require("node:child_process");
 var import_node_fs11 = require("node:fs");
-var import_promises12 = require("node:fs/promises");
+var import_promises13 = require("node:fs/promises");
 var import_node_net = require("node:net");
-var import_node_os6 = require("node:os");
+var import_node_os7 = require("node:os");
 var import_node_path21 = __toESM(require("node:path"));
 var DEFAULT_DEVICE_LIMITS = {
   readyWaitMs: 6e4,
@@ -4907,11 +4991,11 @@ ${masked.slice(0, maxChars)}`
       const data = String(await wd("GET", "/screenshot") ?? "");
       const bytes = Buffer.from(data, "base64");
       const size = pngSize(bytes);
-      const dir = import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-device");
-      await (0, import_promises12.mkdir)(dir, { recursive: true });
+      const dir = import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os7.tmpdir)(), "peeps-device");
+      await (0, import_promises13.mkdir)(dir, { recursive: true });
       screenshots += 1;
       const file = import_node_path21.default.join(dir, `screenshot-${screenshots}.png`);
-      await (0, import_promises12.writeFile)(file, bytes);
+      await (0, import_promises13.writeFile)(file, bytes);
       const inline = data.length <= SCREENSHOT_INLINE_BASE64;
       const info = {
         width: size?.width ?? null,
@@ -5108,7 +5192,7 @@ async function startAppiumServer(env, signal, startMs = APPIUM_START_MS) {
     );
   }
   const port = await freePort();
-  const logFile = import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), `peeps-appium-${port}.log`);
+  const logFile = import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os7.tmpdir)(), `peeps-appium-${port}.log`);
   const child = (0, import_node_child_process8.spawn)(
     bin,
     // `warn`: at its default (debug) and at info Appium logs every request
@@ -5199,14 +5283,14 @@ ${output.slice(-2e3)}`);
 var import_node_child_process9 = require("node:child_process");
 var import_node_crypto8 = require("node:crypto");
 var import_node_fs12 = require("node:fs");
-var import_promises14 = require("node:fs/promises");
-var import_node_os8 = require("node:os");
+var import_promises15 = require("node:fs/promises");
+var import_node_os9 = require("node:os");
 var import_node_path23 = __toESM(require("node:path"));
 var import_node_util3 = require("node:util");
 
 // src/pytest-run-tool.ts
-var import_promises13 = require("node:fs/promises");
-var import_node_os7 = require("node:os");
+var import_promises14 = require("node:fs/promises");
+var import_node_os8 = require("node:os");
 var import_node_path22 = __toESM(require("node:path"));
 var RUN_TESTS_HOOK = ".peeps/run-tests";
 var RUN_TESTS_TIMEOUT_MS = 90 * 60 * 1e3;
@@ -5363,7 +5447,7 @@ async function runPytestTool(env, input2, deps = defaultDeps) {
   const browser = input2.browser ?? null;
   const extraEnv = input2.extraEnv ?? {};
   const target = pytestNodeArgument(rel, input2.titlePath, browser);
-  const dir = await (0, import_promises13.mkdtemp)(import_node_path22.default.join((0, import_node_os7.tmpdir)(), "peeps-pytest-"));
+  const dir = await (0, import_promises14.mkdtemp)(import_node_path22.default.join((0, import_node_os8.tmpdir)(), "peeps-pytest-"));
   const junit = import_node_path22.default.join(dir, "junit.xml");
   const evidence = import_node_path22.default.join(dir, "http-calls.json");
   const started = Date.now();
@@ -5399,13 +5483,13 @@ async function runPytestTool(env, input2, deps = defaultDeps) {
     );
     let xml = null;
     try {
-      xml = await (0, import_promises13.readFile)(junit, "utf8");
+      xml = await (0, import_promises14.readFile)(junit, "utf8");
     } catch {
     }
     let calls = null;
     if (!hook) {
       try {
-        calls = await (0, import_promises13.readFile)(evidence, "utf8");
+        calls = await (0, import_promises14.readFile)(evidence, "utf8");
       } catch {
       }
     }
@@ -5422,7 +5506,7 @@ async function runPytestTool(env, input2, deps = defaultDeps) {
       outputTail: ran.output.slice(-8e3)
     };
   } finally {
-    await (0, import_promises13.rm)(dir, { recursive: true, force: true });
+    await (0, import_promises14.rm)(dir, { recursive: true, force: true });
   }
 }
 
@@ -5488,7 +5572,7 @@ async function ensureParentDirInside(workspace, abs) {
   let existing = parent;
   for (; ; ) {
     try {
-      await (0, import_promises14.stat)(existing);
+      await (0, import_promises15.stat)(existing);
       break;
     } catch {
       const up = import_node_path23.default.dirname(existing);
@@ -5496,12 +5580,12 @@ async function ensureParentDirInside(workspace, abs) {
       existing = up;
     }
   }
-  const [realWorkspace, realExisting] = await Promise.all([(0, import_promises14.realpath)(workspace), (0, import_promises14.realpath)(existing)]);
+  const [realWorkspace, realExisting] = await Promise.all([(0, import_promises15.realpath)(workspace), (0, import_promises15.realpath)(existing)]);
   const rel = import_node_path23.default.relative(realWorkspace, realExisting);
   if (rel.startsWith("..") || import_node_path23.default.isAbsolute(rel)) {
     throw new ToolError(`path escapes the workspace: ${import_node_path23.default.relative(workspace, abs)}`);
   }
-  if (existing !== parent) await (0, import_promises14.mkdir)(parent, { recursive: true });
+  if (existing !== parent) await (0, import_promises15.mkdir)(parent, { recursive: true });
 }
 var GREP_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|json|md|yml|yaml|py|pyi|toml|ini|cfg)$/;
 async function patchPaths(runGit, patchFile) {
@@ -5547,7 +5631,7 @@ async function changedFilesWithDigests(workspace, runGit, limits = {}) {
   const fields = stdout.split("\0");
   const files = [];
   let truncated = false;
-  const realWorkspace = await (0, import_promises14.realpath)(workspace);
+  const realWorkspace = await (0, import_promises15.realpath)(workspace);
   const hashing = {
     maxBytes: limits.maxHashBytes ?? MAX_HASH_BYTES,
     outOfTime: () => Date.now() - started >= (limits.budgetMs ?? DIGEST_BUDGET_MS)
@@ -5580,7 +5664,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   const parent = import_node_path23.default.dirname(abs);
   let realParent;
   try {
-    realParent = await (0, import_promises14.realpath)(parent);
+    realParent = await (0, import_promises15.realpath)(parent);
   } catch (error) {
     const code = errorCode(error);
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "deleted", sha256: null };
@@ -5592,7 +5676,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   }
   let info;
   try {
-    info = await (0, import_promises14.lstat)(abs);
+    info = await (0, import_promises15.lstat)(abs);
   } catch (error) {
     const code = errorCode(error);
     if (code === "ENOENT") return { kind: "deleted", sha256: null };
@@ -5617,23 +5701,23 @@ async function commitPaths(workspace, value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_COMMIT_PATHS || !value.every((p) => typeof p === "string" && p.length > 0)) {
     throw new ToolError(`argument "paths" must be an array of 1 to ${MAX_COMMIT_PATHS} non-empty strings`);
   }
-  const realWorkspace = await (0, import_promises14.realpath)(workspace);
+  const realWorkspace = await (0, import_promises15.realpath)(workspace);
   const out = /* @__PURE__ */ new Set();
   for (const relative of value) {
     if (import_node_path23.default.isAbsolute(relative) || /^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative)) {
       throw new ToolError(`path must be repo-relative, not absolute: ${relative}`);
     }
     const abs = jailForWrite(workspace, relative);
-    const info = await (0, import_promises14.lstat)(abs).catch(() => null);
+    const info = await (0, import_promises15.lstat)(abs).catch(() => null);
     if (info?.isSymbolicLink()) throw new ToolError(`path is a symlink: ${relative}`);
     if (info?.isDirectory()) throw new ToolError(`path is a directory, not a file: ${relative}`);
     let existing = info ? abs : import_node_path23.default.dirname(abs);
     for (; ; ) {
-      const found = await (0, import_promises14.lstat)(existing).then(() => true, () => false);
+      const found = await (0, import_promises15.lstat)(existing).then(() => true, () => false);
       if (found || import_node_path23.default.dirname(existing) === existing) break;
       existing = import_node_path23.default.dirname(existing);
     }
-    const real = await (0, import_promises14.realpath)(existing).catch(() => null);
+    const real = await (0, import_promises15.realpath)(existing).catch(() => null);
     if (real === null || import_node_path23.default.relative(realWorkspace, real) !== import_node_path23.default.relative(workspace, existing)) {
       throw new ToolError(
         `path does not resolve to itself (it is under a symlinked directory, or differs in case): ${relative}`
@@ -5689,10 +5773,10 @@ function createToolServer(env, deps = {}) {
   const handlers = {
     async read_file(args) {
       const abs = jail(workspace, str2(args, "path"));
-      const info = await (0, import_promises14.stat)(abs);
+      const info = await (0, import_promises15.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      return { path: str2(args, "path"), content: redact(await (0, import_promises14.readFile)(abs, "utf8")) };
+      return { path: str2(args, "path"), content: redact(await (0, import_promises15.readFile)(abs, "utf8")) };
     },
     async list_files(args) {
       const dir = jail(workspace, str2(args, "path", false) || ".");
@@ -5701,7 +5785,7 @@ function createToolServer(env, deps = {}) {
         if (out.length >= MAX_LIST || depth > 12) return;
         let entries;
         try {
-          entries = await (0, import_promises14.readdir)(d, { withFileTypes: true });
+          entries = await (0, import_promises15.readdir)(d, { withFileTypes: true });
         } catch {
           return;
         }
@@ -5736,7 +5820,7 @@ function createToolServer(env, deps = {}) {
         if (!GREP_FILE.test(rel)) continue;
         let text2;
         try {
-          text2 = await (0, import_promises14.readFile)(jail(workspace, rel), "utf8");
+          text2 = await (0, import_promises15.readFile)(jail(workspace, rel), "utf8");
         } catch {
           continue;
         }
@@ -5753,14 +5837,14 @@ function createToolServer(env, deps = {}) {
       const content = str2(args, "content");
       if (content.length > MAX_FILE_BYTES) throw new ToolError("content too large");
       await ensureParentDirInside(workspace, abs);
-      await (0, import_promises14.writeFile)(abs, content, "utf8");
+      await (0, import_promises15.writeFile)(abs, content, "utf8");
       return { path: rel, bytes: Buffer.byteLength(content) };
     },
     async apply_patch(args) {
       const patch = str2(args, "patch");
-      const dir = await (0, import_promises14.mkdtemp)(import_node_path23.default.join((0, import_node_os8.tmpdir)(), "peeps-patch-"));
+      const dir = await (0, import_promises15.mkdtemp)(import_node_path23.default.join((0, import_node_os9.tmpdir)(), "peeps-patch-"));
       const file = import_node_path23.default.join(dir, "change.patch");
-      await (0, import_promises14.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
+      await (0, import_promises15.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
 `, "utf8");
       for (const touched of await patchPaths(runGit, file)) {
         jailForWrite(workspace, touched);
@@ -5800,7 +5884,7 @@ function createToolServer(env, deps = {}) {
             }
             const archive = import_node_path23.default.join(scratchDir, "peeps.tar");
             const copy = import_node_path23.default.join(scratchDir, "hook");
-            await (0, import_promises14.mkdir)(copy);
+            await (0, import_promises15.mkdir)(copy);
             await runGit(["archive", "--format=tar", "-o", archive, sha, ".peeps"]);
             await execFileAsync3("tar", ["-xf", archive, "-C", copy]);
             return { kind: "ready", path: import_node_path23.default.join(copy, RUN_TESTS_HOOK) };
@@ -5917,7 +6001,7 @@ function createToolServer(env, deps = {}) {
             (await lit("ls-files", "-z", "--with-tree=HEAD", "--", ...paths)).stdout.split("\0").filter(Boolean)
           );
           const present = await Promise.all(
-            paths.map((p) => (0, import_promises14.lstat)(import_node_path23.default.join(workspace, p)).then(() => true, () => false))
+            paths.map((p) => (0, import_promises15.lstat)(import_node_path23.default.join(workspace, p)).then(() => true, () => false))
           );
           const indexed = new Set(
             (await lit("ls-files", "-z", "--", ...paths)).stdout.split("\0").filter(Boolean)
@@ -6072,16 +6156,16 @@ async function readErrorContext(file, redact, allowedRoots) {
   if (import_node_path23.default.basename(file) !== "error-context.md") return null;
   let handle;
   try {
-    if (!(await (0, import_promises14.lstat)(file)).isFile()) return null;
-    const real = await (0, import_promises14.realpath)(file);
-    const roots = await Promise.all(allowedRoots.map((r) => (0, import_promises14.realpath)(r).catch(() => null)));
+    if (!(await (0, import_promises15.lstat)(file)).isFile()) return null;
+    const real = await (0, import_promises15.realpath)(file);
+    const roots = await Promise.all(allowedRoots.map((r) => (0, import_promises15.realpath)(r).catch(() => null)));
     const inside = roots.some((root) => {
       if (root === null) return false;
       const rel = import_node_path23.default.relative(root, real);
       return rel !== "" && !rel.startsWith("..") && !import_node_path23.default.isAbsolute(rel);
     });
     if (!inside) return null;
-    handle = await (0, import_promises14.open)(file, import_node_fs12.constants.O_RDONLY | import_node_fs12.constants.O_NOFOLLOW);
+    handle = await (0, import_promises15.open)(file, import_node_fs12.constants.O_RDONLY | import_node_fs12.constants.O_NOFOLLOW);
     const info = await handle.stat();
     if (!info.isFile()) return null;
     if (info.size > ERROR_CONTEXT_MAX_READ_BYTES) return "too_large";
@@ -6111,7 +6195,7 @@ async function playwrightResults(report, env, redact) {
   const rootDir = config?.rootDir;
   const outputDirs = (config?.projects ?? []).flatMap((p) => typeof p.outputDir === "string" ? [p.outputDir] : []);
   const allowedRoots = [env.workspace, ...outputDirs];
-  const real = (p) => (0, import_promises14.realpath)(p).catch(() => p);
+  const real = (p) => (0, import_promises15.realpath)(p).catch(() => p);
   const workspace = await real(env.workspace);
   let budget = ERROR_CONTEXT_TOTAL_BYTES;
   const results = [];
@@ -6217,9 +6301,9 @@ async function projectGraph(env, run = runCapture, extraEnv = {}, scrub = (text2
   let dir = null;
   const limitMs = 2 * 60 * 1e3;
   try {
-    dir = await (0, import_promises14.mkdtemp)(import_node_path23.default.join((0, import_node_os8.tmpdir)(), "peeps-graph-"));
+    dir = await (0, import_promises15.mkdtemp)(import_node_path23.default.join((0, import_node_os9.tmpdir)(), "peeps-graph-"));
     const reporter = import_node_path23.default.join(dir, "graph-reporter.cjs");
-    await (0, import_promises14.writeFile)(reporter, PROJECT_GRAPH_REPORTER);
+    await (0, import_promises15.writeFile)(reporter, PROJECT_GRAPH_REPORTER);
     const cmd = ["playwright", "test", "--list", `--reporter=${reporter}`];
     if (env.configPath) cmd.push("--config", env.configPath);
     const started = Date.now();
@@ -6249,7 +6333,7 @@ async function projectGraph(env, run = runCapture, extraEnv = {}, scrub = (text2
   } catch (error) {
     return { unavailable: `the listing did not start: ${scrub(String(error.message ?? error)).slice(0, 500)}` };
   } finally {
-    if (dir) await (0, import_promises14.rm)(dir, { recursive: true, force: true }).catch(() => {
+    if (dir) await (0, import_promises15.rm)(dir, { recursive: true, force: true }).catch(() => {
     });
   }
 }
@@ -6427,7 +6511,7 @@ async function runnerInfoFor(env) {
       { cwd: env.workspace }
     );
     const [toplevel = "", sha = ""] = stdout.trim().split("\n");
-    const [realTop, realWorkspace] = await Promise.all([(0, import_promises15.realpath)(toplevel), (0, import_promises15.realpath)(env.workspace)]);
+    const [realTop, realWorkspace] = await Promise.all([(0, import_promises16.realpath)(toplevel), (0, import_promises16.realpath)(env.workspace)]);
     if (realTop === realWorkspace && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) info.checkoutSha = sha;
   } catch {
   }
@@ -6455,8 +6539,8 @@ function playwrightJob(env) {
 
 // src/attach.ts
 var import_node_crypto9 = require("node:crypto");
-var import_promises16 = require("node:fs/promises");
-var import_node_os9 = require("node:os");
+var import_promises17 = require("node:fs/promises");
+var import_node_os10 = require("node:os");
 var import_node_path24 = __toESM(require("node:path"));
 var import_node_url4 = require("node:url");
 var ATTACH_STATE_FILE = "state.json";
@@ -6469,7 +6553,7 @@ async function exportVariables(vars) {
 ${lines}`);
     return;
   }
-  await (0, import_promises16.appendFile)(file, lines);
+  await (0, import_promises17.appendFile)(file, lines);
 }
 function attachConfigSource(input2) {
   const load = !input2.original ? "const loaded = {};" : input2.esm ? `import * as loaded from ${JSON.stringify((0, import_node_url4.pathToFileURL)(input2.original).href)};` : `const loaded = await require(${JSON.stringify(input2.original)});`;
@@ -6499,23 +6583,23 @@ return { default: withPeeps };
 `;
 }
 async function runAttachStart(env) {
-  const stateDir = import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)(), `peeps-attach-${(0, import_node_crypto9.randomUUID)()}`);
-  await (0, import_promises16.mkdir)(stateDir, { recursive: true, mode: 448 });
+  const stateDir = import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), `peeps-attach-${(0, import_node_crypto9.randomUUID)()}`);
+  await (0, import_promises17.mkdir)(stateDir, { recursive: true, mode: 448 });
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
   const configPath = import_node_path24.default.join(dir, `.peeps-attach-${(0, import_node_crypto9.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
   const reporterPath = import_node_path24.default.join(__dirname, "reporter.js");
   try {
-    await (0, import_promises16.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {
+    await (0, import_promises17.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {
       flag: "wx",
       mode: 384
     });
   } catch (error) {
-    if (error.code !== "EEXIST") await (0, import_promises16.unlink)(configPath).catch(() => {
+    if (error.code !== "EEXIST") await (0, import_promises17.unlink)(configPath).catch(() => {
     });
     throw error;
   }
-  await (0, import_promises16.writeFile)(import_node_path24.default.join(stateDir, CONFIG_RECORD), configPath, { mode: 384 });
+  await (0, import_promises17.writeFile)(import_node_path24.default.join(stateDir, CONFIG_RECORD), configPath, { mode: 384 });
   await exportVariables({
     PEEPS_ATTACH_CONFIG: configPath,
     PEEPS_ATTACH_DIR: stateDir,
@@ -6529,10 +6613,10 @@ async function runAttachFinish(_env, peeps) {
     console.log("[peeps] attach: no PEEPS_ATTACH_DIR (attach-start did not run); nothing to finish");
     return;
   }
-  const configPath = await (0, import_promises16.readFile)(import_node_path24.default.join(stateDir, CONFIG_RECORD), "utf8").catch(() => null);
-  if (configPath) await (0, import_promises16.unlink)(configPath).catch(() => {
+  const configPath = await (0, import_promises17.readFile)(import_node_path24.default.join(stateDir, CONFIG_RECORD), "utf8").catch(() => null);
+  if (configPath) await (0, import_promises17.unlink)(configPath).catch(() => {
   });
-  const raw = await (0, import_promises16.readFile)(import_node_path24.default.join(stateDir, ATTACH_STATE_FILE), "utf8").catch(() => null);
+  const raw = await (0, import_promises17.readFile)(import_node_path24.default.join(stateDir, ATTACH_STATE_FILE), "utf8").catch(() => null);
   if (!raw) {
     console.log("[peeps] attach: the run planned nothing with Peeps (no tests ran, or Peeps was unreachable)");
     return;

@@ -44,30 +44,6 @@ export function harnessEnvNames(extraEnv: readonly string[], referenced: readonl
   return [...new Set([...extraEnv, ...referenced])].filter((name) => !NOT_HARNESS.test(name)).sort();
 }
 
-const NAME = "[A-Za-z_][A-Za-z0-9_]*";
-const DOTTED = new RegExp(`\\bprocess\\.env\\.(${NAME})`, "g");
-const BRACKETED = new RegExp(`\\bprocess\\.env\\[\\s*(["'\`])(${NAME})\\1\\s*\\]`, "g");
-const COMPUTED = /\bprocess\.env\[(?!\s*["'`][A-Za-z_][A-Za-z0-9_]*["'`]\s*\])/;
-const DESTRUCTURED = /\{([^{}]*)\}\s*=\s*process\.env\b/g;
-
-/**
- * The environment names a source references as `process.env.NAME`, `process.env["NAME"]` or
- * `const { NAME } = process.env`. A computed `process.env[x]` can't name one: `dynamic`, for
- * the caller to log; it contributes nothing.
- */
-export function envNamesIn(text: string): { names: string[]; dynamic: boolean } {
-  const names = new Set<string>();
-  for (const match of text.matchAll(DOTTED)) names.add(match[1]!);
-  for (const match of text.matchAll(BRACKETED)) names.add(match[2]!);
-  for (const match of text.matchAll(DESTRUCTURED)) {
-    for (const part of match[1]!.split(",")) {
-      const name = /^\s*(?:\.\.\.)?\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(part)?.[1];
-      if (name && !part.trim().startsWith("...")) names.add(name);
-    }
-  }
-  return { names: [...names].sort(), dynamic: COMPUTED.test(text) };
-}
-
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Sorted keys at every level, so equal values give equal text whatever order they came in. */
