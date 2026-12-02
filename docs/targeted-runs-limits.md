@@ -63,6 +63,12 @@ the test in, or runs everything.
   The next push to the base branch records, and narrowing resumes from there.
 - **`--repeat-each` never verifies.** Repeats of one test can't be told apart in its HAR, so a
   recording with them is refused, as is one where Peeps hides a test's requests.
+- **Recordings keep snapshots.** When a job records for verified selection, every test's trace
+  records with snapshots, whatever the config says (`snapshots: false` included): a trace without
+  them holds no request. The traces you keep then carry snapshots too.
+- **Files the app serves must be tracked.** A `public/` file git doesn't track (a generated
+  sitemap, built icons), or a build in a custom `distDir`, refuses the recording: the request
+  can't be placed.
 - **One worker for the reset.** Isolation evidence pairs each attempt with the requests the
   app served while it ran, which works only with `workers` = 1. With more workers the reset
   proves nothing, coupled tests stay in, and a change that writes shared state doesn't narrow.
@@ -98,6 +104,8 @@ the test in, or runs everything.
     could reach a page outside its path family.
   - Callers and writers are read from the repository's tracked files: code in untracked or
     generated files (a gitignored codegen module) isn't seen.
+  - A module named like a test (`*.test.*`, `*.spec.*`) is taken to run in the tests' process,
+    never the app's: an app module named that way isn't seen as a writer.
   - A store's writers are followed through every alias, argument and return. A store handed
     into an object or array literal is read there: code that later changes it through that
     literal isn't seen.
@@ -113,6 +121,10 @@ the test in, or runs everything.
   - A linked page counts with everything it links to and loads, not only what a prefetch runs.
   - An image whose `src` is an imported file (`import photo from "./photo.png"`) reads as an
     unread request, so the page's tests run every time.
+  - A `Location` header whose value is an object is read as a document describing one (an
+    OpenAPI schema), never as a redirect.
+  - An origin whose host is built from more than one value (`https://${tenant}.example.com`)
+    isn't proven own, so a link through it is followed as any page.
   - A request to another host whose address is built (`https://slack.com/api/${method}`) can
     read as a request to one of the app's own routes (`/api/*`), so changes there narrow
     less. Only a destination established as external (a configured app origin or alias, or
