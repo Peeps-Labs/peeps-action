@@ -302,13 +302,23 @@ test("what a test's spec, fixtures and hooks touch directly joins its effects; a
   assert.ok(!("inventory" in compose(none)));
 });
 
-test("a run Playwright repeated (repeatEach) can't be written in the codec's retry-only attempts: no isolation for it, so version 2, never a repeat read as a retry (A12 review: sol 6)", () => {
+// Fable N1: what happens today with `repeatEach > 1` is that the job records nothing, at any version: two
+// records of one run share a retry, and the codec's retry-only attempts refuse that on the v2 encode too.
+// The composer still leaves such a run out of isolation, so it can never be written as v3; the upload
+// below pins today's behaviour (nothing sent), which this PR doesn't change.
+test("a run Playwright repeated (repeatEach > 1) records nothing, as today: the composer gives it no isolation, and the upload, v2 included, sends nothing (A12 review: sol 6, Fable N1)", async () => {
   const base = input();
   const repeated = [...base.records, { ...base.records[0]!, testId: "t1-repeat1", repeatEachIndex: 1, workerStartMs: 160, workerEndMs: 170, beginMs: 160, endMs: 170, identity: { ...base.records[0]!.identity!, repeat: 1 } }];
   const log = { ...base.invocations[0]!.log!, lines: [...base.invocations[0]!.log!.lines, { ...reset, seq: 9, startMs: 161, endMs: 162 }] };
   const parts = composeV3Parts({ ...base, records: repeated, jobRecords: repeated, invocations: [{ log, tests: ["t1", "t2", "t1-repeat1"], problems: [] }] });
   assert.equal(parts.isolation.has("r1"), false);
   assert.ok(parts.isolation.has("r2"));
+  const { uploadEvidence } = await import("../src/evidence/upload");
+  const { membersOf } = await import("../src/evidence/members");
+  const job = membersOf(repeated, [], { scripts: new Map(), sheets: new Map(), files: new Map() } as never, { coverage: false, har: true }, []);
+  const sent: Uint8Array[] = [];
+  const ok = await uploadEvidence({ postBytes: async (_p: string, b: Uint8Array) => (sent.push(b), {}), postJson: async () => ({}) } as never, { batchId: "b", key, layers: job.layers, measured: job.measured, members: job.members, codecVersion: 3, v3: parts, writer: 3 }, () => undefined);
+  assert.deepEqual([ok, sent.length], [false, 0], "today's behaviour: nothing recorded");
 });
 
 // Fable B1: a setup project's test runs in every recording invocation. Each physical attempt now leaves

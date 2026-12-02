@@ -137,7 +137,8 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
     for (const r of planned) byRun.set(r.runId, [...(byRun.get(r.runId) ?? []), r]);
     const placed = new Set(input.invocations.filter((i) => i.log && i.log.state === "ok" && i.problems && ownedCleanly(i.problems)).flatMap((i) => i.tests));
     for (const [run, records] of byRun) {
-      // A run Playwright repeated holds two attempts of one retry: the codec's attempts are by retry alone, so it can't be written (v2).
+      // A run Playwright repeated holds two attempts of one retry: the codec's attempts are by retry alone, so it's never written as v3.
+      // (Today such a job records nothing at all: the v2 encode refuses the duplicate retry too, Fable N1.)
       const retries = records.map((r) => r.retry);
       if (records.some((r) => (r.repeatEachIndex ?? 0) > 0) || new Set(retries).size !== retries.length) continue;
       const list: AttemptIsolation[] = [];
