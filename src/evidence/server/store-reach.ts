@@ -247,6 +247,8 @@ const SCHEDULERS = new Set(["setTimeout", "setInterval", "setImmediate", "queueM
 /** Array methods that call their callback before they return. */
 const SYNC_CALLBACKS = new Set(["map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "reduceRight", "flatMap", "sort", "toSorted"]);
 
+/** Array methods that hand back what their callback returns: an async one makes promises. */
+const ASYNC_ARRAY_METHODS = new Set(["map", "flatMap", "filter", "find", "findLast", "some", "every"]);
 const isAsync = (fn: ts.Node | null): boolean => !!fn && ts.canHaveModifiers(fn) && (ts.getModifiers(fn) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
 
 /** Packages whose calls are known to finish before they return. */
@@ -895,6 +897,10 @@ class FunctionWalk {
   private promiseCall(expression: ts.Expression): boolean {
     if (!ts.isCallExpression(expression)) return false;
     const callee = unwrap(expression.expression);
+    // `(async () => { … })()`: an async function called where it stands.
+    if ((ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) && isAsync(callee)) return true;
+    // `items.map(async (x) => …)`: an array of promises.
+    if (ts.isPropertyAccessExpression(callee) && ASYNC_ARRAY_METHODS.has(callee.name.text) && expression.arguments.some((arg) => isAsync(unwrap(arg)))) return true;
     const chain: string[] = [];
     let root: ts.Expression = callee;
     while (ts.isPropertyAccessExpression(root)) {
@@ -1347,6 +1353,8 @@ class FunctionWalk {
       for (const arg of node.arguments) this.serverActions(arg);
       return [];
     }
+    // `forEach(async (x) => …)`: forEach drops each promise.
+    if (callee.kind === "method" && callee.name === "forEach" && node.arguments.some((arg) => isAsync(unwrap(arg)))) this.guards.background = true;
     const syncCallee =
       (callee.kind === "method" && SYNC_CALLBACKS.has(callee.name)) ||
       (callee.kind === "fn" && callee.module.registry?.acquire.has(callee.name) === true) ||
@@ -1465,7 +1473,7 @@ class FunctionWalk {
 
   private packageCall(callee: { spec: string; chain: string[] }, args: Val[][]): Val[] {
     const method = callee.chain[callee.chain.length - 1]!;
-    if ((callee.spec === "next/server" && method === "after") || method === "waitUntil") this.guards.background = true;
+    if ((callee.spec === "next/server" && /^(?:unstable_)?after$/.test(method)) || method === "waitUntil") this.guards.background = true;
     const client = storeOfClient(callee.spec);
     if (client) {
       // Making a client hands it back; using one hands back a result or a query builder.
