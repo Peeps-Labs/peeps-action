@@ -52,6 +52,8 @@ function fingerprintV3(fingerprint: Fingerprint, key: Buffer, input: Fingerprint
     outputs: keyed(route.outputs.filter((id) => fingerprint.entities.has(id))),
     // A consumer is another route record (Peeps' check).
     consumers: keyed(route.consumers.filter((id) => records.has(id))),
+    // A navigation's target is another route record too.
+    navigates: keyed((route.navigates ?? []).filter((id) => records.has(id))),
     flags: [...route.flags],
     stores: states[i]!.stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
     guards: [...states[i]!.guards],
