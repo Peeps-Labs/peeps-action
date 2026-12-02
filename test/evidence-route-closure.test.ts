@@ -484,7 +484,9 @@ test("the committed dist/reach.js answers kind enrich as the job drives it: fing
   const answer = await runBundled<import("../src/evidence/enrich-wire").Enrichment>(scanner, { kind: "enrich", root: next, nextDir: next, sourcePrefix: "", fingerprintFile, repoRoot: repo }, 60_000);
   assert.ok(answer && answer !== "timeout");
   const inProcess = enrichNextDir(next, "", fromWire(JSON.parse(JSON.stringify(toWire(fromWire(wire))))), repo);
-  assert.deepEqual({ ...answer, ms: 0 }, JSON.parse(JSON.stringify({ ...inProcess, ms: 0 })));
+  // Timings differ run to run, whatever parts the enrichment carries (A11 adds route states and their `statesMs`).
+  const untimed = (e: object) => ({ ...e, ms: 0, ...("statesMs" in e ? { statesMs: 0 } : {}) });
+  assert.deepEqual(untimed(answer), JSON.parse(JSON.stringify(untimed(inProcess))));
   assert.ok(answer.closures.routes.length >= 3);
 });
 
@@ -506,4 +508,38 @@ test("the enrichment walks the repository listing once, for consumers and the su
   let walks = 0;
   enrichNextDir(next, "", fingerprintNextDir(next, ""), repo, { config: null, specs: [], globalSetups: [] }, () => ((walks += 1), ["src/app/api/items/route.ts"]));
   assert.equal(walks, 1);
+});
+
+// S4b review (Fable B1): navigation sends the browser to a route as surely as a fetch does. Each
+// primitive is an own-host request edge when its target is readable, and opaque when it isn't.
+test("requestsIn: a Link, an anchor, a form action, router.push/replace/prefetch, redirect, permanentRedirect, NextResponse.redirect and revalidatePath are requests; an unreadable target is opaque", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  const one = (file: string, text: string) => requestsIn(file, text);
+  assert.deepEqual(one("a.tsx", `import Link from "next/link";\nexport default function P() { return <Link href="/c/timing/dispatch-board">go</Link>; }`), { paths: ["/c/timing/dispatch-board"], opaque: false });
+  assert.deepEqual(one("b.tsx", `export default function P() { return <a href="/y?x=1">y</a>; }`), { paths: ["/y"], opaque: false });
+  assert.deepEqual(one("c.tsx", `export default function P() { return <form action="/api/save" method="post"><button /></form>; }`), { paths: ["/api/save"], opaque: false });
+  assert.deepEqual(one("d.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P() { const router = useRouter(); return <button onClick={() => { router.push("/y"); router.replace(\`/z/\${id}\`); router.prefetch("/w"); }} />; }`), { paths: ["/w", "/y", "/z/:id"], opaque: false });
+  assert.deepEqual(one("e.ts", `import { redirect, permanentRedirect } from "next/navigation";\nexport function GET() { if (x) permanentRedirect("/old"); redirect("/y"); }`), { paths: ["/old", "/y"], opaque: false });
+  assert.deepEqual(one("f.ts", `import { NextResponse } from "next/server";\nexport function GET(req: Request) { return NextResponse.redirect(new URL("/c/timing/dispatch-board", req.url), 303); }`), { paths: ["/c/timing/dispatch-board"], opaque: false });
+  assert.deepEqual(one("g.ts", `import { revalidatePath } from "next/cache";\nexport async function save() { "use server"; revalidatePath("/list"); }`), { paths: ["/list"], opaque: false });
+  // Unreadable targets: opaque.
+  assert.equal(one("h.tsx", `export default function P({ to }: { to: string }) { return <Link href={to}>go</Link>; }`).opaque, true);
+  assert.equal(one("i.ts", `import { redirect } from "next/navigation";\nexport function GET() { redirect(pick()); }`).opaque, true);
+  assert.equal(one("j.ts", `import { NextResponse } from "next/server";\nexport function GET(req: Request) { return NextResponse.redirect(target(req)); }`).opaque, true);
+  assert.equal(one("k.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P({ to }: { to: string }) { const router = useRouter(); router.push(to); return null; }`).opaque, true);
+  // A Link's href object with a literal pathname is that path; another host's link or a fragment isn't this app's route.
+  assert.deepEqual(one("l.tsx", `export default function P() { return <Link href={{ pathname: "/y", query: { a: 1 } }}>y</Link>; }`), { paths: ["/y"], opaque: false });
+  assert.deepEqual(one("m.tsx", `export default function P() { return <><a href="#top">top</a><a href="mailto:x@y.z">mail</a></>; }`), { paths: [], opaque: false });
+  // A form whose action is a server action (a function) is that action's, not a URL: route-closure ties server actions apart.
+  assert.deepEqual(one("n.tsx", `import { save } from "./actions";\nexport default function P() { return <form action={save}><button /></form>; }`), { paths: [], opaque: false });
+});
+
+test("a store-free route that redirects to Y makes Y's consumers include it (Fable nav-probe shape)", () => {
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  const sources: Record<string, string> = { "src/app/api/items/route.ts": `import { NextResponse } from "next/server";\nexport async function GET(req: Request) { return NextResponse.redirect(new URL("/sso", req.url), 303); }` };
+  const files = build();
+  const read = (file: string) => files.get(file) ?? null;
+  const fingerprint = fingerprintBuild({ files: [...files.keys()], read, sourcePrefix: "" });
+  const all = routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint, requestsFor: (source) => (sources[source] === undefined ? undefined : requestsIn(source, sources[source]!)) });
+  assert.deepEqual(route(all, "route:/sso").consumers, ["route:/api/items"]);
 });
