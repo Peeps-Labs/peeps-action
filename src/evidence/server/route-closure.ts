@@ -51,7 +51,9 @@ export const CLOSURE_BUDGET = 2_000_000;
  * and the error pages any request can end on. A change to one is in no route's closure, so it
  * runs everything, as an ambient change does.
  */
-const NEXT_OWN = new Set(["/_app", "/_document", "/_error", "/404", "/500", "/_not-found/page", "/_global-error/page"]);
+const NEXT_OWN = new Set(["/_app", "/_document", "/_error", "/_not-found/page", "/_global-error/page"]);
+/** A Pages Router `404`/`500`: Next's own when static (`.html`); one with data fetching (`.js`) is the app's page (review Fable A2 #3). */
+const ERROR_PAGES = new Set(["/404", "/500"]);
 
 /**
  * A manifest entry's route. Every entry is routable, so a `_` segment is the literal one a
@@ -107,7 +109,7 @@ function entries(input: BuildInput, unreadable: () => void): Entry[] {
         unreadable();
         continue;
       }
-      if (NEXT_OWN.has(key)) continue;
+      if (NEXT_OWN.has(key) || (ERROR_PAGES.has(key) && file.endsWith(".html"))) continue;
       // A Pages Router page Next made static is `pages/about.html`: its URL key places it (review sol P2-8, opus #2).
       const pattern = router === "pages" && file.endsWith(".html") ? patternOf(`pages${key === "/" ? "/index" : key}.js`) : patternOf(file);
       out.push({ id: pattern ? `route:${pattern}` : `out:server/${file}`, pattern, file: `server/${file}`, key, router });
@@ -259,8 +261,11 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
         const file = path.normalize(path.join(path.dirname(entry.file), item));
         if (file.includes("node_modules/")) continue;
         if (!file.startsWith("../")) keysOf(fingerprint.scripts.get(file), server);
-        // Outside `.next`: workspace source. One `..` is the app's directory.
-        else server.add(`file:${path.normalize(path.join(input.sourcePrefix || ".", file.slice(3)))}`);
+        // Outside `.next`, which sits in the app's directory: a workspace source, by its repository path (review Fable A2 #4).
+        else {
+          const source = path.posix.normalize(path.posix.join(input.sourcePrefix || ".", ".next", file));
+          if (!source.startsWith("../") && source !== "..") server.add(`file:${source}`);
+        }
       }
     }
     for (const key of server) {

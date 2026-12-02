@@ -382,3 +382,81 @@ test("Peeps' own Next 16.4.3 build (src/proxy.ts): its real server/middleware.js
   );
   assert.deepEqual([all.routes, all.admission], [[], ["proxy"]]);
 });
+
+/** A .next and a repository on disk: every real closure source written, generated module ids left as they are. */
+function onDisk(files: Map<string, string>, skip: (source: string) => boolean) {
+  const { mkdtempSync, mkdirSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const nodePath = require("node:path") as typeof import("node:path");
+  const repo = mkdtempSync(nodePath.join(require("node:os").tmpdir(), "peeps-repo-"));
+  const next = nodePath.join(repo, ".next");
+  for (const [file, text] of files) {
+    mkdirSync(nodePath.dirname(nodePath.join(next, file)), { recursive: true });
+    writeFileSync(nodePath.join(next, file), text);
+  }
+  for (const id of new Set(closures(files).routes.flatMap((r) => r.closure))) {
+    if (!id.startsWith("file:")) continue;
+    const source = id.slice("file:".length);
+    if (skip(source)) continue;
+    mkdirSync(nodePath.dirname(nodePath.join(repo, source)), { recursive: true });
+    writeFileSync(nodePath.join(repo, source), "export const x = 1;\n");
+  }
+  return { repo, next };
+}
+
+test("generated module ids (templates with ?/#, node_modules/next/src, Turbopack's client proxy, a route-entry) are no repository files and never make a route opaque (Fable A2 blocking 1)", () => {
+  const { enrichNextDir } = require("../src/evidence/enrich") as typeof import("../src/evidence/enrich");
+  const { fingerprintNextDir } = require("../src/evidence/fingerprint/read-build") as typeof import("../src/evidence/fingerprint/read-build");
+  const { unfactor } = require("../src/evidence/enrich-wire") as typeof import("../src/evidence/enrich-wire");
+  const files = build((f) => {
+    const page = chunk(
+      [
+        { source: "webpack://_N_E/./src/app/w/page.tsx", code: "function WPage() {\n  return 1;\n}" },
+        { source: "webpack://_N_E/./node_modules/next/dist/esm/build/templates/app-page.js?page=/w/page#server/app/w/page.js", code: "function handler() {\n  return 3;\n}" },
+        { source: "webpack://_N_E/./node_modules/next/src/build/templates/app-page-runtime.ts", code: "function runtime() {\n  return 4;\n}" },
+        { source: "webpack://_N_E/./src/app/w/Button.tsx/__nextjs-internal-proxy.mjs", code: "function proxy() {\n  return 5;\n}" },
+        { source: "webpack://_N_E/./src/app/favicon.ico--route-entry.js", code: "function icon() {\n  return 6;\n}" },
+      ],
+      "page.js.map",
+      "(self.webpackChunk_N_E = self.webpackChunk_N_E || []).push([[1], {",
+    );
+    f.set("server/app/w/page.js", page.code);
+    f.set("server/app/w/page.js.map", page.map);
+  });
+  const generated = (source: string) => /node_modules\/|[?#]|__nextjs-internal-proxy\.mjs$|--route-entry\.js$/.test(source);
+  const w = route(closures(files), "route:/w");
+  for (const shape of ["?page=", "next/src/build/templates", "__nextjs-internal-proxy.mjs", "--route-entry.js"]) assert.ok(w.closure.some((id) => id.includes(shape)), `${shape} in ${w.closure.join(", ")}`);
+  const { repo, next } = onDisk(files, generated);
+  const enriched = unfactor(enrichNextDir(next, "", fingerprintNextDir(next, ""), repo).closures);
+  assert.deepEqual(enriched.routes.filter((r) => r.flags.includes("opaque_dispatch")).map((r) => r.id), []);
+  // Any other source whose read fails stays opaque: the change can only widen.
+  const missing = onDisk(files, (source) => generated(source) || source === "src/app/w/page.tsx");
+  const opaque = unfactor(enrichNextDir(missing.next, "", fingerprintNextDir(missing.next, ""), missing.repo).closures);
+  assert.deepEqual(opaque.routes.filter((r) => r.flags.includes("opaque_dispatch")).map((r) => r.id), ["route:/w"]);
+});
+
+test("a Pages Router 404 or 500 with data fetching (pages/404.js) is a route with a record, not Next's own; a static one (.html) stays Next's (Fable A2 #3)", () => {
+  const all = closures(
+    build((f) => {
+      f.set("server/pages-manifest.json", JSON.stringify({ "/_app": "pages/_app.js", "/404": "pages/404.js", "/500": "pages/500.html" }));
+      const page = chunk([{ source: "webpack://_N_E/./src/pages/404.tsx", code: "function NotFound() {\n  return 1;\n}" }], "404.js.map", "(self.webpackChunk_N_E = self.webpackChunk_N_E || []).push([[1], {");
+      f.set("server/pages/404.js", page.code);
+      f.set("server/pages/404.js.map", page.map);
+      f.set("server/pages/404.js.nft.json", JSON.stringify({ version: 1, files: [] }));
+    }),
+  );
+  assert.ok(route(all, "route:/404").closure.includes("file:src/pages/404.tsx"), route(all, "route:/404").closure.join(", "));
+  assert.ok(!all.routes.some((r) => r.id === "route:/500"));
+  assert.deepEqual(all.unplaced, []);
+});
+
+test("a traced workspace file outside the app directory keeps its repository path; one escaping the repository is left out (Fable A2 #4)", () => {
+  const files = build((f) => {
+    f.set("server/app/api/items/route.js.nft.json", JSON.stringify({ version: 1, files: ["../../../../../src/lib/db.ts", "../../../../../../../packages/ui/x.json", "../../../../../../../../outside.ts"] }));
+  });
+  const read = (file: string) => files.get(file) ?? null;
+  const fingerprint = fingerprintBuild({ files: [...files.keys()], read, sourcePrefix: "apps/web" });
+  const api = route(routeClosures({ files: [...files.keys()], read, sourcePrefix: "apps/web", fingerprint }), "route:/api/items");
+  assert.ok(api.closure.includes("file:apps/web/src/lib/db.ts"), api.closure.join(", "));
+  assert.ok(api.closure.includes("file:packages/ui/x.json"), api.closure.join(", "));
+  assert.ok(!api.closure.some((id) => id.includes("outside.ts") || id.includes("..")), api.closure.join(", "));
+});

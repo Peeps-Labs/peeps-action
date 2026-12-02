@@ -20,6 +20,15 @@ import { harnessSources } from "./harness-sources";
 import { factor, type Enrichment } from "./enrich-wire";
 import { routeClosures, type RouteRequests } from "./server/route-closure";
 
+/**
+ * A module id the bundler made, never a repository file: a dependency (Next's templates included,
+ * `?page=…#…` copies too), Turbopack's client-reference proxy, a metadata route entry. Its
+ * failed read says nothing about the app's requests, so it is no requester (review Fable A2
+ * blocking 1). By shape, never by the repository listing alone: that skips `dist`, `build`,
+ * `out` and `coverage`, where a real source would then go unscanned.
+ */
+export const isGeneratedModule = (source: string): boolean => /(?:^|\/)node_modules\/|[?#]|\/__nextjs-internal-proxy\.mjs$|--route-entry\.js$/.test(source);
+
 export function enrichNextDir(
   nextDir: string,
   sourcePrefix: string,
@@ -61,7 +70,7 @@ export function enrichNextDir(
   const wholeEnv: string[] = [];
   // Each closure source once, read on demand: its own requests, and its environment names when it runs on the server.
   const requestsFor = (source: string, server: boolean): RouteRequests | undefined => {
-    if (!/\.(?:[cm]?[jt]sx?)$/.test(source) || source.startsWith("[")) return undefined;
+    if (!/\.(?:[cm]?[jt]sx?)$/.test(source) || source.startsWith("[") || isGeneratedModule(source)) return undefined;
     let got = parsed.get(source);
     if (got === undefined) {
       let text: string | null = null;
