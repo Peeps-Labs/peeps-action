@@ -28,7 +28,7 @@ const NAVIGATING_ATTRIBUTES: Record<string, string> = { Link: "href", a: "href",
 /** Hosts that are this machine: a URL on one may be the app's own. */
 const LOOPBACK_HOSTS = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::[^/]*)?$/i;
 /** A literal URL on another host (`https://api.postmarkapp.com/email`): never a request to this app (I6). A computed host or base stays a path. */
-const foreignHost = (address: string): boolean => {
+export const foreignHost = (address: string): boolean => {
   const host = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i.exec(address)?.[1];
   return host !== undefined && !host.includes("${x}") && !LOOPBACK_HOSTS.test(host);
 };
