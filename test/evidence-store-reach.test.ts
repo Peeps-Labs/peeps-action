@@ -432,3 +432,26 @@ test("fable B4: a registry read that doesn't fill its slot reads that store; a w
   assert.deepEqual(with_(`import { peek } from "@/lib/reg";\nexport function POST() { const d = peek<{ text: string }>("draft"); if (d) d.text = "x"; return new Response(""); }\n`), { "store:process:draft": ACCESS.writer });
   assert.deepEqual(with_(`import { count } from "@/lib/reg";\nexport function GET() { return Response.json({ n: count() }); }\n`), { "store:process:*": ACCESS.writer });
 });
+
+test("fable B1, on a real Turbopack build: its virtual modules stand for real sources; the favicon is an image, and a page's client proxy is its component", () => {
+  const favicon = routeEntries({
+    id: "route:/favicon.ico",
+    closure: ["file:[turbopack]/nodejs/runtime/build-base.ts", "file:app/favicon.ico--route-entry.js", "file:node_modules/next/src/build/templates/app-route.ts#server/app/favicon.ico/route.js"],
+    flags: [],
+  });
+  assert.deepEqual([favicon.entries, favicon.unbounded], [[], undefined]);
+  const page = routeEntries({
+    id: "route:/c/cleanup/shared-draft",
+    closure: [
+      "file:[turbopack]/shared/runtime/runtime-utils.ts",
+      "file:app/c/cleanup/shared-draft/editor.tsx",
+      "file:app/c/cleanup/shared-draft/editor.tsx/__nextjs-internal-proxy.mjs",
+      "file:app/c/cleanup/shared-draft/page.tsx",
+      "file:app/favicon.ico.mjs (structured image object)",
+      "file:app/layout.tsx",
+      "file:lib/chrome.tsx",
+    ],
+    flags: [],
+  });
+  assert.deepEqual([page.entries, page.unbounded], [["app/c/cleanup/shared-draft/editor.tsx", "app/c/cleanup/shared-draft/page.tsx", "app/layout.tsx"], undefined]);
+});
