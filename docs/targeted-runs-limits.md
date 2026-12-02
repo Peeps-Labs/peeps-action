@@ -62,12 +62,18 @@ the test in, or runs everything.
   project on `@v1` runs everything, proxy projects included ("no recording at this base yet").
   The next push to the base branch records, and narrowing resumes from there.
 - **`--repeat-each` never verifies.** Repeats of one test can't be told apart in its HAR, so a
-  recording with them is refused, as is one where Peeps hides a test's requests. A repeated
-  test's isolation can't be written either: its recording stays at the earlier version.
+  recording with them is refused, as is one where Peeps hides a test's requests. A config with
+  `repeatEach` above 1 records nothing at all for verified selection (as today): its repeats
+  can't be written as attempts of one test.
+- **A setup project keeps the recording at the earlier version.** A dependency or teardown
+  project's tests run in every recording invocation, and Peeps can't yet place each of those
+  attempts in its own invocation's isolation, so a repository with one records without
+  isolation and doesn't narrow on it.
 - **A test's own code counts for its whole file.** What a spec, its hooks, its fixtures and the
   helpers they import touch directly (a file, a table) counts for every test in that spec:
   Peeps can't tell which test a hook or fixture ran for. A spec that can't be read counts as
-  touching everything.
+  touching everything. A package the tests import that Peeps doesn't know as a database, queue,
+  HTTP or file client (an SMTP or queue SDK, say) is taken to touch nothing.
 - **A shard that splits a file records nothing.** A sharded config records server evidence only
   when its shard holds every test of each of its files; each file then runs with the shard
   lifted. A shard holding part of a file records nothing, so that leg's tests don't narrow.
@@ -81,6 +87,13 @@ the test in, or runs everything.
 - **One worker for the reset.** Isolation evidence pairs each attempt with the requests the
   app served while it ran, which works only with `workers` = 1. With more workers the reset
   proves nothing, coupled tests stay in, and a change that writes shared state doesn't narrow.
+  - A build asset (`/_next/static/…`) the browser loads after a test ends doesn't count against
+    that test's teardown: Next serves it without running your code. Anything else that starts
+    after the test ends and before the next reset does, `/_next/image` and `public/` files
+    included.
+  - A request the browser gave up on (the page closed, the test ended) counts as finished when
+    your handler ended its response before the next reset, even though the connection closed
+    first. Work the handler starts after ending the response isn't seen by this check.
 - **Targeted runs start the app themselves** when `app-start` is given, as recording jobs do.
   Playwright's `webServer`, and its `env`, isn't used there: set the app's variables on the step.
 - **The harness** binds the app start, the environment names the config, fixtures and server
