@@ -509,3 +509,101 @@ test("path", async ({ request }) => { await request.get(\`\${url}/\${params()}\`
   assert.ok(routesOf(got.get("plus query")).includes("/c/timing/fleet-status"));
   assert.equal(causeOf(got.get("path")), "address");
 });
+
+// ---------------------------------------------------------------------------
+// Fable's final review (review-a3456-fable.md B1-B5): every probe is a test.
+// ---------------------------------------------------------------------------
+
+const FABLE_APP: Record<string, string> = {
+  "app/api/other/route.ts": "export async function GET() { return Response.json({}); }\n",
+  "app/y/page.tsx": "export default function P() { return null; }\n",
+};
+
+test("Fable B1: a shared page (let page; beforeAll assigns browser.newPage()) is a Playwright object: handed away it is address; its request client seeds", () => {
+  const got = run({
+    "bench-tests/b1.spec.ts": spec(`import { mystery } from "some-package";
+test.describe.configure({ mode: "serial" });
+let page;
+test.beforeAll(async ({ browser }) => { page = await browser.newPage(); });
+test("shared page to unknown helper", async () => { await mystery(page); });
+test("shared page request.get", async () => { await page.request.get("/api/other"); });
+test("shared page goto", async () => { await page.goto("/x"); });`),
+  }, FABLE_APP);
+  assert.equal(causeOf(got.get("shared page to unknown helper")), "address");
+  assert.ok(routesOf(got.get("shared page request.get")).includes("/api/other"));
+  assert.ok(routesOf(got.get("shared page goto")).includes("/x"));
+});
+
+test("Fable B2: a request client from a custom fixture (use(await playwright.request.newContext())) is a requester; collection methods aren't safe on a Playwright receiver", () => {
+  const tree: Record<string, string> = {
+    ...APP,
+    ...FABLE_APP,
+    "bench-tests/fixtures.ts": `import { test as base, expect } from "@playwright/test";
+export { expect };
+export const test = base.extend({
+  api: async ({ playwright }, use) => { const ctx = await playwright.request.newContext({}); await use(ctx); await ctx.dispose(); },
+  helper: async ({ page }, use) => { await use(page); },
+});
+`,
+    "bench-tests/b2.spec.ts": spec(`test("api fixture get", async ({ api }) => { await api.get("/api/other"); });
+test("api fixture post", async ({ api }) => { await api.post("/api/save"); });
+test("unknown pw get", async ({ helper }) => { await helper.get("/api/other"); });`),
+  };
+  const read = (file: string) => {
+    const text = tree[file];
+    if (text === undefined) throw new Error(`ENOENT ${file}`);
+    return text;
+  };
+  const got = new Map(testBounds({ files: Object.keys(tree), read, specs: ["bench-tests/b2.spec.ts"], appRoots: [""] }).map((r) => [r.title, r]));
+  assert.ok(routesOf(got.get("api fixture get")).includes("/api/other"));
+  assert.ok(routesOf(got.get("api fixture post")).includes("/api/save"));
+  // `helper` is a page, not a client: `.get` on it is a method the scanner doesn't recognise.
+  assert.equal(causeOf(got.get("unknown pw get")), "address");
+});
+
+test("Fable B3: a Playwright object made by a call and handed to code the scanner can't follow is address (newPage(), a locator, page.context())", () => {
+  const got = run({
+    "bench-tests/b3.spec.ts": spec(`import { mystery } from "some-package";
+test("inline newPage", async ({ browser }) => { await mystery(await browser.newPage()); });
+test("locator handed", async ({ page }) => { await page.goto("/x"); await mystery(page.locator("input")); });
+test("context handed", async ({ page }) => { await page.goto("/x"); await mystery(page.context()); });
+test("data read handed", async ({ page }) => { await page.goto("/x"); console.log(await page.textContent("h1")); });`),
+  });
+  for (const title of ["inline newPage", "locator handed", "context handed"]) assert.equal(causeOf(got.get(title)), "address", title);
+  assert.ok(routesOf(got.get("data read handed")).includes("/x"));
+});
+
+test("Fable B4: a raw Location header is a redirect edge (Response headers, writeHead, setHeader, headers.set)", () => {
+  const got = run(
+    {
+      "bench-tests/b4.spec.ts": spec(`test("location header", async ({ request }) => { await request.get("/api/loc"); });
+test("writeHead", async ({ request }) => { await request.get("/api/legacy"); });
+test("setHeader", async ({ request }) => { await request.get("/api/set"); });
+test("headers.set", async ({ request }) => { await request.get("/api/hset"); });`),
+    },
+    {
+      "app/api/loc/route.ts": 'export async function GET() { return new Response(null, { status: 307, headers: { Location: "/done" } }); }\n',
+      "pages/api/legacy.ts": 'export default function handler(req, res) { res.writeHead(302, { Location: "/done" }); res.end(); }\n',
+      "pages/api/set.ts": 'export default function handler(req, res) { res.statusCode = 302; res.setHeader("Location", "/done"); res.end(); }\n',
+      "app/api/hset/route.ts": 'export async function GET() { const h = new Headers(); h.set("location", "/done"); return new Response(null, { status: 302, headers: h }); }\n',
+    },
+  );
+  for (const title of ["location header", "writeHead", "setHeader", "headers.set"]) assert.ok(routesOf(got.get(title)).includes("/done"), title);
+});
+
+test("Fable B5: destructured router methods are edges (const { push } = useRouter())", () => {
+  const got = run(
+    { "bench-tests/b5.spec.ts": spec(`test("destructured push", async ({ page }) => { await page.goto("/dp"); });`) },
+    { ...FABLE_APP, "app/dp/page.tsx": '"use client";\nimport { useRouter } from "next/navigation";\nexport default function P() { const { push, replace: go } = useRouter(); return <><button onClick={() => push("/y")} /><button onClick={() => go("/x")} /></>; }\n' },
+  );
+  const routes = routesOf(got.get("destructured push"));
+  assert.ok(routes.includes("/y") && routes.includes("/x"), routes.join(", "));
+});
+
+test("Fable B4: an OpenAPI document's `headers: { Location: { schema } }` is no redirect (bench /c/api/openapi.json)", () => {
+  const got = run(
+    { "bench-tests/b4b.spec.ts": spec(`test("doc", async ({ request }) => { await request.get("/api/doc"); });`) },
+    { "app/api/doc/route.ts": 'export async function GET() { return Response.json({ responses: { "201": { headers: { Location: { schema: { type: "string" } } } } } }); }\n' },
+  );
+  assert.deepEqual(routesOf(got.get("doc")), ["/api/bench/test-reset", "/api/doc"]);
+});
