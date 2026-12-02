@@ -79,11 +79,11 @@ test("a stored blob is gzip over the payload", () => {
 });
 
 /** Peeps' copies, for the drift check when this checkout sits beside one (`PEEPS_FIXTURES` names another). */
-const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "../../../peeps/.claude/worktrees/pqa-3201-i1/src/server/repo-backed/pr-impact/infrastructure/__fixtures__");
+const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "../../../peeps/.claude/worktrees/pqa-3201-s2fix/src/server/repo-backed/pr-impact/infrastructure/__fixtures__");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const PINNED = {
-  "recording-codec.golden.json": "75e4c3d59ab5bd20ade776e3f2ec2915602faa44d83a8f7214ffb28eb6e3d716",
+  "recording-codec.golden.json": "281b4f1d6769bac08869479a58e9709bd9ebee7c4ed12935121e8dabbc2165e2",
   "impact-ids.vectors.json": "69fe402d5f2b8e77ccc5fb79d02c98891c2730bd03ed58ae6aecaf455fb5ed15",
 };
 
