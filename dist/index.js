@@ -1131,6 +1131,9 @@ function tokenOf(key, plain) {
   if (colon < 1 || !KINDS.has(kind)) throw new Error(`No token kind for ${kind || "an unnamed key"}`);
   return `${kind}:${keyedId(key, kind, rest)}`;
 }
+function identityToken(key, identity2) {
+  return `test:${keyedId(key, "test", JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]))}`;
+}
 function pathToken(key, path25) {
   return `route:${encodePath(key, path25)}`;
 }
@@ -1297,6 +1300,34 @@ function fingerprintRecording(fingerprint, key, v3) {
   const sections = v3 ? fingerprintV3(fingerprint, key, v3) : null;
   return { kind: "fingerprint", entities, global, ...sections ?? {} };
 }
+function footprintsV3(key, members, input2) {
+  const { inventory, contracts, invocations, qualification } = input2;
+  if (!inventory || !contracts || !invocations || !qualification) return null;
+  const route = (r) => tokenOf(key, `route:${r}`);
+  const out = [];
+  for (const member of members) {
+    const bound = input2.bounds.get(member.run);
+    const producers = input2.producers.get(member.run);
+    const effects = input2.effects.get(member.run);
+    if (!bound || !producers || !effects || member.partialLayers === void 0) return null;
+    out.push({
+      ...member,
+      bound: bound.state === "verified" ? { state: "verified", routes: bound.routes.map(route) } : bound,
+      isolation: (input2.isolation.get(member.run) ?? []).map((a) => ({ ...a, flags: [...a.flags] })),
+      producers: producers.map((f) => tokenOf(key, f)),
+      effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) }
+    });
+  }
+  return {
+    members: out,
+    extra: {
+      inventory: inventory.map((identity2) => identityToken(key, identity2)),
+      contracts: [...contracts],
+      invocations: invocations.map((i) => ({ runs: [...i.runs], excess: i.excess.map(route), servedUnexplained: i.servedUnexplained })),
+      qualification: { cause: qualification.cause, run: qualification.run, file: qualification.file === null ? null : tokenOf(key, qualification.file) }
+    }
+  };
+}
 function footprintsRecording(key, input2) {
   const members = input2.members.map(({ run, attempts, evidence }) => {
     const layered = (input2.codecVersion ?? 1) >= 2;
@@ -1304,7 +1335,10 @@ function footprintsRecording(key, input2) {
     const union = unionEvidence(evidence);
     return { run, attempts, partial: union.partial, ...layered ? { partialLayers: union.layers ?? [] } : {}, tokens: evidenceTokens(key, union) };
   });
-  return { kind: "footprints", browser: input2.browser ?? null, universe: { layers: input2.layers, measured: input2.measured, loadedFiles: (input2.loadedFiles ?? []).map((f) => tokenOf(key, f)), ambient: (input2.ambient ?? []).map((k) => tokenOf(key, k)) }, members };
+  const universe = { layers: input2.layers, measured: input2.measured, loadedFiles: (input2.loadedFiles ?? []).map((f) => tokenOf(key, f)), ambient: (input2.ambient ?? []).map((k) => tokenOf(key, k)) };
+  const v3 = input2.v3 ? footprintsV3(key, members, input2.v3) : null;
+  if (v3) return { kind: "footprints", browser: input2.browser ?? null, universe, members: v3.members, ...v3.extra };
+  return { kind: "footprints", browser: input2.browser ?? null, universe, members };
 }
 
 // src/evidence/upload.ts

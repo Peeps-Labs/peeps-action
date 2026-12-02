@@ -7,9 +7,9 @@ import { LAYERS, type FingerprintEntity, type Layer, type RecordedMember, type R
 import type { RecordedRoute } from "./codec";
 import { closureSetsOf } from "./server/closure-sets";
 export { closureSetsOf } from "./server/closure-sets";
-import type { HarnessDigest, RouteClosures, RouteState } from "./server/bound-types";
+import type { AttemptIsolation, HarnessDigest, InventoryIdentity, QualificationCause, RouteClosures, RouteState, TestBound, TestEffects } from "./server/bound-types";
 import type { Fingerprint } from "./fingerprint/rules";
-import { evidenceTokens, keyedId, tokenOf } from "./hash";
+import { evidenceTokens, identityToken, keyedId, tokenOf } from "./hash";
 import { unionEvidence, type AttemptEvidence, type EvidenceKind } from "./port";
 
 const VALUE_HEX = 16;
@@ -92,6 +92,57 @@ export interface FootprintsInput {
   browser?: { name: string; version: string } | null;
   /** The codec version Peeps reads (`Collect.codecVersion`): 2 and newer say each member's partial layers. */
   codecVersion?: number;
+  /** PQA-3201 v3: every part, for every member, or none is written (plaintext; keyed here). */
+  v3?: FootprintsV3Input;
+}
+
+/** What footprints version 3 adds, plaintext: each member's by its run, then the recording's. */
+export interface FootprintsV3Input {
+  /** A5/A6: what each test can observe. */
+  bounds: ReadonlyMap<string, TestBound>;
+  /** A11: per attempt; a run with none has no isolation evidence. */
+  isolation: ReadonlyMap<string, AttemptIsolation[]>;
+  /** A6: the producer `file:` ids whose output each test follows. */
+  producers: ReadonlyMap<string, string[]>;
+  /** A9: the store ids each test can write and read. */
+  effects: ReadonlyMap<string, TestEffects>;
+  /** A7: the exact-base inventory. */
+  inventory?: InventoryIdentity[];
+  /** A11: the isolation-contract runs. */
+  contracts?: string[];
+  /** A4: each invocation's runs, its excess routes (plaintext matchers) and whether it served the unexplained. */
+  invocations?: Array<{ runs: string[]; excess: string[]; servedUnexplained: boolean }>;
+  qualification?: { cause: QualificationCause | null; run: string | null; file: string | null };
+}
+
+/** The v3 sections, keyed; null when any part is missing, so a missing part is never read as none. */
+function footprintsV3(key: Buffer, members: RecordedMember[], input: FootprintsV3Input): { members: RecordedMember[]; extra: Pick<Extract<RecordingBlob, { kind: "footprints" }>, "inventory" | "contracts" | "invocations" | "qualification"> } | null {
+  const { inventory, contracts, invocations, qualification } = input;
+  if (!inventory || !contracts || !invocations || !qualification) return null;
+  const route = (r: string) => tokenOf(key, `route:${r}`);
+  const out: RecordedMember[] = [];
+  for (const member of members) {
+    const bound = input.bounds.get(member.run);
+    const producers = input.producers.get(member.run);
+    const effects = input.effects.get(member.run);
+    if (!bound || !producers || !effects || member.partialLayers === undefined) return null;
+    out.push({
+      ...member,
+      bound: bound.state === "verified" ? { state: "verified", routes: bound.routes.map(route) } : bound,
+      isolation: (input.isolation.get(member.run) ?? []).map((a) => ({ ...a, flags: [...a.flags] })),
+      producers: producers.map((f) => tokenOf(key, f)),
+      effects: { writes: effects.writes.map((s) => tokenOf(key, s)), reads: effects.reads.map((s) => tokenOf(key, s)) },
+    });
+  }
+  return {
+    members: out,
+    extra: {
+      inventory: inventory.map((identity) => identityToken(key, identity)),
+      contracts: [...contracts],
+      invocations: invocations.map((i) => ({ runs: [...i.runs], excess: i.excess.map(route), servedUnexplained: i.servedUnexplained })),
+      qualification: { cause: qualification.cause, run: qualification.run, file: qualification.file === null ? null : tokenOf(key, qualification.file) },
+    },
+  };
 }
 
 export function footprintsRecording(key: Buffer, input: FootprintsInput): RecordingBlob {
@@ -102,5 +153,8 @@ export function footprintsRecording(key: Buffer, input: FootprintsInput): Record
     const union = unionEvidence(evidence);
     return { run, attempts, partial: union.partial, ...(layered ? { partialLayers: union.layers ?? [] } : {}), tokens: evidenceTokens(key, union) };
   });
-  return { kind: "footprints", browser: input.browser ?? null, universe: { layers: input.layers, measured: input.measured, loadedFiles: (input.loadedFiles ?? []).map((f) => tokenOf(key, f)), ambient: (input.ambient ?? []).map((k) => tokenOf(key, k)) }, members };
+  const universe = { layers: input.layers, measured: input.measured, loadedFiles: (input.loadedFiles ?? []).map((f) => tokenOf(key, f)), ambient: (input.ambient ?? []).map((k) => tokenOf(key, k)) };
+  const v3 = input.v3 ? footprintsV3(key, members, input.v3) : null;
+  if (v3) return { kind: "footprints", browser: input.browser ?? null, universe, members: v3.members, ...v3.extra };
+  return { kind: "footprints", browser: input.browser ?? null, universe, members };
 }

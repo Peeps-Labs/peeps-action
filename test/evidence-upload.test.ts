@@ -266,3 +266,40 @@ test("with no admission refusal, a route: entity the closures miss (a build over
   assert.deepEqual(proxy.kind === "fingerprint" && proxy.routes, []);
   assert.equal(encodePayload(proxy, 3, 3)[4], 3);
 });
+
+test("v3 footprints: each member's bound, isolation, producers and effects, and the recording's inventory, contracts, invocations and qualification, keyed; all or none (PQA-3201 A4)", async () => {
+  const { footprintsRecording: compose } = await import("../src/evidence/recording");
+  const { identityToken } = await import("../src/evidence/hash");
+  const members = [
+    { run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: ["file:a.ts"], paths: [], partial: [], reasons: [] }] },
+    { run: "r2", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: [], paths: [], partial: [], reasons: [] }] },
+  ];
+  const identity = { path: "tests/a.spec.ts", titlePath: ["a"], project: "chromium", repeat: 0 };
+  const v3 = {
+    bounds: new Map([["r1", { state: "verified" as const, routes: ["/c/:id", "/api/x"] }], ["r2", { state: "all_routes" as const, cause: "script" as const }]]),
+    isolation: new Map([["r1", [{ retry: 0, repeatEachIndex: 0, flags: ["reset_first" as const] }]]]),
+    producers: new Map([["r1", ["file:app/api/x/route.ts"]], ["r2", []]]),
+    effects: new Map([["r1", { writes: ["store:process:*"], reads: ["store:db"] }], ["r2", { writes: [], reads: [] }]]),
+    inventory: [identity],
+    contracts: ["r2"],
+    invocations: [{ runs: ["r1", "r2"], excess: ["/api/x"], servedUnexplained: false }],
+    qualification: { cause: null, run: null, file: null },
+  };
+  const blob = compose(key, { layers: ["browser", "server"], measured: ["code", "route"], members, codecVersion: 3, v3 });
+  assert.equal(blob.kind, "footprints");
+  if (blob.kind !== "footprints") return;
+  const r1 = blob.members.find((m) => m.run === "r1")!;
+  assert.deepEqual(r1.bound, { state: "verified", routes: [tokenOf(key, "route:/c/:id"), tokenOf(key, "route:/api/x")] });
+  assert.deepEqual(r1.producers, [tokenOf(key, "file:app/api/x/route.ts")]);
+  assert.deepEqual(r1.effects, { writes: [tokenOf(key, "store:process:*")], reads: [tokenOf(key, "store:db")] });
+  assert.deepEqual(blob.members.find((m) => m.run === "r2")!.bound, { state: "all_routes", cause: "script" });
+  assert.deepEqual(blob.inventory, [identityToken(key, identity)]);
+  assert.deepEqual(blob.invocations, [{ runs: ["r1", "r2"], excess: [tokenOf(key, "route:/api/x")], servedUnexplained: false }]);
+  // It encodes as version 3 once the writer is 3; with the writer at 2 it is refused, so the job sends v2.
+  assert.equal(encodePayload(blob, 3, 3)[4], 3);
+  // Missing a part, or one member's effects: no v3 sections at all, never an empty one read as none.
+  for (const missing of [{ ...v3, inventory: undefined }, { ...v3, effects: new Map([["r1", { writes: [], reads: [] }]]) }]) {
+    const partial = compose(key, { layers: ["browser"], measured: ["code"], members, codecVersion: 3, v3: missing });
+    assert.equal(partial.kind === "footprints" && "inventory" in partial, false);
+  }
+});
