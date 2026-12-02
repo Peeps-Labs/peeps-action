@@ -187,3 +187,56 @@ test("each attempt's record carries when it began and ended, its repeat and its 
   for (const r of records) assert.ok(r.beginMs >= before && r.endMs >= r.beginMs, JSON.stringify(r));
   assert.ok(records[1].beginMs >= records[0].endMs, "the retry began after the first try ended");
 });
+
+test("the three sets (PQA-3201 A7): the effective plan Playwright will run, and a terminal for every test it ended, unplanned ones too", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sets = path.join(dir, "sets");
+  await import("node:fs/promises").then((fs) => fs.mkdir(sets));
+  const plan: PlanFile = {
+    peepsUrl: "https://peeps.test",
+    rootDir: "e2e",
+    runs: [{ runId: "run-1", path: "e2e/shop.spec.ts", titlePath: "checkout works", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+    sets: { dir: sets },
+  };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.PEEPS_PLAN_FILE;
+  });
+  const rootDir = path.join(dir, "e2e");
+  const planned = Object.assign(fakeTest(rootDir, 1), { id: "t-1", repeatEachIndex: 0 });
+  const stray = Object.assign(fakeTest(rootDir, 0), {
+    id: "t-2",
+    repeatEachIndex: 3,
+    title: "made at run time",
+    titlePath: () => ["", "chromium", "shop.spec.ts", "made at run time"],
+  });
+  const reporter = new PeepsCiReporter();
+  reporter.onBegin({ rootDir } as FullConfig, { allTests: () => [planned, stray] } as unknown as Suite);
+  reporter.onTestBegin(planned, fakeResult(0, "failed"));
+  reporter.onTestEnd(planned, fakeResult(0, "failed"));
+  reporter.onTestBegin(planned, fakeResult(1, "passed"));
+  reporter.onTestEnd(planned, fakeResult(1, "passed"));
+  reporter.onTestBegin(stray, fakeResult(0, "passed"));
+  reporter.onTestEnd(stray, fakeResult(0, "passed"));
+  await reporter.onEnd();
+  const { readFile, readdir } = await import("node:fs/promises");
+  const read = async (prefix: string) => {
+    const files = (await readdir(sets)).filter((n) => n.startsWith(`${prefix}-`));
+    assert.equal(files.length, 1, files.join(", "));
+    return JSON.parse(await readFile(path.join(sets, files[0]!), "utf8"));
+  };
+  assert.deepEqual(await read("effective"), [
+    { path: "e2e/shop.spec.ts", titlePath: ["checkout works"], project: "chromium", repeat: 0 },
+    { path: "e2e/shop.spec.ts", titlePath: ["made at run time"], project: "chromium", repeat: 3 },
+  ]);
+  assert.deepEqual(await read("terminals"), [
+    { path: "e2e/shop.spec.ts", titlePath: ["checkout works"], project: "chromium", repeat: 0, status: "passed", expectedStatus: "passed", retries: 1 },
+    { path: "e2e/shop.spec.ts", titlePath: ["made at run time"], project: "chromium", repeat: 3, status: "passed", expectedStatus: "passed", retries: 0 },
+  ]);
+});

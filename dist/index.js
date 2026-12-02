@@ -2511,6 +2511,86 @@ async function workspaceResetPath(workspace, specs, options = {}) {
   return answer && answer !== "timeout" && typeof answer.resetPath === "string" ? answer.resetPath : null;
 }
 
+// src/three-sets.ts
+var THREE_SETS_LIMITS = {
+  identities: 2e4,
+  path: 600,
+  titlePath: 2e3,
+  project: 200,
+  repeat: 1e3,
+  retries: 100
+};
+var TITLE_SEPARATOR = " \u203A ";
+var identityKey = (identity2) => JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]);
+var repoPath = (rootDir, file) => {
+  const trimmed = rootDir.trim();
+  const root = trimmed === "" || trimmed === "." || trimmed === "./" ? "" : trimmed.replace(/^\.\//, "").replace(/\/+$/, "");
+  const rel = file.replace(/^\.\//, "");
+  return root === "" ? rel : `${root}/${rel}`;
+};
+function inventoryOf(list, rootDir) {
+  const out = [];
+  const walk3 = (suite, titles, isFile) => {
+    const here = isFile ? titles : [...titles, suite.title];
+    for (const spec of suite.specs ?? []) {
+      const seen = /* @__PURE__ */ new Map();
+      for (const t of spec.tests ?? []) {
+        const project = t.projectName ?? "";
+        const repeat = seen.get(project) ?? 0;
+        seen.set(project, repeat + 1);
+        out.push({ path: repoPath(rootDir, spec.file), titlePath: [...here, spec.title], project, repeat });
+      }
+    }
+    for (const child of suite.suites ?? []) walk3(child, here, false);
+  };
+  for (const suite of list.suites) walk3(suite, [], true);
+  return out;
+}
+var fits = (identity2) => identity2.path.length >= 1 && identity2.path.length <= THREE_SETS_LIMITS.path && identity2.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && identity2.project.length <= THREE_SETS_LIMITS.project && Number.isInteger(identity2.repeat) && identity2.repeat >= 0 && identity2.repeat <= THREE_SETS_LIMITS.repeat && (!("retries" in identity2) || identity2.retries >= 0 && identity2.retries <= THREE_SETS_LIMITS.retries);
+function bounded(identities) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const identity2 of identities) if (!byKey.has(identityKey(identity2))) byKey.set(identityKey(identity2), identity2);
+  const unique = [...byKey.values()];
+  if (unique.length > THREE_SETS_LIMITS.identities || !unique.every(fits)) return null;
+  return unique;
+}
+function forBatch(identities, batches) {
+  const owner = /* @__PURE__ */ new Map();
+  for (const batch of batches) {
+    for (const t of batch.tests) {
+      const key = JSON.stringify([t.path, t.titlePath, t.pwProject]);
+      owner.set(key, [...owner.get(key) ?? [], batch.batchId]);
+    }
+  }
+  const out = new Map(batches.map((b) => [b.batchId, []]));
+  for (const identity2 of identities) {
+    const owners = owner.get(JSON.stringify([identity2.path, identity2.titlePath.join(TITLE_SEPARATOR), identity2.project])) ?? batches.map((b) => b.batchId);
+    for (const id of owners) out.get(id).push(identity2);
+  }
+  return out;
+}
+function mergeSets(parts) {
+  if (parts.length === 0 || parts.some((part) => !Array.isArray(part))) return null;
+  const byKey = /* @__PURE__ */ new Map();
+  for (const part of parts) for (const identity2 of part) byKey.set(identityKey(identity2), identity2);
+  return bounded([...byKey.values()]);
+}
+function completionFields(batches, sets) {
+  const effective = sets.effective ? forBatch(sets.effective, batches) : null;
+  const terminals = sets.terminals ? forBatch(sets.terminals, batches) : null;
+  const isolation = sets.isolation ? forBatch(sets.isolation, batches) : null;
+  return new Map(
+    batches.map((b) => [
+      b.batchId,
+      {
+        ...effective ? { effective: effective.get(b.batchId) } : {},
+        ...terminals ? { terminals: terminals.get(b.batchId) } : {},
+        ...isolation ? { isolation: isolation.get(b.batchId) } : {}
+      }
+    ])
+  );
+}
+
 // src/reach/index.ts
 var import_node_path16 = __toESM(require("node:path"));
 
@@ -2775,13 +2855,17 @@ async function runReport(env, peeps) {
   const negotiated = await negotiateTargetedRuns(env, peeps);
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
+  const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
+  const inventory = codecVersion >= 3 ? bounded(inventoryOf(list, rootDir)) : null;
+  if (codecVersion >= 3 && !inventory) console.log("[peeps] not sending the test inventory: it is past what Peeps reads");
   const announce = {
     sha: env.sha,
     jobUrl,
     baseUrl: process.env.BASE_URL ?? null,
     tests,
     files,
-    ...announceFieldsOf(negotiated)
+    ...announceFieldsOf(negotiated),
+    ...inventory ? { inventory } : {}
   };
   let fingerprinted;
   const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
@@ -2823,6 +2907,7 @@ async function runReport(env, peeps) {
     );
     for (const u of unmatched.slice(0, 10)) console.log(`[peeps]   unknown: ${u.path} \u203A ${u.titlePath}`);
     const batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
+    const sets = codecVersion >= 3 ? response.batches.map((b) => ({ batchId: b.batchId, tests: [...b.runs, ...b.unmatched] })) : void 0;
     let footprints;
     if (negotiated.protocol && response.batches.some((b) => b.collectFootprints === true)) {
       const globalSetups = [list.config.globalSetup ?? []].flat().map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.resolve(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
@@ -2832,31 +2917,30 @@ async function runReport(env, peeps) {
       footprints = { origins: response.batches.flatMap((b) => b.footprintOrigins ?? []), hiddenRequests: sources.hiddenRequests, record: sources.reasons.length === 0 };
     }
     if (!answeredNarrowed(response)) {
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     const listed = listedTestsOf(list, rootDir);
     const reporterRuns = withReporterTitles(runs, listed);
     if (!isNarrowed(response)) {
       console.log("[peeps] not narrowing, running the full suite: Peeps did not narrow every project's batch");
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     const selected = [...runs, ...unmatched];
     if (selected.length === 0) {
       console.log("[peeps] narrowed to 0 test(s) for this pull request");
-      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 });
+      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
       return;
     }
     const grep = await verifiedGrep(env, selected, listed, rootDir);
     if (grep === null) {
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
-    const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
     const workers = typeof list.config.workers === "number" ? list.config.workers : null;
-    await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles } });
   } finally {
     fingerprinted();
     await earlyAmbient;
@@ -2887,10 +2971,10 @@ async function verifiedGrep(env, selected, listed, rootDir) {
   if (extra.length > 0) return fallBack(`${extra.length} other test(s) also selected by its grep: ${named(extra)}`);
   return grep;
 }
-async function completeBatches(peeps, batches, executed) {
+async function completeBatches(peeps, batches, executed, sets) {
   for (const b of batches) {
     try {
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false, ...executed ? { executed } : {} });
+      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false, ...executed ? { executed } : {}, ...sets ? { effective: [], terminals: [] } : {} });
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
     }
@@ -2906,6 +2990,12 @@ async function executeAndReport(env, peeps, input2) {
   const isolating = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
   const evidence = input2.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os3.tmpdir)()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir };
+  const setsDir = input2.sets ? import_node_path17.default.join(scratch, "sets") : null;
+  if (setsDir) {
+    await (0, import_promises9.mkdir)(setsDir, { recursive: true, mode: 448 });
+    plan.sets = { dir: setsDir };
+  }
+  let isolationEntries = null;
   await (0, import_promises9.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
   try {
@@ -2942,7 +3032,13 @@ async function executeAndReport(env, peeps, input2) {
       const requests = run.coverage?.requests;
       const resetPath = await workspaceResetPath(env.workspace, isolating.specFiles);
       const attempts = windowsOf(evidence.read("att-"));
+      const records = evidence.read("att-");
       const isolation = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers }) : [];
+      const identityOf = new Map(records.flatMap((r) => r.identity ? [[r.testId, r.identity]] : []));
+      isolationEntries = isolation.flatMap((a) => {
+        const identity2 = identityOf.get(a.testId);
+        return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
+      });
       const whole = isolation.filter((a) => a.flags.length === 4).length;
       console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${resetPath ? ` (reset ${resetPath})` : ", no reset route found"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}`);
     } else {
@@ -2956,6 +3052,7 @@ async function executeAndReport(env, peeps, input2) {
   } finally {
     await evidence?.dispose().catch((error) => console.log(`[peeps] could not remove the evidence scratch directory: ${String(error).slice(0, 300)}`));
   }
+  const completion = input2.sets ? completionFields(input2.sets, { ...await readSets(setsDir), isolation: isolationEntries }) : null;
   let reportUploaded = false;
   for (const b of input2.batches) {
     try {
@@ -2969,7 +3066,8 @@ async function executeAndReport(env, peeps, input2) {
       await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, {
         reportUploaded,
         ...input2.ranFullSuite ? { ranFullSuite: true } : {},
-        ...input2.executed ? { executed: input2.executed } : {}
+        ...input2.executed ? { executed: input2.executed } : {},
+        ...completion?.get(b.batchId) ?? {}
       });
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
@@ -3136,6 +3234,11 @@ function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard) {
   console.log(`[peeps] recording server evidence: ${specs.length} test file(s) in runs of ${FILES_PER_RUN}, each run with the app to itself, after one ambient run`);
   const tracked = trackedFiles(env.workingDirectory);
   return { app: env.app, specs, nextDir, tracked: (file) => tracked.has(file) };
+}
+async function readSets(dir) {
+  const names = (await (0, import_promises9.readdir)(dir).catch(() => [])).sort();
+  const parts = async (prefix) => Promise.all(names.filter((n) => n.startsWith(`${prefix}-`)).map((n) => (0, import_promises9.readFile)(import_node_path17.default.join(dir, n), "utf8").then((text2) => JSON.parse(text2), () => null)));
+  return { effective: mergeSets(await parts("effective")), terminals: mergeSets(await parts("terminals")) };
 }
 async function mergeReports(env, blobDir, reportDir) {
   if (!(0, import_node_fs7.existsSync)(blobDir)) return;
@@ -3404,7 +3507,7 @@ function repoRelative(workspace, abs) {
     return null;
   }
 }
-function identityKey(test) {
+function identityKey2(test) {
   return `${test.path}
 ${test.titlePath}`;
 }
@@ -3939,15 +4042,15 @@ ${error.message}`);
   }
   return collection;
 }
-function repoPath(env, abs) {
+function repoPath2(env, abs) {
   if (import_node_path21.default.resolve(abs) === import_node_path21.default.resolve(env.workspace)) return "";
   const rel = repoRelative(env.workspace, abs);
   if (rel === null) throw new Error(`${abs} is outside the repository (${env.workspace})`);
   return rel;
 }
 function appiumRootDir(env, collection) {
-  let root = repoPath(env, collection.rootDir);
-  const files = collection.specs.map((file) => repoPath(env, file));
+  let root = repoPath2(env, collection.rootDir);
+  const files = collection.specs.map((file) => repoPath2(env, file));
   const holds = (file) => root === "" || file.startsWith(`${root}/`);
   while (!files.every(holds)) {
     const parent = import_node_path21.default.posix.dirname(root);
@@ -3978,7 +4081,7 @@ function lineOf(source, titles) {
 async function buildAppiumList(env, collection) {
   const rootDir = appiumRootDir(env, collection);
   const prefix = rootDir === "." ? "" : `${rootDir}/`;
-  const relativeToRoot = (abs) => repoPath(env, abs).slice(prefix.length);
+  const relativeToRoot = (abs) => repoPath2(env, abs).slice(prefix.length);
   const sources = /* @__PURE__ */ new Map();
   const files = [];
   const fileSuites = /* @__PURE__ */ new Map();
@@ -4198,9 +4301,9 @@ function fullTitleGrep(fullTitles) {
   return `^(?:${[...new Set(fullTitles)].map(escapeRegex3).join("|")})$`;
 }
 function exactMochaGrepFor(env, collection, matched) {
-  const wanted = new Set(matched.map(identityKey));
+  const wanted = new Set(matched.map(identityKey2));
   const collected = collection.tests.filter(
-    (test) => wanted.has(identityKey({ path: repoRelative(env.workspace, test.file) ?? "", titlePath: test.titlePath.join(TITLE_PATH_SEPARATOR) }))
+    (test) => wanted.has(identityKey2({ path: repoRelative(env.workspace, test.file) ?? "", titlePath: test.titlePath.join(TITLE_PATH_SEPARATOR) }))
   );
   return fullTitleGrep(collected.map((test) => test.titlePath.join(" ")));
 }

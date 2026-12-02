@@ -30,6 +30,8 @@ export interface AttemptRecord {
   status?: string;
   beginMs?: number | null;
   workerStartMs?: number | null;
+  /** The test's identity as the three sets name it (PQA-3201 A7). */
+  identity?: { path: string; titlePath: string[]; project: string; repeat: number };
   endMs?: number;
 }
 

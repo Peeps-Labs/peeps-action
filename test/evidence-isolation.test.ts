@@ -164,3 +164,35 @@ test("the runner hears of a test late: the attempt begins when its worker starte
   const lines = [line(RESET, 101, 102), line("/c/x", 200, 248), line(RESET, 257, 258), line("/c/y", 300, 350)];
   assert.deepEqual(flags(attemptIsolation(windows, log(lines), { resetPath: RESET, workers: 1 })), { "a#0": ALL, "b#0": ALL });
 });
+
+test("Next's route patterns meet a request's path: a segment, a catch-all, an optional catch-all, groups and slots left out", async () => {
+  const { routeMeetsPath } = await import("../src/evidence/server/isolation");
+  assert.equal(routeMeetsPath("route:/c/cleanup/shared-draft/save", "/c/cleanup/shared-draft/save"), true);
+  assert.equal(routeMeetsPath("route:/lab/device/[id]", "/lab/device/7"), true);
+  assert.equal(routeMeetsPath("route:/lab/device/[id]", "/lab/device/7/release"), false);
+  assert.equal(routeMeetsPath("route:/c/[...slug]", "/c/timing/fleet-status"), true);
+  assert.equal(routeMeetsPath("route:/c/[...slug]", "/c"), false);
+  assert.equal(routeMeetsPath("route:/docs/[[...slug]]", "/docs"), true);
+  assert.equal(routeMeetsPath("route:/(shop)/cart", "/cart"), true);
+  assert.equal(routeMeetsPath("route:/a%20b", "/a b"), true);
+});
+
+test("late work is confined when every route the request can reach writes only process stores, which the reset drops, and trips no guard", async () => {
+  const { confinedBy } = await import("../src/evidence/server/isolation");
+  const states = [
+    { route: "route:/c/cleanup/shared-draft/save", stores: [{ id: "store:process:draft", access: "writer" as const }], guards: [] },
+    { route: "route:/api/orders", stores: [{ id: "store:db", access: "writer" as const }], guards: [] },
+    { route: "route:/api/late", stores: [{ id: "store:process:x", access: "writer" as const }], guards: ["late_store_take" as const] },
+    { route: "route:/api/[name]", stores: [{ id: "store:process:y", access: "writer" as const }], guards: [] },
+    { route: "route:/api/held", stores: [], guards: [] },
+  ];
+  const confined = confinedBy(states);
+  const at = (path: string) => confined(line(path, 100, 300));
+  assert.equal(at("/c/cleanup/shared-draft/save"), true);
+  assert.equal(at("/api/orders"), false, "a database write outlives the reset");
+  // Both routes could take it: one takes its store late, so neither proves anything.
+  assert.equal(at("/api/late"), false);
+  assert.equal(at("/api/held"), true);
+  assert.equal(at("/nowhere"), false, "a request no route explains");
+  assert.equal(confinedBy(null)(line("/c/cleanup/shared-draft/save", 100, 300)), false, "no states, nothing proved");
+});

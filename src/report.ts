@@ -12,7 +12,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { prepareCaptureConfig } from "./capture-config";
-import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AppInput, RunnerEnv } from "./env";
@@ -38,6 +38,7 @@ import { FILES_PER_RUN, recordServer, runAmbient, specFilter, type AmbientRun } 
 import { runInvocation } from "./evidence/server/lifecycle";
 import { attemptIsolation, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
 import { workspaceResetPath } from "./evidence/server/reset-route";
+import { bounded, completionFields, inventoryOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
 import { peepsTransport, uploadEvidence } from "./evidence/upload";
 import { computeReach } from "./reach";
 import { localRepository } from "./reach/git";
@@ -155,6 +156,12 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
   const negotiated = await negotiateTargetedRuns(env, peeps);
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : undefined;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
+  // The negotiated codec (the highest a project's Peeps reads and this action writes): version 3
+  // sends the three sets (A7) and collects per-attempt isolation evidence (A11).
+  const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
+  // Every test the repository's own config discovers, unfiltered; past Peeps' bounds, none.
+  const inventory = codecVersion >= 3 ? bounded(inventoryOf(list, rootDir)) : null;
+  if (codecVersion >= 3 && !inventory) console.log("[peeps] not sending the test inventory: it is past what Peeps reads");
   const announce = {
     sha: env.sha,
     jobUrl,
@@ -162,6 +169,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     tests,
     files,
     ...announceFieldsOf(negotiated),
+    ...(inventory ? { inventory } : {}),
   };
   // Only when Peeps asked: the head build's fingerprint, whose receipt the announce cites.
   // The ambient run (its reset, start, global setup and stop) runs beside the fingerprint and the announce.
@@ -217,6 +225,8 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     for (const u of unmatched.slice(0, 10)) console.log(`[peeps]   unknown: ${u.path} › ${u.titlePath}`);
 
     const batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
+    // Each batch's tests, for its share of the effective plan and the terminals (version 3 only).
+    const sets = codecVersion >= 3 ? response.batches.map((b) => ({ batchId: b.batchId, tests: [...b.runs, ...b.unmatched] })) : undefined;
     let footprints: { origins: string[]; hiddenRequests: string[]; record: boolean } | undefined;
     // Only a server that negotiated the protocol is trusted to ask: an older one's request isn't recorded.
     if (negotiated.protocol && response.batches.some((b) => b.collectFootprints === true)) {
@@ -227,14 +237,14 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       footprints = { origins: response.batches.flatMap((b) => b.footprintOrigins ?? []), hiddenRequests: sources.hiddenRequests, record: sources.reasons.length === 0 };
     }
     if (!answeredNarrowed(response)) {
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     const listed = listedTestsOf(list, rootDir);
     const reporterRuns = withReporterTitles(runs, listed);
     if (!isNarrowed(response)) {
       console.log("[peeps] not narrowing, running the full suite: Peeps did not narrow every project's batch");
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     // An unmatched test has no run to report to, but it is still attempted.
@@ -242,19 +252,17 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     if (selected.length === 0) {
       console.log("[peeps] narrowed to 0 test(s) for this pull request");
       // Never start Playwright without a selection: with none it runs the whole suite.
-      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 });
+      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
       return;
     }
     const grep = await verifiedGrep(env, selected, listed, rootDir);
     if (grep === null) {
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
-    // The negotiated codec: only a version 3 run collects per-attempt isolation evidence (A11).
-    const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
     const workers = typeof (list.config as { workers?: unknown }).workers === "number" ? ((list.config as { workers: number }).workers) : null;
-    await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles } });
   } finally {
     fingerprinted();
     // Whatever ended this, the early ambient run's app stops before the job goes on.
@@ -303,10 +311,11 @@ async function verifiedGrep(
   return grep;
 }
 
-export async function completeBatches(peeps: PeepsClient, batches: Array<{ batchId: string }>, executed?: Executed): Promise<void> {
+export async function completeBatches(peeps: PeepsClient, batches: Array<{ batchId: string }>, executed?: Executed, sets?: unknown[]): Promise<void> {
   for (const b of batches) {
     try {
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false, ...(executed ? { executed } : {}) });
+      // Nothing ran: the effective plan and the terminals are empty (version 3).
+      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false, ...(executed ? { executed } : {}), ...(sets ? { effective: [], terminals: [] } : {}) });
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
     }
@@ -338,6 +347,8 @@ export async function executeAndReport(
     executed?: Executed;
     /** Peeps took this job's fingerprint: record what its tests ran (`evidence/`), per project. */
     impact?: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; coverage: boolean; server?: ServerPlan };
+    /** Version 3 (A7): each batch's tests, so its completion carries its share of the effective plan and the terminals. */
+    sets?: Array<{ batchId: string; tests: Array<{ path: string; titlePath: string; pwProject: string }> }>;
     /** A targeted run's per-attempt isolation evidence (A11): the negotiated codec, the resolved workers, the spec files (workspace-relative). */
     isolation?: { codecVersion: number; workers: number | null; specFiles: string[] };
   },
@@ -354,6 +365,12 @@ export async function executeAndReport(
     env.app && input.isolation && isolationNeeded({ codecVersion: input.isolation.codecVersion, appGiven: true, targeted: input.selection !== undefined && input.narrowed === true, ranFullSuite: input.ranFullSuite === true }) ? { app: env.app, ...input.isolation } : null;
   const evidence = input.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? tmpdir()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir };
+  const setsDir = input.sets ? path.join(scratch, "sets") : null;
+  if (setsDir) {
+    await mkdir(setsDir, { recursive: true, mode: 0o700 });
+    plan.sets = { dir: setsDir };
+  }
+  let isolationEntries: IsolationEntry[] | null = null;
   await writeFile(planFile, JSON.stringify(plan), { mode: 0o600 });
 
   let exitCode: number;
@@ -396,7 +413,14 @@ export async function executeAndReport(
       const resetPath = await workspaceResetPath(env.workspace, isolating.specFiles);
       const attempts = windowsOf(evidence.read("att-") as AttemptRecord[]);
       // Held for the completion call, which carries them (A7).
+      const records = evidence.read("att-") as AttemptRecord[];
       const isolation: AttemptEvidence[] = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers }) : [];
+      // On the completion call (A7): each attempt by its identity, the reporter's record names it.
+      const identityOf = new Map(records.flatMap((r) => (r.identity ? [[r.testId, r.identity] as const] : [])));
+      isolationEntries = isolation.flatMap((a) => {
+        const identity = identityOf.get(a.testId);
+        return identity ? [{ ...identity, retry: a.retry, flags: [...a.flags] }] : [];
+      });
       const whole = isolation.filter((a) => a.flags.length === 4).length;
       console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${resetPath ? ` (reset ${resetPath})` : ", no reset route found"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}`);
     } else {
@@ -414,6 +438,7 @@ export async function executeAndReport(
     await evidence?.dispose().catch((error: unknown) => console.log(`[peeps] could not remove the evidence scratch directory: ${String(error).slice(0, 300)}`));
   }
 
+  const completion = input.sets ? completionFields(input.sets, { ...(await readSets(setsDir!)), isolation: isolationEntries }) : null;
   let reportUploaded = false;
   for (const b of input.batches) {
     try {
@@ -428,6 +453,7 @@ export async function executeAndReport(
         reportUploaded,
         ...(input.ranFullSuite ? { ranFullSuite: true } : {}),
         ...(input.executed ? { executed: input.executed } : {}),
+        ...(completion?.get(b.batchId) ?? {}),
       });
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
@@ -673,6 +699,14 @@ export function serverPlanOf(
   console.log(`[peeps] recording server evidence: ${specs.length} test file(s) in runs of ${FILES_PER_RUN}, each run with the app to itself, after one ambient run`);
   const tracked = trackedFiles(env.workingDirectory);
   return { app: env.app, specs, nextDir, tracked: (file) => tracked.has(file) };
+}
+
+/** Each Playwright process's effective plan and terminals (`reporter.ts`), merged; none when any is missing or past the bounds. */
+async function readSets(dir: string): Promise<{ effective: TestIdentity[] | null; terminals: TerminalIdentity[] | null }> {
+  const names = (await readdir(dir).catch(() => [] as string[])).sort();
+  const parts = async (prefix: string) =>
+    Promise.all(names.filter((n) => n.startsWith(`${prefix}-`)).map((n) => readFile(path.join(dir, n), "utf8").then((text) => JSON.parse(text) as unknown, () => null)));
+  return { effective: mergeSets((await parts("effective")) as Array<TestIdentity[] | null>), terminals: mergeSets((await parts("terminals")) as Array<TerminalIdentity[] | null>) };
 }
 
 /** The invocations' blob reports as the one HTML report the job uploads. */

@@ -13,7 +13,7 @@
  * by start, then within one process by its own sequence; two processes starting in the same
  * millisecond can't be ordered, so neither is first.
  */
-import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag } from "./bound-types";
+import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag, type RouteState } from "./bound-types";
 import type { RequestLine, RequestLog } from "./request-log";
 
 /** One attempt as the reporter saw it. */
@@ -102,4 +102,53 @@ export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number
     out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: begin, endMs: r.endMs, status: r.status });
   }
   return out;
+}
+
+const segmentsOf = (path: string): string[] => path.split("/").filter((segment) => segment !== "");
+const decoded = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+/**
+ * Whether a Next route (`route:/lab/device/[id]`) can serve a request's path: `[x]` one
+ * segment, `[...x]` one or more, `[[...x]]` none or more; route groups `(x)` and slots `@x`
+ * aren't in the path.
+ */
+export function routeMeetsPath(route: string, path: string): boolean {
+  const want = segmentsOf(route.replace(/^route:/, "")).filter((segment) => !/^\(.*\)$/.test(segment) && !segment.startsWith("@"));
+  const have = segmentsOf(path).map(decoded);
+  const meet = (i: number, j: number): boolean => {
+    if (i === want.length) return j === have.length;
+    const segment = want[i]!;
+    if (/^\[\[\.\.\..+\]\]$/.test(segment)) {
+      for (let k = j; k <= have.length; k++) if (meet(i + 1, k)) return true;
+      return false;
+    }
+    if (/^\[\.\.\..+\]$/.test(segment)) {
+      for (let k = j + 1; k <= have.length; k++) if (meet(i + 1, k)) return true;
+      return false;
+    }
+    if (j >= have.length) return false;
+    if (/^\[.+\]$/.test(segment)) return meet(i + 1, j + 1);
+    return decoded(segment) === have[j] && meet(i + 1, j + 1);
+  };
+  return meet(0, 0);
+}
+
+/**
+ * Late work confined to the store the reset dropped (FINAL §3.3 point 3): every route that can
+ * serve the request touches only process stores, and trips no guard, so it took its store
+ * before any await and leaves nothing running. A request no route explains, or no states at
+ * all, proves nothing.
+ */
+export function confinedBy(states: ReadonlyArray<{ route: string } & RouteState> | null | undefined): (line: RequestLine) => boolean {
+  if (!states) return () => false;
+  return (line) => {
+    const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && state.stores.every((store) => store.id.startsWith("store:process:")));
+  };
 }

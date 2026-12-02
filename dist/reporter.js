@@ -615,6 +615,28 @@ var PeepsClient = class {
   }
 };
 
+// src/three-sets.ts
+var THREE_SETS_LIMITS = {
+  identities: 2e4,
+  path: 600,
+  titlePath: 2e3,
+  project: 200,
+  repeat: 1e3,
+  retries: 100
+};
+var identityKey = (identity) => JSON.stringify([identity.path, identity.titlePath, identity.project, identity.repeat]);
+var fits = (identity) => identity.path.length >= 1 && identity.path.length <= THREE_SETS_LIMITS.path && identity.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && identity.project.length <= THREE_SETS_LIMITS.project && Number.isInteger(identity.repeat) && identity.repeat >= 0 && identity.repeat <= THREE_SETS_LIMITS.repeat && (!("retries" in identity) || identity.retries >= 0 && identity.retries <= THREE_SETS_LIMITS.retries);
+function bounded(identities) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const identity of identities) if (!byKey.has(identityKey(identity))) byKey.set(identityKey(identity), identity);
+  const unique = [...byKey.values()];
+  if (unique.length > THREE_SETS_LIMITS.identities || !unique.every(fits)) return null;
+  return unique;
+}
+function terminalOf(identity, last, expectedStatus) {
+  return { ...identity, status: last.status, expectedStatus, retries: last.retry };
+}
+
 // src/reporter.ts
 function testFileOf(test) {
   for (let suite = test.parent; suite; suite = suite.parent) if (suite.type === "file" && suite.location) return suite.location.file;
@@ -657,6 +679,8 @@ var PeepsCiReporter = class {
   started = /* @__PURE__ */ new Set();
   /** When each attempt began, by `TestCase.id` and retry. */
   began = /* @__PURE__ */ new Map();
+  /** Each identity's latest attempt, planned or not (PQA-3201 A7). */
+  terminals = /* @__PURE__ */ new Map();
   pending = [];
   /** Attach mode: where attach-finish looks, and the plan request in flight. */
   attachDir;
@@ -685,6 +709,7 @@ var PeepsCiReporter = class {
   }
   onBegin(config, suite) {
     this.rootDirAbs = config.rootDir;
+    if (this.plan?.sets) this.writeSet("effective.json", suite.allTests().map((test) => this.setIdentity(test)));
     if (this.attachDir) {
       try {
         this.reportDir = htmlReportDir(config);
@@ -786,7 +811,27 @@ var PeepsCiReporter = class {
     }
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
+  /** A test's identity as the three sets name it: titles apart, its repeat. */
+  setIdentity(test) {
+    const id = identityOf(test, this.rootDirAbs, this.plan.rootDir);
+    const titles = test.titlePath().filter((t) => t !== "");
+    return { path: id.path, titlePath: titles.slice(id.pwProject ? 2 : 1), project: id.pwProject, repeat: test.repeatEachIndex ?? 0 };
+  }
+  /** A set, once per identity, within Peeps' bounds; past them, none is written, and the action sends none. */
+  writeSet(name, identities) {
+    if (!this.plan.sets) return;
+    const list = bounded(identities);
+    try {
+      (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.sets.dir, `${name.replace(/\.json$/, "")}-${process.pid}-${Date.now()}.json`), JSON.stringify(list), { mode: 384, flag: "wx" });
+    } catch (error) {
+      console.log(`[peeps] could not record ${name}: ${String(error)}`);
+    }
+  }
   testEnded(test, result, now) {
+    if (this.plan.sets) {
+      const identity = this.setIdentity(test);
+      this.terminals.set(JSON.stringify(identity), terminalOf(identity, { status: result.status, retry: result.retry }, test.expectedStatus));
+    }
     const footprint = this.plan.footprints ? takeFootprint(
       { attachments: result.attachments, status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
       test.parent.project()?.use ?? {},
@@ -817,6 +862,7 @@ var PeepsCiReporter = class {
         beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
         // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
         workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
+        identity: this.setIdentity(test),
         endMs: now
       };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
@@ -849,6 +895,7 @@ var PeepsCiReporter = class {
   }
   async onEnd() {
     if (this.planned) await this.planned;
+    if (this.plan?.sets) this.writeSet("terminals.json", [...this.terminals.values()]);
     for (const runId of this.awaitingRetry) {
       const entry = this.plan.runs.find((r) => r.runId === runId);
       if (entry) this.enqueue(entry, { type: "run_end", timestamp: Date.now() });
