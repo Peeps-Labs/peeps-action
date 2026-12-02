@@ -3,11 +3,12 @@
  * `src/lib/repo-backed/three-sets.ts`: the unfiltered inventory on the announce, then the
  * effective plan and the terminal identities on each batch's completion. Sent only when the
  * negotiated codec is 3 or more. A list past Peeps' bounds is not sent, since Peeps would read
- * it as none. Pure; the reporter and `report.ts` build and send them.
+ * it as none. Pure but for the line saying why a list isn't sent; the reporter and `report.ts`
+ * build and send them.
  */
 import { createHash } from "node:crypto";
 
-import type { HarnessDigest } from "./evidence/server/bound-types";
+import { ISOLATION_FLAGS, type HarnessDigest } from "./evidence/server/bound-types";
 import type { PlaywrightList, PlaywrightSuite } from "./inventory";
 
 /** One test execution's identity, as Peeps' `hashIdentityToken` keys it. */
@@ -39,10 +40,17 @@ export const THREE_SETS_LIMITS = {
   identities: 20_000,
   path: 600,
   titlePath: 2_000,
+  /** Segments in one title path. */
+  titleSegments: 50,
+  /** One list, serialized, in UTF-8 bytes. */
+  listBytes: 4 * 1024 * 1024,
   project: 200,
   repeat: 1_000,
   retries: 100,
 } as const;
+
+/** Peeps' `CI_BODY_LIMITS.MAX_ENCODED_BYTES`: one request's body on the wire, which `PeepsClient.post` sends as plain JSON. */
+export const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 /** The announce's own title join (`report.ts`, `reporter.ts`). */
 const TITLE_SEPARATOR = " › ";
@@ -58,19 +66,22 @@ const repoPath = (rootDir: string, file: string): string => {
 
 /**
  * Every identity the `--list` of the repository's own config discovers: every project, each
- * repeat apart (the list holds one test per repeat, in order).
+ * repeat apart (the list holds one test per repeat, in order; Playwright 1.63 lists each repeat
+ * as its own spec, so repeats are counted across the whole list). An anonymous describe is a
+ * suite titled `""`, kept: the reporter's `setIdentityOf` keeps it too.
  */
 export function inventoryOf(list: PlaywrightList, rootDir: string): TestIdentity[] {
   const out: TestIdentity[] = [];
+  const seen = new Map<string, number>();
   const walk = (suite: PlaywrightSuite, titles: string[], isFile: boolean) => {
     const here = isFile ? titles : [...titles, suite.title];
     for (const spec of suite.specs ?? []) {
-      const seen = new Map<string, number>();
       for (const t of (spec as { tests?: Array<{ projectName?: string }> }).tests ?? []) {
-        const project = t.projectName ?? "";
-        const repeat = seen.get(project) ?? 0;
-        seen.set(project, repeat + 1);
-        out.push({ path: repoPath(rootDir, spec.file), titlePath: [...here, spec.title], project, repeat });
+        const identity = { path: repoPath(rootDir, spec.file), titlePath: [...here, spec.title], project: t.projectName ?? "" };
+        const key = JSON.stringify([identity.path, identity.titlePath, identity.project]);
+        const repeat = seen.get(key) ?? 0;
+        seen.set(key, repeat + 1);
+        out.push({ ...identity, repeat });
       }
     }
     for (const child of suite.suites ?? []) walk(child, here, false);
@@ -79,23 +90,50 @@ export function inventoryOf(list: PlaywrightList, rootDir: string): TestIdentity
   return out;
 }
 
+const TERMINAL_STATUSES: readonly string[] = ["passed", "failed", "timedOut", "skipped", "interrupted"];
+const EXPECTED_STATUSES: readonly string[] = ["passed", "failed", "skipped"];
+const FLAGS: readonly string[] = ISOLATION_FLAGS;
+
+const whole = (n: unknown, max: number): boolean => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= max;
+
+/** Peeps' identity schema; a terminal (it has `retries`) is checked as Peeps' terminal schema too. */
 const fits = (identity: TestIdentity): boolean =>
+  typeof identity === "object" &&
+  identity !== null &&
+  typeof identity.path === "string" &&
   identity.path.length >= 1 &&
   identity.path.length <= THREE_SETS_LIMITS.path &&
+  Array.isArray(identity.titlePath) &&
+  identity.titlePath.length <= THREE_SETS_LIMITS.titleSegments &&
+  identity.titlePath.every((title) => typeof title === "string") &&
   identity.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath &&
+  typeof identity.project === "string" &&
   identity.project.length <= THREE_SETS_LIMITS.project &&
-  Number.isInteger(identity.repeat) &&
-  identity.repeat >= 0 &&
-  identity.repeat <= THREE_SETS_LIMITS.repeat &&
-  (!("retries" in identity) || ((identity as TerminalIdentity).retries >= 0 && (identity as TerminalIdentity).retries <= THREE_SETS_LIMITS.retries));
+  whole(identity.repeat, THREE_SETS_LIMITS.repeat) &&
+  (!("retries" in identity) ||
+    (TERMINAL_STATUSES.includes((identity as TerminalIdentity).status) &&
+      EXPECTED_STATUSES.includes((identity as TerminalIdentity).expectedStatus) &&
+      whole((identity as TerminalIdentity).retries, THREE_SETS_LIMITS.retries)));
 
-/** The list once per identity, or null when any part is past Peeps' bounds: none is sent then. */
-export function bounded<T extends TestIdentity>(identities: readonly T[]): T[] | null {
-  const byKey = new Map<string, T>();
-  for (const identity of identities) if (!byKey.has(identityKey(identity))) byKey.set(identityKey(identity), identity);
-  const unique = [...byKey.values()];
-  if (unique.length > THREE_SETS_LIMITS.identities || !unique.every(fits)) return null;
-  return unique;
+/**
+ * The list as Peeps' `readList` reads it, or null when Peeps would read it as none: past the
+ * count, an identity past the bounds, an identity twice, or past the bytes. None is sent then,
+ * never a deduplicated or partial list.
+ */
+export function bounded<T extends TestIdentity>(identities: readonly T[], keyOf: (each: T) => string = identityKey, fit: (each: T) => boolean = fits): T[] | null {
+  const why =
+    identities.length > THREE_SETS_LIMITS.identities
+      ? `${identities.length} identities, past ${THREE_SETS_LIMITS.identities}`
+      : !identities.every(fit)
+        ? "an identity past Peeps' bounds"
+        : new Set(identities.map(keyOf)).size !== identities.length
+          ? "an identity twice"
+          : Buffer.byteLength(JSON.stringify(identities)) > THREE_SETS_LIMITS.listBytes
+            ? `past ${THREE_SETS_LIMITS.listBytes} bytes`
+            : null;
+  if (why === null) return [...identities];
+  console.log(`[peeps] not sending a list of ${identities.length} test(s): ${why}, so Peeps would read it as none`);
+  return null;
 }
 
 /** A test's terminal from its last attempt. */
@@ -116,7 +154,8 @@ export function forBatch<T extends TestIdentity>(
   for (const batch of batches) {
     for (const t of batch.tests) {
       const key = JSON.stringify([t.path, t.titlePath, t.pwProject]);
-      owner.set(key, [...(owner.get(key) ?? []), batch.batchId]);
+      // Once per batch: an identity twice in a batch's list makes Peeps read it as none.
+      if (!owner.get(key)?.includes(batch.batchId)) owner.set(key, [...(owner.get(key) ?? []), batch.batchId]);
     }
   }
   const out = new Map<string, T[]>(batches.map((b) => [b.batchId, []]));
@@ -128,15 +167,31 @@ export function forBatch<T extends TestIdentity>(
   return out;
 }
 
+/** An outcome Playwright expected: a pass, or a `test.fail()` that failed as it should; an effective identity has none. */
+const asExpected = (identity: TestIdentity): boolean => {
+  const { status, expectedStatus } = identity as Partial<TerminalIdentity>;
+  return status === undefined || status === (expectedStatus ?? "passed");
+};
+
 /**
  * One run's set from each Playwright process's file (a server recording runs several), in
  * the order they were written: their union. A file that is `null` (a process past the bounds)
- * or unreadable makes the whole set none, never a part of it.
+ * or unreadable makes the whole set none, never a part of it. A test several processes ended
+ * (a setup every invocation runs) keeps a terminal that didn't pass over a later pass, and
+ * otherwise the latest.
  */
 export function mergeSets<T extends TestIdentity>(parts: ReadonlyArray<T[] | null | undefined>): T[] | null {
   if (parts.length === 0 || parts.some((part) => !Array.isArray(part))) return null;
+  // A part Peeps would read as none (a file past the bounds, or not identities at all) is no set.
+  if ((parts as T[][]).some((part) => bounded(part) === null)) return null;
   const byKey = new Map<string, T>();
-  for (const part of parts as T[][]) for (const identity of part) byKey.set(identityKey(identity), identity);
+  for (const part of parts as T[][]) {
+    for (const identity of part) {
+      const earlier = byKey.get(identityKey(identity));
+      // An unexpected outcome stands over a later expected one; otherwise the latest.
+      if (!earlier || !asExpected(identity) || asExpected(earlier)) byKey.set(identityKey(identity), identity);
+    }
+  }
   return bounded([...byKey.values()]);
 }
 
@@ -144,6 +199,36 @@ export function mergeSets<T extends TestIdentity>(parts: ReadonlyArray<T[] | nul
 export interface IsolationEntry extends TestIdentity {
   retry: number;
   flags: string[];
+}
+
+/** Peeps' isolation schema: the identity's, the attempt's retry, its flags in `ISOLATION_FLAGS` order, each once. */
+const isolationFits = (entry: IsolationEntry): boolean =>
+  fits(entry) &&
+  whole(entry.retry, THREE_SETS_LIMITS.retries) &&
+  Array.isArray(entry.flags) &&
+  entry.flags.every((flag, at) => FLAGS.includes(flag) && (at === 0 || FLAGS.indexOf(entry.flags[at - 1]!) < FLAGS.indexOf(flag)));
+
+/** The isolation list as Peeps' `readIsolation` reads it, keyed by identity and retry; null when it would read as none. */
+export function boundedIsolation(entries: readonly IsolationEntry[]): IsolationEntry[] | null {
+  return bounded(entries, (entry) => JSON.stringify([identityKey(entry), entry.retry]), isolationFits);
+}
+
+/**
+ * The body within Peeps' wire cap: each group of optional fields, in order, is left out while
+ * the body is past it. What isn't optional always goes, so a completion still closes its batch.
+ */
+export function withinWireCap<T extends object>(body: T, optional: ReadonlyArray<ReadonlyArray<string>>): { body: Partial<T>; dropped: string[] } {
+  const out = { ...body } as Record<string, unknown>;
+  const dropped: string[] = [];
+  for (const group of optional) {
+    if (Buffer.byteLength(JSON.stringify(out)) <= MAX_BODY_BYTES) break;
+    for (const key of group) {
+      if (!(key in out)) continue;
+      delete out[key];
+      dropped.push(key);
+    }
+  }
+  return { body: out as Partial<T>, dropped };
 }
 
 /**
