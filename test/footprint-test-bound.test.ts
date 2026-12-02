@@ -551,6 +551,7 @@ test("the committed dist/reach.js reads global setups and the config's headers f
   const answer = await runBundled<{ results: TestBoundResult[]; routes: string[] }>(nodePath.join(__dirname, "../dist/reach.js"), { kind: "testBounds", root: repo, specs: ["e2e/a.spec.ts"], appRoots: [""], files: Object.keys(tree), globalSetups: ["setup.ts"], config: "playwright.config.ts" }, 60_000);
   assert.ok(answer && answer !== "timeout");
   assert.deepEqual(answer.results[0]!.bound, { state: "verified", routes: ["/api/save", "/x"] });
+});
 
 // ---------------------------------------------------------------------------
 // Fable's final review (review-a3456-fable.md B1-B5): every probe is a test.
