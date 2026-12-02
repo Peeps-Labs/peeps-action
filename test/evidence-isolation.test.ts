@@ -195,3 +195,16 @@ test("late work is confined when every route the request can reach writes only p
   assert.equal(at("/nowhere"), false, "a request no route explains");
   assert.equal(confinedBy(null)(line("/c/cleanup/shared-draft/save", 100, 300)), false, "no states, nothing proved");
 });
+
+// BUILD-PLAN §10 (membership vs value): a late first-use registration is no late take, but work
+// still running after the attempt can then put its key back into the registry after the next
+// test's reset: a membership write the reset didn't isolate, so it isn't confined.
+test("late work that may register a store key after an await is not confined, though it only reads the value", async () => {
+  const { confinedBy } = await import("../src/evidence/server/isolation");
+  const confined = confinedBy([
+    { route: "route:/c/forms/signup", stores: [{ id: "store:process:variant-override", access: "registers" as const }], guards: [], lateRegistration: true },
+    { route: "route:/c/forms/early", stores: [{ id: "store:process:variant-override", access: "registers" as const }], guards: [] },
+  ]);
+  assert.equal(confined(line("/c/forms/signup", 100, 300)), false);
+  assert.equal(confined(line("/c/forms/early", 100, 300)), true, "a registration made before its first await happened inside the attempt");
+});

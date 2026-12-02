@@ -115,14 +115,16 @@ export function routeMeetsPath(route: string, path: string): boolean {
 
 /**
  * Late work confined to the store the reset dropped (FINAL §3.3 point 3): every route that can
- * serve the request touches only process stores, and trips no guard, so it took its store
- * before any await and leaves nothing running. A request no route explains, or no states at
+ * serve the request touches only process stores, trips no guard and registers no key after an
+ * await, so it took its store before any await and leaves nothing running. A request no route explains, or no states at
  * all, proves nothing.
  */
-export function confinedBy(states: ReadonlyArray<{ route: string } & RouteState> | null | undefined): (line: RequestLine) => boolean {
+export function confinedBy(states: ReadonlyArray<{ route: string } & RouteState & { lateRegistration?: boolean }> | null | undefined): (line: RequestLine) => boolean {
   if (!states) return () => false;
   return (line) => {
     const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
-    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && state.stores.every((store) => store.id.startsWith("store:process:")));
+    // A registration that may come after an await can put its key back after the next reset
+    // (BUILD-PLAN §10): membership the reset didn't isolate, so not confined.
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:")));
   };
 }
