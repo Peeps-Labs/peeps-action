@@ -455,3 +455,27 @@ test("fable B1, on a real Turbopack build: its virtual modules stand for real so
   });
   assert.deepEqual([page.entries, page.unbounded], [["app/c/cleanup/shared-draft/editor.tsx", "app/c/cleanup/shared-draft/page.tsx", "app/layout.tsx"], undefined]);
 });
+
+// Fable A9/A10 non-blocking items 2, 3 and 6.
+const handlers = {
+  "lib/handlers.ts": `import { draftStore, setDraft } from "./draft-store";\nexport async function POST() { setDraft(draftStore(), "x"); return new Response(""); }\n`,
+  "lib/editor.tsx": `"use client";\nimport { draftStore } from "./draft-store";\nexport default function Editor() { const d = draftStore(); d.text = "rendered"; return null; }\n`,
+};
+
+test("Fable 2: a next/dynamic or React.lazy component is rendered: its module's components are walked", () => {
+  const dynamicPage = `import dynamic from "next/dynamic";\nconst Editor = dynamic(() => import("@/lib/editor"));\nexport default function Page() { return <Editor />; }\n`;
+  const lazyPage = `import { lazy } from "react";\nconst Editor = lazy(() => import("@/lib/editor"));\nexport default function Page() { return <Editor />; }\n`;
+  const out = reach({ ...BENCH, ...handlers, "app/d/page.tsx": dynamicPage, "app/l/page.tsx": lazyPage }, [route("/d", "app/d/page.tsx"), route("/l", "app/l/page.tsx")]);
+  assert.equal(out["/d"]!["store:process:draft"], ACCESS.writer);
+  assert.equal(out["/l"]!["store:process:draft"], ACCESS.writer);
+});
+
+test("Fable 3: a handler handed on from a namespace import is walked", () => {
+  const out = reach({ ...BENCH, ...handlers, "app/api/h/route.ts": `import * as h from "@/lib/handlers";\nexport const POST = h.POST;\n` }, [route("/h", "app/api/h/route.ts")]);
+  assert.equal(out["/h"]!["store:process:draft"], ACCESS.writer);
+});
+
+test("Fable 6: a computed member of a namespace import is any export: every store", () => {
+  const out = reach({ ...BENCH, ...handlers, "app/api/c/route.ts": `import * as s from "@/lib/handlers";\nexport function GET(req: Request) { return (s as any)[req.url](); }\n` }, [route("/c", "app/api/c/route.ts")]);
+  assert.equal(out["/c"]!["store:*"], ACCESS.writer);
+});
