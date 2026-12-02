@@ -99,7 +99,7 @@ export async function runAmbient(input: AmbientInput): Promise<AmbientRun> {
   const invoke = input.invoke ?? runInvocation;
   const build = input.buildDir ?? realBuildDir(input.nextDir);
   build.snapshot();
-  const run = await invoke(input.app, { dir: path.join(input.coverageDir, "ambient"), preload: input.preload, kind: "ambient", defer: true, startAfter: input.startAfter }, input.runTests);
+  const run = await invoke(input.app, { dir: path.join(input.coverageDir, "ambient"), preload: input.preload, kind: "ambient", defer: true, startAfter: input.startAfter, probe: true }, input.runTests);
   timing("ambient", run.timings);
   const rewrote = settleBuild(build);
   return { exitCode: run.exitCode, read: run.read ?? (() => run.coverage!), timings: run.timings, build, rewrote };
@@ -179,7 +179,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   };
   for (const [i, files] of groupsOf(input.specs, input.perRun).entries()) {
     const before = counts();
-    const run = await invoke(input.app, { dir: path.join(input.coverageDir, `spec-${i}`), preload: input.preload, kind: "spec", defer: true }, () => {
+    const run = await invoke(input.app, { dir: path.join(input.coverageDir, `spec-${i}`), preload: input.preload, kind: "spec", defer: true, probe: true }, () => {
       const tests = input.runTests(files, i + 1);
       // Once Playwright has started; it takes longer than that to start its first test. A
       // mapping that throws there fails the run when its tests end, as it would have inline.

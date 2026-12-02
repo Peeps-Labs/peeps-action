@@ -2722,7 +2722,7 @@ async function runAmbient(input2) {
   const invoke = input2.invoke ?? runInvocation;
   const build = input2.buildDir ?? realBuildDir(input2.nextDir);
   build.snapshot();
-  const run = await invoke(input2.app, { dir: import_node_path14.default.join(input2.coverageDir, "ambient"), preload: input2.preload, kind: "ambient", defer: true, startAfter: input2.startAfter }, input2.runTests);
+  const run = await invoke(input2.app, { dir: import_node_path14.default.join(input2.coverageDir, "ambient"), preload: input2.preload, kind: "ambient", defer: true, startAfter: input2.startAfter, probe: true }, input2.runTests);
   timing("ambient", run.timings);
   const rewrote = settleBuild(build);
   return { exitCode: run.exitCode, read: run.read ?? (() => run.coverage), timings: run.timings, build, rewrote };
@@ -2763,7 +2763,7 @@ async function recordServer(input2) {
   };
   for (const [i, files] of groupsOf(input2.specs, input2.perRun).entries()) {
     const before = counts();
-    const run = await invoke(input2.app, { dir: import_node_path14.default.join(input2.coverageDir, `spec-${i}`), preload: input2.preload, kind: "spec", defer: true }, () => {
+    const run = await invoke(input2.app, { dir: import_node_path14.default.join(input2.coverageDir, `spec-${i}`), preload: input2.preload, kind: "spec", defer: true, probe: true }, () => {
       const tests = input2.runTests(files, i + 1);
       let failed;
       const work = setTimeout(() => {

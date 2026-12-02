@@ -191,3 +191,39 @@ test("with physical evidence on, an attempt Peeps never planned still leaves a r
   const record = JSON.parse(await readFile(path.join(evidence, files[0]!), "utf8"));
   assert.deepEqual([record.testId, record.runId, record.unplanned], ["unplanned-1", "", true]);
 });
+
+test("a test Playwright skipped before it started (no fixture, no body, duration 0) made no request: its HAR is whole and empty; one skipped part way is still incomplete (A4 acceptance: lab.spec.ts:443)", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const evidence = path.join(dir, "evidence");
+  const { mkdir, readdir, readFile } = await import("node:fs/promises");
+  await mkdir(evidence);
+  const plan: PlanFile = {
+    peepsUrl: "https://peeps.test",
+    rootDir: "e2e",
+    runs: [{ runId: "run-1", path: "e2e/shop.spec.ts", titlePath: "checkout works", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+    evidence: { dir: evidence, physical: true },
+  };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.PEEPS_PLAN_FILE;
+  });
+  const reporter = new PeepsCiReporter();
+  const rootDir = path.join(dir, "e2e");
+  reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
+  const spec = { ...fakeTest(rootDir, 1), id: "skipped-1" } as unknown as TestCase;
+  reporter.onTestBegin(spec);
+  reporter.onTestEnd(spec, { ...fakeResult(0, "skipped"), duration: 0 } as TestResult);
+  reporter.onTestBegin(spec);
+  reporter.onTestEnd(spec, { ...fakeResult(1, "skipped"), duration: 40 } as TestResult);
+  await reporter.onEnd();
+  const records = await Promise.all((await readdir(evidence)).filter((f) => f.startsWith("att-")).map(async (f) => JSON.parse(await readFile(path.join(evidence, f), "utf8"))));
+  const byRetry = new Map(records.map((r) => [r.retry, r.har]));
+  assert.deepEqual(byRetry.get(0), { paths: [], complete: true, requests: [] });
+  assert.notEqual(byRetry.get(1)?.complete, true);
+});
