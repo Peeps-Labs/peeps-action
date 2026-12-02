@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { envNamesIn, harnessDigests, harnessEnvNames, type HarnessInput } from "../src/evidence/harness";
+import { harnessDigests, harnessEnvNames, type HarnessInput } from "../src/evidence/harness";
+import { envNamesIn } from "../src/evidence/harness-env";
 
 const key = Buffer.alloc(32, 7);
 const other = Buffer.alloc(32, 8);
@@ -103,18 +104,38 @@ test("harnessSources: fixture modules a spec reaches, global setup and teardown,
   assert.equal(harnessSources({ files: [], read, config: "missing.config.ts", specs: [], globalSetups: [] }).unreadable, true);
 });
 
-test("harnessJobOf: the app start, the suite's config and setup repo-relative, and the --list's resolved workers, retries and projects (PQA-3201 A2)", () => {
+test("harnessJobOf: the app start, the suite's config, every global setup and teardown and specs as absolute paths, and the --list's workers, retries and projects (PQA-3201 A2)", () => {
   const { harnessJobOf } = require("../src/report") as typeof import("../src/report");
   const env = { workspace: "/repo", app: { start: "npm start", readyUrl: "http://localhost:3000", reset: null } } as never;
   const list = {
-    config: { configFile: "/repo/e2e/playwright.config.ts", workers: 1, globalSetup: "./setup.ts", globalTeardown: null, projects: [{ name: "chromium", dependencies: [], retries: 2, use: { baseURL: "http://localhost:3000" } }] },
+    config: { configFile: "/repo/e2e/playwright.config.ts", workers: 1, globalSetup: "/repo/e2e/setup-a.ts", globalSetups: ["/repo/e2e/setup-a.ts", "/repo/e2e/setup-b.ts"], globalTeardowns: ["/repo/e2e/teardown.ts"], globalTeardown: "/repo/e2e/teardown.ts", projects: [{ name: "chromium", dependencies: [], retries: 2, use: { baseURL: "http://localhost:3000" } }] },
     suites: [],
   };
   const job = harnessJobOf(env, list, "/repo/e2e", ["e2e/a.spec.ts"]);
   assert.deepEqual(job.appStart, { start: "npm start", readyUrl: "http://localhost:3000" });
-  assert.deepEqual(job.suite, { config: "e2e/playwright.config.ts", specs: ["e2e/a.spec.ts"], globalSetups: ["e2e/setup.ts"] });
+  // Absolute, so the job can make them relative to the repository's root, wherever the workspace is (review opus #6).
+  assert.deepEqual(job.suite, { config: "/repo/e2e/playwright.config.ts", specs: ["/repo/e2e/a.spec.ts"], globalSetups: ["/repo/e2e/setup-a.ts", "/repo/e2e/setup-b.ts", "/repo/e2e/teardown.ts"] });
+  assert.equal(job.hooksUnreadable, false);
   assert.deepEqual([job.workers, job.retries], [1, [{ project: "chromium", retries: 2 }]]);
   assert.deepEqual(job.projects, [{ name: "chromium", dependencies: [], use: { baseURL: "http://localhost:3000" } }]);
+  // A --list that couldn't say every hook: the fixtures component is unreadable, never the first hook alone (review sol P1-5).
+  assert.equal(harnessJobOf(env, { ...list, config: { ...list.config, globalSetups: undefined } }, "/repo/e2e", []).hooksUnreadable, true);
   // A project the JSON gave no retries for leaves retries out, never a guess.
   assert.equal(harnessJobOf(env, { ...list, config: { ...list.config, projects: [{ name: "x" }] } }, "/repo/e2e", []).retries, undefined);
+});
+
+test("envNamesIn reads the syntax: comments, strings and obj.process.env name nothing; spacing and ?. still read (review sol P1-4)", () => {
+  assert.deepEqual(envNamesIn(`const a = process.env [ "REAL" ]; const b = process.env?.OPT;\n// process.env.IN_COMMENT\nconst s = "process.env.IN_STRING"; const o = obj.process.env.OTHER;`), { names: ["OPT", "REAL"], dynamic: false });
+});
+
+test("whole-environment reads can't be bound by names: parse(process.env), a spread, a rest, env from node:process (review opus #4)", () => {
+  for (const text of [
+    "schema.parse(process.env);",
+    "createEnv({ runtimeEnv: process.env });",
+    "const all = { ...process.env };",
+    "const { A, ...rest } = process.env;",
+    'import { env } from "node:process";\nconst x = parse(env);',
+  ]) assert.equal(envNamesIn(text).dynamic, true, text);
+  assert.deepEqual(envNamesIn('import { env } from "node:process";\nconst x = env.FROM_PROCESS;'), { names: ["FROM_PROCESS"], dynamic: false });
+  assert.deepEqual(envNamesIn("const { A, B: b } = process.env;"), { names: ["A", "B"], dynamic: false });
 });

@@ -52,3 +52,9 @@ test("the load supervisor sends closed only through the lease's beginClosed, loa
   assert.deepEqual(named("."), ["load/supervisor.ts"]);
   assert.doesNotMatch(read("main.ts"), /load\/supervisor|load\/main|runLoad|mainLoad/, "mode: load is not wired into main");
 });
+
+test("the action's own bundle carries no TypeScript parser: route evidence and the env scan run in the scanner's process (PQA-3201 A2)", () => {
+  const { readFileSync } = require("node:fs") as typeof import("node:fs");
+  const bundle = readFileSync(require("node:path").join(__dirname, "../dist/index.js"), "utf8");
+  assert.ok(!bundle.includes("createSourceFile"), "dist/index.js includes the TypeScript parser");
+});
