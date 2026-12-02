@@ -370,6 +370,9 @@ export default class PeepsCiReporter implements Reporter {
         // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
         workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
         identity: this.setIdentity(test),
+        // And its end on the same clock, with the worker slot that ran it: the windows A11 joins on.
+        workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+        parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
         endMs: now,
       };
       const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;

@@ -37,7 +37,8 @@ export function routeStatesUnder(closures: RouteClosures, tree: SourceTree, late
   if (closures.admission.some((flag) => flag === "middleware" || flag === "proxy")) return null;
   let program: StoreProgram;
   try {
-    program = new StoreProgram(tree);
+    // The deadline is checked inside each route's walk too: one that runs past it is the worst state (review sol 8).
+    program = new StoreProgram(tree, { late });
   } catch (error) {
     return closures.routes.map((r) => worstRouteState(r.id, `the route states couldn't start: ${String(error).slice(0, 120)}`));
   }

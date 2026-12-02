@@ -38,7 +38,9 @@ test("workspace package names are the repository's own code: unresolved, they to
 
 test("route states run under the caller's deadline: a route not reached in time is every store and every guard, never dropped", () => {
   let calls = 0;
-  const got = routeStatesUnder(closures(), tree, () => ++calls > 1);
+  // The deadline is asked before each route and before each walk inside it (review sol 8): route
+  // a takes three questions (before it, its module, its export); b's first question is the fourth.
+  const got = routeStatesUnder(closures(), tree, () => ++calls > 3);
   assert.deepEqual(got!.map((s) => s.route), ["route:/a", "route:/b"]);
   assert.deepEqual({ stores: got![1]!.stores, guards: got![1]!.guards }, WORST);
   assert.notDeepEqual({ stores: got![0]!.stores, guards: got![0]!.guards }, WORST);
@@ -67,4 +69,14 @@ test("route states keep each route's why and lateRegistration; a deadline or thr
   const cut = routeStatesUnder(closures(), tree, () => ++calls > 1) as Array<{ lateRegistration?: true; why?: Record<string, string> }>;
   assert.equal(cut[1]!.lateRegistration, true);
   assert.match(cut[1]!.why?.["store:*"] ?? "", /deadline/);
+});
+
+test("a deadline that passes inside a route's walk gives that route the worst state, not a dropped fingerprint (review sol 8)", async () => {
+  const { BENCH, sourceTree } = await import("./support/store-tree");
+  let checks = 0;
+  const one: RouteClosures = { ...closures(), routes: [{ id: "route:/d", closure: ["file:app/c/timing/dispatch-board/page.tsx"], outputs: [], consumers: [], flags: [] }] };
+  // The first check (between routes) passes; the next (inside the walk) is past the deadline.
+  const got = routeStatesUnder(one, sourceTree(BENCH), () => ++checks > 1) as Array<{ stores: unknown; why?: Record<string, string> }>;
+  assert.deepEqual(got[0]!.stores, [{ id: "store:*", access: "writer" }]);
+  assert.match(got[0]!.why?.["store:*"] ?? "", /deadline/);
 });

@@ -60,7 +60,7 @@ export function routeStateOf(program: StoreProgram, route: StoreReachRoute): Act
 }
 
 /** Each route's state: its stores (A9) and its guards (A10, in vocabulary order), from one walk. */
-export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): ActionRouteState[] {
+export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number; late?: () => boolean } = {}): ActionRouteState[] {
   const program = new StoreProgram(tree, options);
   return routes.map((route) => routeStateOf(program, route));
 }

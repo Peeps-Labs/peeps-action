@@ -33,15 +33,49 @@ function strings(source: ts.SourceFile): Map<string, string> {
 
 const isExtend = (node: ts.Node): node is ts.CallExpression => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "extend";
 
-/** Every request call's literal path, in source order, each with whether it sits inside a `.extend(` fixture. */
-function requests(source: ts.SourceFile): Array<{ path: string; inFixture: boolean }> {
+/** A request target as a path: a full URL's pathname, without its query; null when it isn't one. */
+function pathOf(target: string): string | null {
+  const bare = target.replace(/[?#].*$/, "");
+  if (bare.startsWith("/")) return bare;
+  try {
+    return new URL(bare).pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every request call in source order: its verb, its path (null when Peeps can't read it: a
+ * computed URL), and whether it sits inside a `.extend(` fixture. A template keeps its literal
+ * tail (`${BASE}/api/x` is `/api/x`); `fetch(url, { method })` is a request of that method.
+ */
+function requests(source: ts.SourceFile): Array<{ verb: string; path: string | null; inFixture: boolean }> {
   const consts = strings(source);
-  const out: Array<{ path: string; inFixture: boolean }> = [];
+  const out: Array<{ verb: string; path: string | null; inFixture: boolean }> = [];
+  const target = (first: ts.Expression | undefined): string | null => {
+    if (!first) return null;
+    if (ts.isStringLiteralLike(first)) return pathOf(first.text);
+    if (ts.isIdentifier(first)) {
+      const text = consts.get(first.text);
+      return text === undefined ? null : pathOf(text);
+    }
+    if (ts.isTemplateExpression(first)) {
+      const tail = first.templateSpans[first.templateSpans.length - 1]!.literal.text;
+      return first.templateSpans.every((span, i) => i === first.templateSpans.length - 1 || span.literal.text === "") && first.head.text === "" && tail.startsWith("/") ? pathOf(tail) : null;
+    }
+    return null;
+  };
+  const methodOf = (options: ts.Expression | undefined): string => {
+    if (!options || !ts.isObjectLiteralExpression(options)) return "get";
+    for (const p of options.properties) if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "method") return ts.isStringLiteralLike(p.initializer) ? p.initializer.text.toLowerCase() : "unknown";
+    return "get";
+  };
   const visit = (node: ts.Node, inFixture: boolean) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && REQUEST_VERBS.has(node.expression.name.text)) {
-      const first = node.arguments[0];
-      const path = first && (ts.isStringLiteralLike(first) ? first.text : ts.isIdentifier(first) ? consts.get(first.text) : undefined);
-      if (path !== undefined) out.push({ path, inFixture });
+    if (ts.isCallExpression(node)) {
+      if (ts.isPropertyAccessExpression(node.expression) && REQUEST_VERBS.has(node.expression.name.text)) {
+        const verb = node.expression.name.text;
+        out.push({ verb: verb === "fetch" ? methodOf(node.arguments[1]) : verb, path: target(node.arguments[0]), inFixture });
+      } else if (ts.isIdentifier(node.expression) && node.expression.text === "fetch") out.push({ verb: methodOf(node.arguments[1]), path: target(node.arguments[0]), inFixture });
     }
     const inner = inFixture || isExtend(node);
     ts.forEachChild(node, (child) => visit(child, inner));
@@ -50,16 +84,55 @@ function requests(source: ts.SourceFile): Array<{ path: string; inFixture: boole
   return out;
 }
 
-/** The project's total-reset route: the first request made inside its fixture extension, or null. */
+/** The project's total-reset route: the first POST made inside its fixture extension, or null. */
 export function totalResetPath(fixtures: SpecSource): string | null {
-  return requests(parse(fixtures)).find((r) => r.inFixture)?.path ?? null;
+  return requests(parse(fixtures)).find((r) => r.inFixture && r.verb === "post")?.path ?? null;
 }
 
-/** The spec files whose own code calls the reset route, sorted. */
+/**
+ * Whether the fixture extension, after it hands the test over (`use(`), closes the browser
+ * contexts and disposes the request contexts a test left open (FINAL §3.3 point 3): both a
+ * `.close(` and a `.dispose(` call after the `use(` call. Anything else proves no teardown.
+ */
+export function teardownProven(fixtures: SpecSource): boolean {
+  let proven = false;
+  const inFixture = (node: ts.Node): void => {
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      let used = false;
+      let closes = false;
+      let disposes = false;
+      const walk = (inner: ts.Node): void => {
+        if (ts.isCallExpression(inner)) {
+          const callee = inner.expression;
+          if (ts.isIdentifier(callee) && callee.text === "use") used = true;
+          else if (used && ts.isPropertyAccessExpression(callee) && callee.name.text === "close") closes = true;
+          else if (used && ts.isPropertyAccessExpression(callee) && callee.name.text === "dispose") disposes = true;
+        }
+        ts.forEachChild(inner, walk);
+      };
+      walk(node);
+      if (closes && disposes) proven = true;
+      return;
+    }
+    ts.forEachChild(node, inFixture);
+  };
+  const visit = (node: ts.Node): void => {
+    if (isExtend(node)) node.arguments.forEach(inFixture);
+    else ts.forEachChild(node, visit);
+  };
+  visit(parse(fixtures));
+  return proven;
+}
+
+/**
+ * The spec files whose own code POSTs to the reset route, sorted. A POST (or a request of a
+ * method Peeps can't read) whose path Peeps can't read may be that call: the file counts
+ * (more contracts only keep edges).
+ */
 export function contractFiles(specs: readonly SpecSource[], resetPath: string | null): string[] {
   if (resetPath === null) return [];
   return specs
-    .filter((spec) => requests(parse(spec)).some((r) => !r.inFixture && r.path === resetPath))
+    .filter((spec) => requests(parse(spec)).some((r) => !r.inFixture && (r.verb === "post" || r.verb === "unknown") && (r.path === null || r.path === resetPath)))
     .map((spec) => spec.file)
     .sort();
 }
@@ -90,8 +163,18 @@ const FIXTURE_EXTENSIONS = ["", ".ts", ".js", ".mts", ".mjs", ".cts", ".cjs", "/
  * disagree, or none with a fixture: null, so no decision relies on a reset.
  */
 export function projectResetPath(specs: readonly string[], read: (file: string) => string | null): string | null {
+  return projectFixtureFacts(specs, read).resetPath;
+}
+
+/**
+ * The project's fixture facts from its specs: the total-reset route (as `projectResetPath`),
+ * and whether every fixture module the specs take `test` from proves its teardown. None found
+ * proves nothing.
+ */
+export function projectFixtureFacts(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean } {
   const found = new Set<string | null>();
   const seen = new Set<string>();
+  let teardown = true;
   for (const spec of specs) {
     const text = read(spec);
     const module = text === null ? null : fixtureModuleOf({ file: spec, text });
@@ -103,9 +186,11 @@ export function projectResetPath(specs: readonly string[], read: (file: string) 
       if (source === null) continue;
       seen.add(candidate);
       found.add(totalResetPath({ file: candidate, text: source }));
+      if (!teardownProven({ file: candidate, text: source })) teardown = false;
       break;
     }
   }
   found.delete(null);
-  return found.size === 1 ? [...found][0]! : null;
+  const resetPath = found.size === 1 ? [...found][0]! : null;
+  return { resetPath, teardownProven: resetPath !== null && seen.size > 0 && teardown };
 }

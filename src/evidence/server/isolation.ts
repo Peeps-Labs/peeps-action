@@ -5,7 +5,7 @@
  * the attempts come from the reporter's begin and end times, the requests from the app's
  * request log (`request-log.ts`), and both are read by the caller.
  *
- * An attempt's window is `[beginMs, endMs]` as the reporter saw it: the auto fixture's
+ * An attempt's window is `[beginMs, endMs)` on its worker's clock: the auto fixture's
  * setup (the reset) and teardown both fall inside. A request belongs to the window its
  * start falls in. The bits mean something only on one worker: with more, or with a worker
  * count the config doesn't give, every attempt's bits are clear, and so they are when the
@@ -17,17 +17,19 @@ import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag, type RouteS
 import type { RequestLine, RequestLog } from "./request-log";
 import { surfaceMeetsPath } from "../../reach/match";
 
-/** One attempt as the reporter saw it. */
+/** One attempt as its worker saw it. */
 export interface AttemptWindow {
   /** Playwright's `TestCase.id`. */
   testId: string;
   retry: number;
   repeatEachIndex: number;
-  /** Epoch ms at `onTestBegin` and `onTestEnd`. */
+  /** Epoch ms on the worker's own clock: its start and its start plus duration. */
   beginMs: number;
   endMs: number;
   /** Playwright's result status: a skipped attempt never ran its fixtures. */
   status: string;
+  /** The worker slot that ran it (`TestResult.parallelIndex`); unknown proves nothing. */
+  parallelIndex?: number;
 }
 
 export interface IsolationOptions {
@@ -35,6 +37,10 @@ export interface IsolationOptions {
   resetPath: string | null;
   /** The resolved `workers` of the run; null when the config doesn't say. */
   workers: number | null;
+  /** The reset route's head state is a total reset (`store:process:*`, writer): only then does its 200 reset anything. */
+  resetIsTotal?: boolean;
+  /** The auto fixture's teardown provably closes the contexts and request contexts a test left open (`contract.ts`). */
+  teardownProven?: boolean;
   /** Late work Peeps proved confined to the store the reset dropped (A10's guards on its route). */
   confined?: (line: RequestLine) => boolean;
 }
@@ -43,41 +49,70 @@ export type AttemptEvidence = { testId: string } & AttemptIsolation;
 
 const ordered = (set: Set<IsolationFlag>): IsolationFlag[] => ISOLATION_FLAGS.filter((flag) => set.has(flag));
 
+/**
+ * Each attempt's bits (FINAL §3.3 points 1–3), proven or clear:
+ * - reset_first: its first request is a POST 200 to a route proven a total reset, which
+ *   finished before any other request of the attempt started, all in that reset's process;
+ * - teardown_verified: the auto fixture provably closes what a test left open, and nothing
+ *   started between the attempt's end and the next attempt's reset;
+ * - work_drained: everything it started had finished (a response, not a closed connection)
+ *   before the next reset, or wrote only into the store that reset dropped, in its process;
+ * - non_overlapping: no other attempt's window meets its own.
+ * Windows are half-open `[begin, end)` on the worker's clock; a request inside two windows is
+ * no one's, and both attempts lose every bit. Attempts on more than one worker slot, or one
+ * whose slot isn't known, clear every bit for the run.
+ */
 export function attemptIsolation(attempts: readonly AttemptWindow[], log: RequestLog, options: IsolationOptions): AttemptEvidence[] {
   const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
-  const usable = options.workers === 1 && log.state === "ok" && options.resetPath !== null;
-  if (!usable) return ran.map(({ testId, retry, repeatEachIndex }) => ({ testId, retry, repeatEachIndex, flags: [] }));
-  // One worker runs one attempt at a time: an end the runner stamped late stops where the next attempt began.
-  ran.forEach((a, i) => {
-    const next = ran[i + 1];
-    if (next && a.endMs > next.beginMs) ran[i] = { ...a, endMs: next.beginMs };
-  });
+  const slots = new Set(ran.map((a) => a.parallelIndex));
+  const oneSlot = slots.size <= 1 && !slots.has(undefined);
+  const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
+  const none = (a: AttemptWindow): AttemptEvidence => ({ testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: [] });
+  if (!usable) return ran.map(none);
   const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
-  const inWindow = (a: AttemptWindow) => lines.filter((l) => l.startMs >= a.beginMs && l.startMs <= a.endMs);
-  const isReset = (l: RequestLine | undefined) => l !== undefined && l.method === "POST" && l.path === options.resetPath && l.status === 200;
+  const within = (a: AttemptWindow, l: RequestLine) => l.startMs >= a.beginMs && l.startMs < a.endMs;
+  const inWindow = (a: AttemptWindow) => lines.filter((l) => within(a, l));
+  const overlaps = (a: AttemptWindow) => ran.some((b) => b !== a && b.beginMs < a.endMs && a.beginMs < b.endMs);
+  const isReset = (l: RequestLine | undefined) => options.resetIsTotal === true && l !== undefined && l.method === "POST" && l.path === options.resetPath && l.status === 200 && l.endMs !== null;
   // The first request of a window, when the log proves it: none started as early in another process.
   const first = (own: RequestLine[]): RequestLine | undefined => {
     const head = own.find((l) => !own.some((m) => m.startMs < l.startMs || (m.startMs === l.startMs && m.pid === l.pid && m.seq < l.seq)));
     if (!head) return undefined;
     return own.some((m) => m !== head && m.startMs === head.startMs && m.pid !== head.pid) ? undefined : head;
   };
+  // A reset that opened the window, finished before anything else in it began, all in its own process.
+  const openingReset = (own: RequestLine[]): RequestLine | undefined => {
+    const head = first(own);
+    if (!isReset(head)) return undefined;
+    return own.every((l) => l === head || (l.pid === head!.pid && l.startMs >= head!.endMs!)) ? head : undefined;
+  };
   return ran.map((a, index) => {
+    // A window another meets: its requests can't be told apart.
+    if (overlaps(a)) return none(a);
     const own = inWindow(a);
     const next = ran[index + 1];
+    const nextReset = next ? openingReset(inWindow(next)) : undefined;
     // Where the next attempt's clean state starts: its reset if it opened with one, else its begin.
-    const nextOwn = next ? inWindow(next) : [];
-    const nextFirst = first(nextOwn);
-    const boundary = next ? (isReset(nextFirst) ? nextFirst!.startMs : next.beginMs) : Number.POSITIVE_INFINITY;
-    const flags = new Set<IsolationFlag>();
-    if (isReset(first(own))) flags.add("reset_first");
-    // Nothing starts after the attempt ended and before the next one's reset: no context it left open sent anything.
-    if (!lines.some((l) => l.startMs > a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
-    // Everything the attempt started had ended by the next reset, or wrote only into the store the reset dropped.
-    const drained = own.every((l) => (l.endMs !== null && l.endMs <= boundary) || options.confined?.(l) === true);
-    if (drained) flags.add("work_drained");
-    if (!ran.some((b) => b !== a && b.beginMs < a.endMs && a.beginMs < b.endMs)) flags.add("non_overlapping");
+    const boundary = next ? (nextReset ? nextReset.startMs : next.beginMs) : Number.POSITIVE_INFINITY;
+    const flags = new Set<IsolationFlag>(["non_overlapping"]);
+    if (openingReset(own)) flags.add("reset_first");
+    // The fixture closes what the test left open, and nothing started after the attempt ended and before the next reset.
+    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
+    // Everything the attempt started had answered by the next reset, or wrote only into the store that reset dropped, in its process.
+    const finished = (l: RequestLine) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
+    const confined = (l: RequestLine) => nextReset !== undefined && l.pid === nextReset.pid && options.confined?.(l) === true;
+    if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
+}
+
+/**
+ * Whether the action provably owned the app that served an invocation (sol 7): no lifecycle
+ * problem at all. Another app already answering, a failed reset, an app that exited, never
+ * became ready or had to be killed: its request log can't say which app served an attempt.
+ */
+export function ownedCleanly(problems: readonly string[]): boolean {
+  return problems.length === 0;
 }
 
 /**
@@ -90,17 +125,15 @@ export function isolationNeeded(run: { codecVersion: number; appGiven: boolean; 
 }
 
 /**
- * The reporter's attempt records as windows. The runner hears of a test after its worker has
- * started it, and has sent its first requests: the window begins at the worker's own start
- * (`TestResult.startTime`) when the record has it. One without a begin time has no window: no
- * record, so no bit.
+ * The reporter's attempt records as windows, on the worker's own clock (`TestResult.startTime`
+ * and its `duration`): the runner hears of a test after its worker started it, and of its end
+ * later still. A record without both has no window: no record, so no bit.
  */
-export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; workerStartMs?: number | null; beginMs?: number | null; endMs?: number }>): AttemptWindow[] {
+export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; workerStartMs?: number | null; workerEndMs?: number | null; parallelIndex?: number | null }>): AttemptWindow[] {
   const out: AttemptWindow[] = [];
   for (const r of records) {
-    const begin = typeof r.workerStartMs === "number" ? r.workerStartMs : r.beginMs;
-    if (typeof begin !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: begin, endMs: r.endMs, status: r.status });
+    if (typeof r.workerStartMs !== "number" || typeof r.workerEndMs !== "number" || typeof r.status !== "string") continue;
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...(typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {}) });
   }
   return out;
 }
@@ -111,6 +144,17 @@ export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number
  */
 export function routeMeetsPath(route: string, path: string): boolean {
   return surfaceMeetsPath(route.replace(/^route:/, ""), path);
+}
+
+/**
+ * Whether the reset route's head state is a total reset (BUILD-PLAN §10, fixed store ids): every
+ * route meeting its path writes every process store. No state for it proves nothing (review
+ * sol 4, Opus A11-3).
+ */
+export function resetIsTotal(states: ReadonlyArray<{ route: string } & RouteState> | null | undefined, resetPath: string | null): boolean {
+  if (!states || resetPath === null) return false;
+  const serving = states.filter((state) => routeMeetsPath(state.route, resetPath));
+  return serving.length > 0 && serving.every((state) => state.stores.some((store) => store.id === "store:process:*" && store.access === "writer"));
 }
 
 /**

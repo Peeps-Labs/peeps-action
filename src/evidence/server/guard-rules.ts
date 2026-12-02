@@ -87,15 +87,20 @@ function mutatedRoots(source: ts.SourceFile): Set<string> {
   return out;
 }
 
+/** `as const`: readonly at every level of the literal, where `Readonly…` and `Object.freeze` are only at its top. */
+export function constAssertion(decl: ts.VariableDeclaration): boolean {
+  let init = decl.initializer;
+  while (init && (ts.isParenthesizedExpression(init) || ts.isSatisfiesExpression(init))) init = init.expression;
+  return !!init && ts.isAsExpression(init) && ts.isTypeReferenceNode(init.type) && ts.isIdentifier(init.type.typeName) && init.type.typeName.text === "const";
+}
+
 /** Evidence a module constant can't change: a `Readonly…`/`readonly` type, `as const`, `Object.freeze`. */
 export function immutableEvidence(decl: ts.VariableDeclaration): boolean {
   const type = decl.type;
   if (type && ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && /^Readonly/.test(type.typeName.text)) return true;
   if (type && ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword) return true;
-  let init = decl.initializer;
-  while (init && (ts.isParenthesizedExpression(init) || ts.isSatisfiesExpression(init))) init = init.expression;
-  if (init && ts.isAsExpression(init) && ts.isTypeReferenceNode(init.type) && ts.isIdentifier(init.type.typeName) && init.type.typeName.text === "const") return true;
-  const call = init && unwrap(init);
+  if (constAssertion(decl)) return true;
+  const call = decl.initializer && unwrap(decl.initializer);
   return !!call && ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && ts.isIdentifier(call.expression.expression) && call.expression.expression.text === "Object" && call.expression.name.text === "freeze";
 }
 

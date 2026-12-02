@@ -37,9 +37,9 @@ import { collectTables } from "./evidence/pg/collector";
 import { openScratch } from "./evidence/scratch";
 import { FILES_PER_RUN, recordServer, runAmbient, specFilter, type AmbientRun } from "./evidence/server/record";
 import { runInvocation } from "./evidence/server/lifecycle";
-import { attemptIsolation, confinedBy, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
+import { attemptIsolation, confinedBy, isolationNeeded, ownedCleanly, resetIsTotal, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
 import type { RouteState } from "./evidence/server/bound-types";
-import { workspaceResetPath } from "./evidence/server/reset-route";
+import { workspaceFixtureFacts } from "./evidence/server/reset-route";
 import {
   announceSetsOf,
   boundedIsolation,
@@ -419,6 +419,8 @@ export async function executeAndReport(
   await writeFile(planFile, JSON.stringify(plan), { mode: 0o600 });
 
   let exitCode: number;
+  // A targeted run whose app the action couldn't own ran everything instead (sol 7).
+  let ranFullSuite = input.ranFullSuite === true;
   try {
     const coverage = evidence && input.impact?.coverage && input.impact.projects.some((p) => p.collect.coverage) ? { worker: path.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : undefined;
     const plan = input.impact?.server;
@@ -451,19 +453,37 @@ export async function executeAndReport(
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
+    } else if (isolating && evidence && !(await ownable(env))) {
+      // Playwright's webServer can't be lifted, so the action can't own the app: running the
+      // selection on the original config could start a second app. Run everything (sol 7).
+      console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+      ranFullSuite = true;
+      exitCode = await runPlaywright(env, planFile, reportDir, undefined, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
     } else if (isolating && evidence) {
-      const run = await runInvocation(
-        { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input.extraEnv, CI: "1" } },
-        { dir: path.join(scratch, "requests"), preload: realOr(path.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
-        () => runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage, undefined, true),
-      );
-      exitCode = run.exitCode;
-      const requests = run.coverage?.requests;
-      const resetPath = await workspaceResetPath(env.workspace, isolating.specFiles);
+      let run: Awaited<ReturnType<typeof runInvocation>> | null = null;
+      try {
+        run = await runInvocation(
+          { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input.extraEnv, CI: "1" } },
+          { dir: path.join(scratch, "requests"), preload: realOr(path.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
+          () => runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage, undefined, true),
+        );
+      } catch (error) {
+        if (!(error instanceof AppNotOwned)) throw error;
+        // The wrapper failed after the app started (it built a moment ago): the app is stopped; run everything.
+        console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+        ranFullSuite = true;
+      }
+      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, undefined, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
+      else exitCode = run.exitCode;
+      const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
+      // A log from an app the action can't prove it owned proves nothing.
+      const requests = run && ownedCleanly(problems) ? run.coverage?.requests : undefined;
+      const facts = await workspaceFixtureFacts(env.workspace, isolating.specFiles);
       const attempts = windowsOf(evidence.read("att-") as AttemptRecord[]);
       // Held for the completion call, which carries them (A7).
       const records = evidence.read("att-") as AttemptRecord[];
-      const isolation: AttemptEvidence[] = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers, confined: confinedBy(isolating.states) }) : [];
+      // The reset route's own head state proves it a total reset; the fixture proves its teardown.
+      const isolation: AttemptEvidence[] = requests ? attemptIsolation(attempts, requests, { resetPath: facts.resetPath, workers: isolating.workers, resetIsTotal: resetIsTotal(isolating.states, facts.resetPath), teardownProven: facts.teardownProven, confined: confinedBy(isolating.states) }) : [];
       // On the completion call (A7): each attempt by its identity, the reporter's record names it.
       const identityOf = new Map(records.flatMap((r) => (r.identity ? [[r.testId, r.identity] as const] : [])));
       isolationEntries = isolation.flatMap((a) => {
@@ -471,7 +491,7 @@ export async function executeAndReport(
         return identity ? [{ ...identity, retry: a.retry, flags: [...a.flags] }] : [];
       });
       const whole = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${resetPath ? ` (reset ${resetPath})` : ", no reset route found"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}`);
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
       exitCode = await runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
     }
@@ -503,7 +523,7 @@ export async function executeAndReport(
       const fit = withinWireCap(
         {
           reportUploaded,
-          ...(input.ranFullSuite ? { ranFullSuite: true } : {}),
+          ...(ranFullSuite ? { ranFullSuite: true } : {}),
           ...(input.executed ? { executed: input.executed } : {}),
           ...(completion?.get(b.batchId) ?? {}),
         },
@@ -614,6 +634,25 @@ async function wholeList(env: RunnerEnv): Promise<PlaywrightList | null> {
   }
 }
 
+/** The wrapper that lifts Playwright's webServer failed for a run whose app the action started. */
+class AppNotOwned extends Error {
+  constructor() {
+    super("the action couldn't take Playwright's webServer over");
+  }
+}
+
+/** Whether the action can take Playwright's webServer over: the wrapper config builds. */
+async function ownable(env: RunnerEnv): Promise<boolean> {
+  try {
+    const capture = await prepareCaptureConfig(env, { ownsApp: true });
+    await capture.cleanup();
+    return true;
+  } catch (error) {
+    console.warn(`[peeps] the wrapper config that lifts Playwright's webServer couldn't be built: ${String(error).slice(0, 300)}`);
+    return false;
+  }
+}
+
 async function runPlaywright(
   env: RunnerEnv,
   planFile: string,
@@ -643,6 +682,8 @@ async function runPlaywright(
   } catch (error) {
     console.warn(`[peeps] screenshot/video defaults could not be applied; using the original config: ${String(error)}`);
   }
+  // The action started the app: never fall back to the original config, whose webServer would start another (sol 7).
+  if (ownsApp && !capture) throw new AppNotOwned();
   const configPath = capture?.configPath ?? env.configPath;
   if (configPath) args.push("--config", configPath);
   if (selection) args.push(...selectionArgs(selection));
