@@ -45,7 +45,38 @@ exotic form found there goes on this list rather than into a new special case.
   `pageExtensions`.
 - Footprint: `--repeat-each`, a trace over 512 MB, more than 300 paths in one attempt.
 
-## How often it bounds (replay, 11/6)
+## Verified selection (codec 3)
+
+What the recording proves, and what it doesn't. Anything here that can't be checked keeps
+the test in, or runs everything.
+
+- **One worker for the reset.** Isolation evidence pairs each attempt with the requests the
+  app served while it ran, which works only with `workers` = 1. With more workers the reset
+  proves nothing, coupled tests stay in, and a change that writes shared state doesn't narrow.
+- **Targeted runs start the app themselves** when `app-start` is given, as recording jobs do.
+  Playwright's `webServer`, and its `env`, isn't used there: set the app's variables on the step.
+- **The harness** binds the app start, the environment names the config, fixtures and server
+  code read by name, the fixture files, the projects' `baseURL` and extra headers, and the
+  resolved workers and retries.
+  - A job can't see its matrix values, only its leg (`GITHUB_JOB`). Two legs of one job that
+    differ only in a matrix value read as the same harness.
+  - Code that reads the environment whole (`parse(process.env)`, a spread) makes the
+    environment unbindable: such a recording never qualifies.
+  - A fixture module imported by a workspace package name, not a path, isn't found, and its
+    bytes aren't bound.
+- **The app's request log** counts every request a Node HTTP server in the app takes. It can't
+  see a server in a worker thread, a server class that overrides `emit`, or a request Node
+  answers itself with no event (an unhandled `Expect` header gets a 417; a malformed request
+  is a `clientError`). Playwright sends neither of the last two.
+- **Followed addresses.** A test that follows an address from a response (a link in a JSON
+  body) is bounded by what the code that made it can produce.
+  - If that code reads a forwarded or host header, and the test sends one, the test can
+    observe any page and always runs. A test that only inspects such a link stays bounded.
+  - When the possible values pass 64, the test can observe any page and always runs.
+- **Precision, not safety.** A route that logs through a logger or Sentry counts as writing
+  to an external service, so changes to it narrow less than they could.
+
+
 
 Of merges changing application code, the share that doesn't run everything:
 
