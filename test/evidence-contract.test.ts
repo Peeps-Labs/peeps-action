@@ -129,3 +129,22 @@ test("the project's fixture facts: its reset route, and teardown proven only whe
   assert.deepEqual(projectFixtureFacts(["bench-tests/fresh-state.spec.ts"], (f) => bare[f] ?? null), { resetPath: RESET, teardownProven: false });
   assert.deepEqual(projectFixtureFacts([], () => null), { resetPath: null, teardownProven: false });
 });
+
+// Orchestrator decision (A12's live recording read 202 contracts): an unread POST makes its file a
+// contract only when its address, as a glob, could be the reset route.
+test("a templated POST counts only if its address could be the reset route: the bench's lab and work-orders POSTs aren't, so the bench stays at ten", () => {
+  const lab = { file: "bench-tests/lab.spec.ts", text: `import { test } from "./fixtures";\ntest("release", async ({ request }) => { const held = { deviceId: "d" }; await request.post(\`/api/lab/devices/\${held.deviceId}/release\`, { data: {} }); await request.post(\`/api/lab/devices/\${held.deviceId}/night-mode\`, {}); });\n` };
+  const orders = { file: "bench-tests/work-orders-delete.spec.ts", text: `import { test } from "./fixtures";\nconst API = "/c/api";\ntest("delete", async ({ request }) => { const v = "x"; await request.post(\`\${API}/work-orders?v=\${v}\`, { data: {} }); await request.post(\`\${API}/firmware-jobs?v=\${v}\`, {}); });\n` };
+  const specs = [source("fresh-state.spec.ts"), source("fleet-status.spec.ts"), lab, orders];
+  assert.deepEqual(contractFiles(specs, RESET), ["bench-tests/fresh-state.spec.ts"]);
+  assert.equal(contractTests(specs.flatMap(listed), contractFiles(specs, RESET)).length, 10);
+});
+
+test("an address Peeps can't read could be the reset: a POST to an unknown url, a template that is only a substitution, or a method it can't read", () => {
+  const spec = (name: string, body: string) => ({ file: name, text: `import { test } from "./fixtures";\nconst BASE = process.env.BASE ?? "";\ntest("x", async ({ request }) => { ${body} });\n` });
+  assert.deepEqual(contractFiles([spec("url.spec.ts", `const url = pick(); await request.post(url);`)], RESET), ["url.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("only.spec.ts", "const where = pick(); await request.post(`${where}`);")], RESET), ["only.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("base.spec.ts", "await request.post(`${BASE}" + RESET + "`);")], RESET), ["base.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("method.spec.ts", `await request.fetch("${RESET}", { method: verb() });`)], RESET), ["method.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("method-other.spec.ts", `await request.fetch("/api/orders", { method: verb() });`)], RESET), []);
+});
