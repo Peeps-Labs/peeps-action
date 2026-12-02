@@ -683,9 +683,17 @@ function fixtureSeeds(spec: string, source: ts.SourceFile, resolver: Resolver, r
   return out;
 }
 
-export function testBounds(input: TestBoundInput): TestBoundResult[] {
+/** Every test's bound and every route the source graph has, from one walk of the app (PQA-3201 A4). */
+export function testBoundsWithRoutes(input: TestBoundInput): { results: TestBoundResult[]; routes: string[] } {
+  let routes: string[] = [];
+  const results = testBounds(input, (graph) => (routes = graph.map((r) => r.pattern)));
+  return { results, routes };
+}
+
+export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArray<{ pattern: string }>) => void): TestBoundResult[] {
   const producers = new Producers({ files: input.files, read: input.read });
   const routes = appGraph(input, producers);
+  onGraph?.(routes);
   tracer = {
     resolve(p, verb, fields) {
       producers.hostRead = false;

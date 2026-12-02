@@ -248,6 +248,7 @@ test("each spec invocation's request log, the tests it ran and whether it change
   assert.deepEqual(
     result.server.invocations!.map((i) => ({ tests: i.tests, paths: i.log?.lines.map((l) => l.path), buildChanged: i.buildChanged })),
     [
+      { tests: [], paths: ["/ready"], buildChanged: false },
       { tests: ["a"], paths: ["/a"], buildChanged: false },
       { tests: ["b"], paths: ["/b"], buildChanged: true },
     ],

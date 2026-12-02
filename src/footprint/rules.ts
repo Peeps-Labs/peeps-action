@@ -13,7 +13,7 @@ export interface Footprint {
    * unfolded, repeats kept, for the attribution check. Local evidence only: never sent with a
    * `test_end` (take it off before `sentFootprint`).
    */
-  requests?: Array<{ path: string; cached?: boolean }>;
+  requests?: Array<{ path: string; method?: string; cached?: boolean }>;
 }
 
 export interface FootprintOrigins {
@@ -180,7 +180,7 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
   const isApp = hostsFor(origins);
   if (!isApp) return { paths: [], complete: false };
   const paths = new Set<string>();
-  const requests: Array<{ path: string; cached?: boolean }> = [];
+  const requests: Array<{ path: string; method?: string; cached?: boolean }> = [];
   let complete = true;
   let sawNetwork = false;
   const add = (url: string) => {
@@ -195,11 +195,27 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
     }
   };
   // A physical request, as the app's request log counts them.
-  const physical = (url: string, cached: boolean) => {
-    const parsed = new URL(url, origins.baseUrls.find((base) => hostnameOf(base)));
-    if (!APP_PROTOCOLS.has(parsed.protocol) || !isApp(parsed.hostname)) return;
-    const p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    requests.push(cached ? { path: p, cached: true } : { path: p });
+  // The app's own server: the base URLs' host and port, not another service on the same name.
+  const appHosts = new Set(origins.baseUrls.flatMap((base) => {
+    try {
+      return [new URL(base).host];
+    } catch {
+      return [];
+    }
+  }));
+  const physical = (snapshot: { request: { url: string; method?: string }; response?: { _transferSize?: number }; _wasFulfilled?: boolean; _wasAborted?: boolean }) => {
+    // Answered in the browser (`page.route` fulfil or abort): it never reached the server.
+    if (snapshot._wasFulfilled || snapshot._wasAborted) return;
+    const parsed = new URL(snapshot.request.url, origins.baseUrls.find((base) => hostnameOf(base)));
+    if (!APP_PROTOCOLS.has(parsed.protocol) || !appHosts.has(parsed.host)) return;
+    let p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    // `next/image` of an own-host path is a request to that route (BUILD-PLAN §10).
+    const image = p === "/_next/image" ? parsed.searchParams.get("url") : null;
+    if (image && image.startsWith("/") && !image.startsWith("//")) p = `${p}?url=${image}`;
+    const method = (snapshot.request.method ?? "GET").toUpperCase();
+    // A cache hit transfers nothing: Playwright 1.63 records its transfer size as 0.
+    const cached = snapshot.response?._transferSize === 0;
+    requests.push(cached ? { path: p, method, cached: true } : { path: p, method });
   };
   for (const trace of traces) {
     if (!trace) {
@@ -217,7 +233,7 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
           if (event.type !== "resource-snapshot" || !event.snapshot?.request?.url) continue;
           sawNetwork = true;
           add(event.snapshot.request.url);
-          physical(event.snapshot.request.url, (event.snapshot as { _fromCache?: unknown })._fromCache === true);
+          physical(event.snapshot as Parameters<typeof physical>[0]);
         }
       }
       for (const text of trace.actions) {

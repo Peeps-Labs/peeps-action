@@ -159,6 +159,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   let deferred: (() => void) | null = () => {
     const coverage = ambientRun.read();
     served("ambient", coverage);
+    ambientInvocation.log = coverage.requests ?? null;
     ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
@@ -168,7 +169,9 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     work?.();
   };
   const byTest = new Map<string, ServerFootprint>();
-  const invocations: NonNullable<ServerEvidence["invocations"]> = [];
+  // The ambient run first: no tests, so everything it served must be a known route or a static asset (review sol 11).
+  const ambientInvocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: ambientRun.rewrote };
+  const invocations: NonNullable<ServerEvidence["invocations"]> = [ambientInvocation];
   const counts = () => {
     const out = new Map<string, { count: number; file: string | null }>();
     for (const { testId, file } of input.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });

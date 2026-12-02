@@ -25,7 +25,7 @@ test("a clean invocation: every request in its bound, served equals what the bro
     input([
       {
         log: { state: "ok", lines: [line("/api/bench/test-reset", "POST"), line("/a"), line("/_next/static/chunks/app.js")], probes: 1, inFlight: 0, overflow: false },
-        attempts: [{ run: "r1", retry: 0, bound: verified("/api/bench/test-reset", "/a", "/b"), requests: [{ path: "/api/bench/test-reset" }, { path: "/a" }, { path: "/_next/static/chunks/app.js" }] }],
+        attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/api/bench/test-reset", "/a", "/b"), requests: [{ path: "/api/bench/test-reset", method: "POST" }, { path: "/a" }, { path: "/_next/static/chunks/app.js" }] }],
       },
     ]),
   );
@@ -39,8 +39,8 @@ test("excess the server took that no browser saw is shared within the invocation
       {
         log: { state: "ok", lines: [line("/a"), line("/api/x", "POST"), line("/b")], probes: 0, inFlight: 0, overflow: false },
         attempts: [
-          { run: "r1", retry: 0, bound: verified("/a", "/api/x"), requests: [{ path: "/a" }] },
-          { run: "r2", retry: 0, bound: verified("/b"), requests: [{ path: "/b" }] },
+          { run: "r1", retry: 0, complete: true, bound: verified("/a", "/api/x"), requests: [{ path: "/a" }] },
+          { run: "r2", retry: 0, complete: true, bound: verified("/b"), requests: [{ path: "/b" }] },
         ],
       },
     ]),
@@ -51,34 +51,34 @@ test("excess the server took that no browser saw is shared within the invocation
 
 test("served fewer than the browsers saw is a contradiction: the log missed a request", () => {
   const out = attribute(
-    input([{ log: { state: "ok", lines: [line("/a")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a" }, { path: "/a" }] }] }]),
+    input([{ log: { state: "ok", lines: [line("/a")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a" }, { path: "/a" }] }] }]),
   );
   assert.equal(out.qualification.cause, "served_unexplained");
 });
 
 test("a HAR request whose ingress is absent is a contradiction; one served from the browser's cache is not", () => {
-  const missing = attribute(input([{ log: { state: "ok", lines: [], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a" }] }] }]));
+  const missing = attribute(input([{ log: { state: "ok", lines: [], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a" }] }] }]));
   assert.equal(missing.qualification.cause, "served_unexplained");
-  const cached = attribute(input([{ log: { state: "ok", lines: [], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a", cached: true }] }] }]));
+  const cached = attribute(input([{ log: { state: "ok", lines: [], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a", cached: true }] }] }]));
   assert.equal(cached.qualification.cause, null);
 });
 
-test("served excess on a path no member's bound holds refuses (U_I is not empty)", () => {
-  const out = attribute(input([{ log: { state: "ok", lines: [line("/a"), line("/c")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a" }] }] }]));
-  assert.deepEqual(out.qualification, { cause: "served_unexplained", run: null, route: "/c" });
+test("served excess on a path that is no known route refuses (U_I is not empty)", () => {
+  const out = attribute(input([{ log: { state: "ok", lines: [line("/a"), line("/nowhere")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a" }] }] }]));
+  assert.deepEqual(out.qualification, { cause: "served_unexplained", run: null, route: "/nowhere" });
   assert.equal(out.invocations[0]!.servedUnexplained, true);
 });
 
 test("a request outside the test's bound is route_unexplained, naming the test and the route; the HAR never widens the bound", () => {
-  const out = attribute(input([{ log: { state: "ok", lines: [line("/a"), line("/c")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a" }, { path: "/c" }] }] }]));
+  const out = attribute(input([{ log: { state: "ok", lines: [line("/a"), line("/c")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a" }, { path: "/c" }] }] }]));
   assert.deepEqual(out.qualification, { cause: "route_unexplained", run: "r1", route: "/c" });
 });
 
 test("the /A-taken branch against a bound holding /A and /B is fine; /C is a contradiction", () => {
   const bound = verified("/a", "/b");
-  const ok = attribute(input([{ log: { state: "ok", lines: [line("/a")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound, requests: [{ path: "/a" }] }] }]));
+  const ok = attribute(input([{ log: { state: "ok", lines: [line("/a")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound, requests: [{ path: "/a" }] }] }]));
   assert.equal(ok.qualification.cause, null);
-  const bad = attribute(input([{ log: { state: "ok", lines: [line("/c")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound, requests: [{ path: "/c" }] }] }]));
+  const bad = attribute(input([{ log: { state: "ok", lines: [line("/c")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound, requests: [{ path: "/c" }] }] }]));
   assert.equal(bad.qualification.cause, "route_unexplained");
 });
 
@@ -88,8 +88,8 @@ test("a retry whose second attempt requests another route is checked attempt by 
       {
         log: { state: "ok", lines: [line("/a"), line("/c")], probes: 0, inFlight: 0, overflow: false },
         attempts: [
-          { run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a" }] },
-          { run: "r1", retry: 1, bound: verified("/a"), requests: [{ path: "/c" }] },
+          { run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a" }] },
+          { run: "r1", retry: 1, complete: true, bound: verified("/a"), requests: [{ path: "/c" }] },
         ],
       },
     ]),
@@ -99,31 +99,31 @@ test("a retry whose second attempt requests another route is checked attempt by 
 
 test("dynamic Next data reads as its page; static assets and next/image are no route; any other /_next/ request refuses (BUILD-PLAN §10)", () => {
   const data = attribute(
-    input([{ log: { state: "ok", lines: [line("/_next/data/B1/a.json")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/data/B1/a.json" }] }] }]),
+    input([{ log: { state: "ok", lines: [line("/_next/data/B1/a.json")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/_next/data/B1/a.json" }] }] }]),
   );
   assert.equal(data.qualification.cause, null);
   const image = attribute(
-    input([{ log: { state: "ok", lines: [line("/_next/image")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/image" }] }] }]),
+    input([{ log: { state: "ok", lines: [line("/_next/image")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/_next/image" }] }] }]),
   );
   assert.equal(image.qualification.cause, null);
   const anyStatic = attribute(
-    input([{ log: { state: "ok", lines: [line("/_next/static/chunks/other.js")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/static/chunks/other.js" }] }] }]),
+    input([{ log: { state: "ok", lines: [line("/_next/static/chunks/other.js")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/_next/static/chunks/other.js" }] }] }]),
   );
   assert.equal(anyStatic.qualification.cause, null);
   const other = attribute(
-    input([{ log: { state: "ok", lines: [line("/_next/webpack-hmr")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/webpack-hmr" }] }] }]),
+    input([{ log: { state: "ok", lines: [line("/_next/webpack-hmr")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/_next/webpack-hmr" }] }] }]),
   );
   assert.deepEqual(other.qualification, { cause: "route_unexplained", run: "r1", route: "/_next/webpack-hmr" });
 });
 
 test("two workers' attempts give the same bounds: attribution never changes a bound, only refuses", () => {
-  const one = attribute(input([{ log: { state: "ok", lines: [line("/a"), line("/b")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a" }] }, { run: "r2", retry: 0, bound: verified("/b"), requests: [{ path: "/b" }] }] }]));
-  const two = attribute(input([{ log: { state: "ok", lines: [line("/b"), line("/a")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r2", retry: 0, bound: verified("/b"), requests: [{ path: "/b" }] }, { run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/a" }] }] }]));
+  const one = attribute(input([{ log: { state: "ok", lines: [line("/a"), line("/b")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a" }] }, { run: "r2", retry: 0, complete: true, bound: verified("/b"), requests: [{ path: "/b" }] }] }]));
+  const two = attribute(input([{ log: { state: "ok", lines: [line("/b"), line("/a")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r2", retry: 0, complete: true, bound: verified("/b"), requests: [{ path: "/b" }] }, { run: "r1", retry: 0, complete: true, bound: verified("/a"), requests: [{ path: "/a" }] }] }]));
   assert.deepEqual(one, two);
 });
 
 test("an all-routes test observes anything, and the excess beside it is explained", () => {
-  const out = attribute(input([{ log: { state: "ok", lines: [line("/c"), line("/d/7")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: { state: "all_routes", cause: "script" }, requests: [{ path: "/c" }] }] }]));
+  const out = attribute(input([{ log: { state: "ok", lines: [line("/c"), line("/d/7")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: { state: "all_routes", cause: "script" }, requests: [{ path: "/c" }] }] }]));
   assert.deepEqual(out.qualification.cause, null);
   assert.deepEqual(out.invocations[0]!.excess, ["/d/:id"]);
 });
@@ -140,7 +140,7 @@ test("a lost or uncounted log, and build drift in an invocation (the last includ
 
 test("past its budget, attribution refuses rather than answer half-checked", () => {
   const many = Array.from({ length: 50 }, (_, i) => line(`/d/${i}`));
-  const out = attribute(input([{ log: { state: "ok", lines: many, probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/d/:id"), requests: many.map((l) => ({ path: l.path })) }] }], { budget: 10 }));
+  const out = attribute(input([{ log: { state: "ok", lines: many, probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, complete: true, bound: verified("/d/:id"), requests: many.map((l) => ({ path: l.path })) }] }], { budget: 10 }));
   assert.equal(out.qualification.cause, "closure_over_budget");
 });
 
@@ -155,19 +155,92 @@ test("attributionInputOf: each invocation's log and tests, each attempt's physic
   const input = attributionInputOf({
     invocations: [{ log, tests: ["t1", "t2"], buildChanged: false }, { log: null, tests: ["t3"], buildChanged: true }],
     records,
-    bounds: new Map([["t1", verified("/a", "/b")]]),
+    boundFor: (record) => (record.testId === "t1" ? verified("/a", "/b") : undefined),
     routes: ROUTES,
     staticAssets: STATIC,
     buildId: "B1",
   });
   assert.deepEqual(input.invocations[0]!.attempts, [
-    { run: "r1", retry: 0, bound: verified("/a", "/b"), requests: [{ path: "/a" }, { path: "/_next/static/x.js", cached: true }] },
-    // No HAR requests recorded: nothing to check, and no bound read: all-routes.
-    { run: "r2", retry: 0, bound: { state: "all_routes", cause: "address" }, requests: [] },
+    { run: "r1", retry: 0, bound: verified("/a", "/b"), requests: [{ path: "/a" }, { path: "/_next/static/x.js", cached: true }], complete: true },
+    // No HAR: incomplete, so the recording refuses; no bound read: all-routes.
+    { run: "r2", retry: 0, bound: { state: "all_routes", cause: "address" }, requests: [], complete: false },
   ]);
   // A log the invocation never got reads lost.
   assert.equal(input.invocations[1]!.log.state, "request_log_lost");
   assert.equal(input.invocations[1]!.buildChanged, true);
   const lines = attributionLines(attribute(input));
-  assert.deepEqual(lines, ["invocation 1: excess /b, served unexplained: no", "invocation 2: excess none, served unexplained: no", "attribution refuses: build_changed"]);
+  assert.deepEqual(lines, ["invocation 1: excess /b, served unexplained: no", "invocation 2: excess none, served unexplained: no", "attribution refuses: exact_base_incomplete (run r2)"]);
+});
+
+// ---- review fixes (sol 11–18, opus A4-1..A4-6) ----
+
+const ok = (lines: RequestLine[]) => ({ state: "ok" as const, lines, probes: 0, inFlight: 0, overflow: false });
+const att = (run: string, bound: ReturnType<typeof verified> | { state: "all_routes"; cause: "script" }, requests: Array<{ path: string; method?: string; cached?: boolean }>, complete = true) => ({ run, retry: 0, bound, requests, complete });
+
+test("an attempt with no HAR, or a partial one, refuses the recording: the check can't pass vacuously (opus A4-1, sol 11)", () => {
+  for (const complete of [false]) {
+    const out = attribute(input([{ log: ok([line("/a"), line("/b")]), attempts: [att("r1", verified("/a"), [], complete), att("r2", verified("/b"), [{ path: "/b" }])] }]));
+    assert.deepEqual(out.qualification, { cause: "exact_base_incomplete", run: "r1", route: null });
+  }
+  // attributionInputOf: a record with no HAR is incomplete, not an empty list.
+  const { attributionInputOf } = require("../src/evidence/server/attribution") as typeof import("../src/evidence/server/attribution");
+  const built = attributionInputOf({ invocations: [{ log: ok([]), tests: ["t1", "t2"], buildChanged: false }], records: [{ testId: "t1", runId: "r1", retry: 0, har: null }, { testId: "t2", runId: "r2", retry: 0, har: { complete: false, requests: [] } }], boundFor: () => undefined, routes: ROUTES, staticAssets: STATIC, buildId: "B1" });
+  assert.deepEqual(built.invocations[0]!.attempts.map((a) => a.complete), [false, false]);
+});
+
+test("excess is any known route the app served beyond the HAR, whatever the bounds; an all-routes member explains nothing (opus A4-2, FINAL)", () => {
+  const shared = attribute(input([{ log: ok([line("/a"), line("/b", "POST")]), attempts: [att("r1", verified("/a"), [{ path: "/a" }])] }]));
+  assert.equal(shared.qualification.cause, null, "a known route is shared excess, though no bound holds it");
+  assert.deepEqual(shared.invocations[0]!.excess, ["/b"]);
+  const unknown = attribute(input([{ log: ok([line("/c"), line("/nowhere")]), attempts: [att("r1", { state: "all_routes", cause: "script" }, [{ path: "/c" }])] }]));
+  assert.deepEqual(unknown.qualification, { cause: "served_unexplained", run: null, route: "/nowhere" });
+});
+
+test("one normalisation for both sides: a trailing slash, the method kept (opus A4-3, sol 14)", () => {
+  const slash = attribute(input([{ log: ok([line("/a/")]), attempts: [att("r1", verified("/a"), [{ path: "/a" }])] }]));
+  assert.equal(slash.qualification.cause, null);
+  const method = attribute(input([{ log: ok([line("/a", "POST")]), attempts: [att("r1", verified("/a"), [{ path: "/a", method: "GET" }])] }]));
+  assert.equal(method.qualification.cause, "served_unexplained", "a GET the log never saw isn't cancelled by a POST to the same path");
+});
+
+test("public files, favicon and metadata are static; basePath is stripped (opus A4-4, §10)", () => {
+  for (const path of ["/logo.svg", "/favicon.ico", "/robots.txt", "/sitemap.xml", "/manifest.webmanifest"]) {
+    const out = attribute(input([{ log: ok([line(path)]), attempts: [att("r1", verified("/a"), [{ path }])] }], { publicFiles: new Set(["/logo.svg"]) }));
+    assert.equal(out.qualification.cause, null, path);
+  }
+  const based = attribute(input([{ log: ok([line("/docs/a"), line("/docs/_next/static/chunks/app.js")]), attempts: [att("r1", verified("/a"), [{ path: "/docs/a" }, { path: "/docs/_next/static/chunks/app.js" }])] }], { basePath: "/docs" }));
+  assert.equal(based.qualification.cause, null);
+});
+
+test("next/image of an own-host path is a request to that route; with no own-host url it is a static asset (§10 correction, sol 12)", () => {
+  const own = attribute(input([{ log: ok([line("/_next/image?url=/api/x")]), attempts: [att("r1", verified("/a"), [{ path: "/_next/image?url=/api/x" }])] }]));
+  assert.deepEqual(own.qualification, { cause: "route_unexplained", run: "r1", route: "/api/x" });
+  const inBound = attribute(input([{ log: ok([line("/_next/image?url=/api/x")]), attempts: [att("r1", verified("/a", "/api/x"), [{ path: "/_next/image?url=/api/x" }])] }]));
+  assert.equal(inBound.qualification.cause, null);
+  const external = attribute(input([{ log: ok([line("/_next/image")]), attempts: [att("r1", verified("/a"), [{ path: "/_next/image" }])] }]));
+  assert.equal(external.qualification.cause, null);
+});
+
+test("past its budget attribution stops, not only records it (sol 16, opus A4-6)", () => {
+  const many = Array.from({ length: 50 }, (_, i) => line(`/d/${i}`));
+  let reads = 0;
+  const counted = many.map((l) => new Proxy(l, { get: (t, k) => (k === "path" && reads++, Reflect.get(t, k)) }));
+  attribute(input([{ log: ok(counted), attempts: [att("r1", verified("/d/:id"), many.map((l) => ({ path: l.path })))] }], { budget: 10 }));
+  assert.ok(reads <= 12, `${reads} log lines read past a budget of 10`);
+});
+
+test("the refusal log names a route pattern, never a raw token-bearing path (sol 18)", () => {
+  const { attributionLines } = require("../src/evidence/server/attribution") as typeof import("../src/evidence/server/attribution");
+  const out = attribute(input([{ log: ok([line("/d/sk_live_abcdef0123456789")]), attempts: [att("r1", verified("/a"), [{ path: "/d/sk_live_abcdef0123456789" }])] }]));
+  const text = attributionLines(out, ROUTES).join("\n");
+  assert.ok(!text.includes("sk_live"), text);
+  assert.ok(text.includes("/d/:id"), text);
+});
+
+test("the caller's clock stops attribution part way, and it refuses (sol 16)", () => {
+  const many = Array.from({ length: 5000 }, (_, i) => line(`/d/${i}`));
+  let asked = 0;
+  const out = attribute({ ...input([{ log: ok(many), attempts: [att("r1", verified("/d/:id"), many.map((l) => ({ path: l.path })))] }]), shouldStop: () => ++asked > 1 });
+  assert.equal(out.qualification.cause, "closure_over_budget");
+  assert.ok(asked <= 3, `asked ${asked}`);
 });

@@ -331,3 +331,28 @@ test("the action's own encoder refuses what Peeps' checkV3 refuses: a kind-only 
   assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, flags: ["unplaced" as const] })) }, 3, 3), /reserved/);
   assert.throws(() => encodePayload({ ...blob, routes: [] }, 3, 3), /no route record/);
 });
+
+test("attribution's verdict reaches the upload: with a v3 writer and every part, the refusal is in the footprints; at writer 2, today's bytes (review sol 17)", async () => {
+  const members = [{ run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: ["file:a.ts"], paths: [], partial: [], reasons: [] }] }];
+  const v3 = {
+    bounds: new Map([["r1", { state: "verified" as const, routes: ["/a"] }]]),
+    producers: new Map([["r1", []]]),
+    effects: new Map([["r1", { writes: [], reads: [] }]]),
+    isolation: new Map(),
+    inventory: [],
+    contracts: [],
+    invocations: [{ runs: ["r1"], excess: [], servedUnexplained: true }],
+    qualification: { cause: "served_unexplained" as const, run: null, file: null },
+  };
+  const sent = async (writer: number) => {
+    const transport = fakeTransport({ [evidencePath("b1")]: { status: "published" } });
+    await uploadEvidence(transport, { batchId: "b1", key, layers: ["browser"], measured: ["code"], members, codecVersion: 3, v3, writer });
+    return gunzipSync(transport.calls[0]!.body as Buffer);
+  };
+  const v3Bytes = await sent(3);
+  assert.equal(v3Bytes[4], 3);
+  const decoded = decodePayload(v3Bytes);
+  assert.deepEqual(decoded.kind === "footprints" && decoded.qualification, { cause: "served_unexplained", run: null, file: null });
+  const today = await sent(2);
+  assert.equal(today[4], 2);
+});

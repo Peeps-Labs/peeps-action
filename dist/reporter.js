@@ -297,11 +297,23 @@ function footprintFromText(traces, origins) {
       else paths.add(path4);
     }
   };
-  const physical = (url, cached) => {
-    const parsed = new URL(url, origins.baseUrls.find((base) => hostnameOf(base)));
-    if (!APP_PROTOCOLS.has(parsed.protocol) || !isApp(parsed.hostname)) return;
-    const p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    requests.push(cached ? { path: p, cached: true } : { path: p });
+  const appHosts = new Set(origins.baseUrls.flatMap((base) => {
+    try {
+      return [new URL(base).host];
+    } catch {
+      return [];
+    }
+  }));
+  const physical = (snapshot) => {
+    if (snapshot._wasFulfilled || snapshot._wasAborted) return;
+    const parsed = new URL(snapshot.request.url, origins.baseUrls.find((base) => hostnameOf(base)));
+    if (!APP_PROTOCOLS.has(parsed.protocol) || !appHosts.has(parsed.host)) return;
+    let p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    const image = p === "/_next/image" ? parsed.searchParams.get("url") : null;
+    if (image && image.startsWith("/") && !image.startsWith("//")) p = `${p}?url=${image}`;
+    const method = (snapshot.request.method ?? "GET").toUpperCase();
+    const cached = snapshot.response?._transferSize === 0;
+    requests.push(cached ? { path: p, method, cached: true } : { path: p, method });
   };
   for (const trace of traces) {
     if (!trace) {
@@ -316,7 +328,7 @@ function footprintFromText(traces, origins) {
           if (event.type !== "resource-snapshot" || !event.snapshot?.request?.url) continue;
           sawNetwork = true;
           add(event.snapshot.request.url);
-          physical(event.snapshot.request.url, event.snapshot._fromCache === true);
+          physical(event.snapshot);
         }
       }
       for (const text of trace.actions) {
@@ -813,7 +825,7 @@ var PeepsCiReporter = class {
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
     if (this.plan.evidence) {
-      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har: sent ? { paths: sent.paths, complete: sent.complete, ...requests ? { requests } : {} } : null, file: testFileOf(test) };
+      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har: sent ? { paths: sent.paths, complete: sent.complete, ...requests && this.plan.evidence.physical ? { requests } : {} } : null, file: testFileOf(test), line: test.location?.line };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
