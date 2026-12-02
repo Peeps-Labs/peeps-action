@@ -574,6 +574,6 @@ test("a store-free route that redirects to Y makes Y's consumers include it (Fab
 test("requestsIn with navigation off reads the code's own requests only, as a test's bound wants them", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
   const text = `import { redirect } from "next/navigation";\nexport default function P() { fetch("/api/a"); redirect(pick()); return <Link href="/y">y</Link>; }`;
-  assert.deepEqual(requestsIn("p.tsx", text, new Set(), { navigation: false }), { paths: ["/api/a"], opaque: false });
+  assert.deepEqual(requestsIn("p.tsx", text, new Set(), undefined, { navigation: false }), { paths: ["/api/a"], opaque: false });
   assert.deepEqual(requestsIn("p.tsx", text), { paths: ["/api/a", "/y"], opaque: true });
 });
