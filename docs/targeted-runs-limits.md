@@ -50,6 +50,17 @@ exotic form found there goes on this list rather than into a new special case.
 What the recording proves, and what it doesn't. Anything here that can't be checked keeps
 the test in, or runs everything.
 
+- **Unbounded tests always run.** A test whose bound can't be read (a script it evaluates, an
+  address it can't follow, a link from a response the producer trace can't prove) runs on every
+  pull request, whatever changed. The job log names why.
+- **A change the scan can't place keeps today's selection.** When the only reason a change
+  can't be checked against the routes is that it isn't text, or that it spans pages, the run
+  keeps the earlier, smaller selection and says so (the "B" line). That selection has the
+  footprint's limits above: a conditional path the recording didn't take can be left out,
+  and the push after the merge catches it.
+- **One release window.** From this action release until a base branch records with it, every
+  project on `@v1` runs everything, proxy projects included ("no recording at this base yet").
+  The next push to the base branch records, and narrowing resumes from there.
 - **`--repeat-each` never verifies.** Repeats of one test can't be told apart in its HAR, so a
   recording with them is refused, as is one where Peeps hides a test's requests.
 - **One worker for the reset.** Isolation evidence pairs each attempt with the requests the
