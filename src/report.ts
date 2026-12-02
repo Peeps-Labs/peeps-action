@@ -50,7 +50,7 @@ import { composeV3Parts } from "./evidence/compose-v3";
 import {
   announceSetsOf,
   bounded,
-  capForLeg,
+  legGate,
   takeMatrixLeg,
   type matrixLegOf,
   testedTreeSha,
@@ -183,8 +183,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient, options: { m
   const started = Date.now();
   // A13: which matrix entry this job is; one the action can't tell apart runs as version 2.
   const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
-  if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
-  const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
+  const negotiated = legGate(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : undefined;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   // The negotiated codec (the highest a project's Peeps reads and this action writes): version 3

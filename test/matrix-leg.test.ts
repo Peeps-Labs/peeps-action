@@ -123,3 +123,20 @@ test("main takes the leg inputs first thing, beside the github token, before any
   const leg = main.indexOf("takeMatrixLeg(process.env)");
   assert.ok(token > 0 && leg > 0 && leg - token < 400, "taken together, at the top of main");
 });
+
+// Review round 1 (Opus N4): say it only when it costs something, and say what still happens.
+test("the leg gate logs only when a project negotiated version 3, and says the job records at version 2 for verified selection, and why", async () => {
+  const { legGate } = await import("../src/three-sets");
+  const lines: string[] = [];
+  const log = (line: string) => void lines.push(line);
+  type Negotiated = { collect?: Array<{ codecVersion: number }> };
+  const v2: Negotiated = { collect: [{ codecVersion: 2 }] };
+  assert.deepEqual(legGate(v2, "a called workflow", log), v2);
+  assert.equal(legGate({} as Negotiated, "a called workflow", log).collect, undefined);
+  assert.deepEqual(lines, []);
+  const capped = legGate({ collect: [{ codecVersion: 3 }] }, "a called workflow", log);
+  assert.deepEqual(capped.collect, [{ codecVersion: 2 }]);
+  assert.deepEqual(lines, ["recording at version 2 for verified selection because this job's leg can't be told apart: a called workflow"]);
+  assert.equal(legGate({ collect: [{ codecVersion: 3 }] }, null, log).collect![0]!.codecVersion, 3);
+  assert.equal(lines.length, 1);
+});

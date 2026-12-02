@@ -1391,6 +1391,10 @@ function takeMatrixLeg(env) {
   for (const name of LEG_INPUTS) delete env[name];
   return leg;
 }
+function legGate(negotiated, ambiguous, log) {
+  if (ambiguous && negotiated.collect?.some((c) => c.codecVersion >= 3)) log(`recording at version 2 for verified selection because this job's leg can't be told apart: ${ambiguous}`);
+  return capForLeg(negotiated, ambiguous);
+}
 function capForLeg(negotiated, ambiguous) {
   if (!ambiguous || !negotiated.collect) return negotiated;
   return { ...negotiated, collect: negotiated.collect.map((c) => ({ ...c, codecVersion: Math.min(c.codecVersion, 2) })) };
@@ -3551,8 +3555,7 @@ async function runReport(env, peeps, options = {}) {
   const specFiles = specFilesOf(list).map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.join(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
   const started = Date.now();
   const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
-  if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
-  const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
+  const negotiated = legGate(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
   const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));

@@ -372,6 +372,15 @@ export function takeMatrixLeg(env: NodeJS.ProcessEnv): ReturnType<typeof matrixL
   return leg;
 }
 
+/**
+ * `capForLeg`, saying so only when it costs something: a project negotiated version 3. Older
+ * versions are recorded as before, so the line says what still happens.
+ */
+export function legGate<T extends { collect?: ReadonlyArray<{ codecVersion: number }> }>(negotiated: T, ambiguous: string | null, log: (line: string) => void): T {
+  if (ambiguous && negotiated.collect?.some((c) => c.codecVersion >= 3)) log(`recording at version 2 for verified selection because this job's leg can't be told apart: ${ambiguous}`);
+  return capForLeg(negotiated, ambiguous);
+}
+
 /** A job whose leg is ambiguous runs as version 2: every project's codec capped, so no leg, no sets and no v3 recording go up. */
 export function capForLeg<T extends { collect?: ReadonlyArray<{ codecVersion: number }> }>(negotiated: T, ambiguous: string | null): T {
   if (!ambiguous || !negotiated.collect) return negotiated;
