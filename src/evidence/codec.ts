@@ -187,7 +187,7 @@ function checkV3(value: RecordingBlob): void {
       every([route.id], (id) => kindOf(id) === "route:", "route id not route:");
       every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
       every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
-      every(route.navigates, (id) => routeIds.has(id), "navigation not a route record");
+      every(route.navigates, (id) => routeIds.has(id), "navigate target not a route record");
       every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
       // An unplaced route has no record: the flag is reserved, `route_unplaced` admission says it.
       if (route.flags.includes("unplaced")) fail("the unplaced route flag is reserved: an unplaced route has no record");
