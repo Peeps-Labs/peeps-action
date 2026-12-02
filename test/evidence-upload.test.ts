@@ -203,7 +203,7 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
   const closures = {
     routes: [
-      { id: "route:/sso", closure: ["file:src/app/sso/page.tsx", "file:src/lib/traced-only.ts"], outputs: ["out:server/app/sso.html"], consumers: ["route:/api/items", "route:/gone"], navigates: [], flags: ["prerendered" as const] },
+      { id: "route:/sso", closure: ["file:src/app/sso/page.tsx", "file:src/lib/traced-only.ts"], outputs: ["out:server/app/sso.html"], consumers: ["route:/api/items", "route:/gone"], navigates: ["route:/api/items", "route:/gone"], flags: ["prerendered" as const] },
       { id: "route:/api/items", closure: ["file:src/app/sso/page.tsx"], outputs: [], consumers: [], navigates: [], flags: [] },
     ],
     admission: [],
@@ -224,7 +224,7 @@ test("a v3 fingerprint keys every route, closure, output, consumer and store id 
       closure: [[tokenOf(key, "file:src/app/sso/page.tsx")]],
       outputs: [],
       consumers: [tokenOf(key, "route:/api/items")],
-      navigates: [],
+      navigates: [tokenOf(key, "route:/api/items")],
       flags: ["prerendered"],
       stores: [
         { id: tokenOf(key, "store:process:variant"), access: "reader" },
@@ -294,4 +294,19 @@ test("the action's own encoder refuses what Peeps' checkV3 refuses: a kind-only 
   assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, consumers: ["route:"] })) }, 3, 3), /only its kind/);
   assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, flags: ["unplaced" as const] })) }, 3, 3), /reserved/);
   assert.throws(() => encodePayload({ ...blob, routes: [] }, 3, 3), /no route record/);
+});
+
+// Review (Opus B1): navigates crosses the scanner's process boundary whole.
+test("factor and unfactor keep each route's navigates", async () => {
+  const { factor, unfactor } = await import("../src/evidence/enrich-wire");
+  const closures = {
+    routes: [
+      { id: "route:/a", closure: ["file:a.ts"], outputs: [], consumers: [], navigates: ["route:/b"], flags: [] },
+      { id: "route:/b", closure: ["file:a.ts"], outputs: [], consumers: ["route:/a"], navigates: [], flags: [] },
+    ],
+    admission: [],
+    closureBudgetExceeded: false,
+    unplaced: [],
+  };
+  assert.deepEqual(unfactor(JSON.parse(JSON.stringify(factor(closures)))), closures);
 });
