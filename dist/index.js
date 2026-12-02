@@ -864,7 +864,7 @@ function checkV3(value) {
       every([route.id], (id) => kindOf(id) === "route:", "route id not route:");
       every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
       every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
-      every(route.navigates, (id) => routeIds.has(id), "navigation not a route record");
+      every(route.navigates, (id) => routeIds.has(id), "navigate target not a route record");
       every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
       if (route.flags.includes("unplaced")) fail("the unplaced route flag is reserved: an unplaced route has no record");
     }
@@ -1483,7 +1483,7 @@ function fingerprintV3(fingerprint, key, input2) {
     // A consumer is another route record (Peeps' check).
     consumers: keyed(route.consumers.filter((id) => records.has(id))),
     // A navigation's target is another route record too.
-    navigates: keyed((route.navigates ?? []).filter((id) => records.has(id))),
+    navigates: keyed(route.navigates.filter((id) => records.has(id))),
     flags: [...route.flags],
     stores: states[i].stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
     guards: [...states[i].guards]
