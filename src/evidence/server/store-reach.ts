@@ -26,6 +26,7 @@ import ts from "typescript";
 import { parseSource } from "../../reach/parse";
 import type { RouteBuild, RouteState, StoreAccess, TestEffects } from "./bound-types";
 import { constAssertion, IMMUTABLE, immutableEvidence, madeClass, sharedBindings } from "./guard-rules";
+import { outsideState, registryFills, resetCallSite, resetShape } from "./reset-proof";
 
 export interface SourceTree {
   /** A repository-relative file's text, or null when it isn't there. */
@@ -48,6 +49,8 @@ export interface SourceTree {
 const LOCAL_SPEC = /^(?:\.|\/|[~@#]\/|#)/;
 /** A file the walk reads as code; anything else an app imports (JSON, CSS, an image) is data, which does nothing. */
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
+/** A module named like a test runs in the tests' process, never the app's (the reset proof's program scan). */
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 export interface StoreReachRoute {
   route: string;
@@ -248,7 +251,7 @@ interface Module {
    * Of the takes, `fresh` only fill the slot when it is absent and do nothing else (a
    * registration through one can be proven fresh); `replaces` may overwrite a live value (a writer).
    */
-  registry: { slots: string; acquire: Map<string, number>; fresh: Set<string>; replaces: Set<string>; read: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string>; prefixes: Set<string | null>; resetPrefix: Map<string, string>; notTotal: Map<string, string> } | null;
+  registry: { slots: string; acquire: Map<string, number>; fresh: Set<string>; replaces: Set<string>; read: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string>; totalShape: Map<string, { prefix: string; keys: "symbol" | "any" }>; notTotal: Map<string, string> } | null;
   useCache: boolean;
   /** `"use server"` at the top: every export is a server action. */
   useServer: boolean;
@@ -369,21 +372,6 @@ const unwrap = (node: ts.Expression): ts.Expression => {
 
 const isFunctionLike = (node: ts.Node): node is ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration =>
   ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node);
-
-/** The nodes from `root` down to `target`'s parent (parsed sources carry no parent pointers). */
-function ancestorsOf(root: ts.Node, target: ts.Node): ts.Node[] {
-  const path: ts.Node[] = [];
-  let at: ts.Node | undefined = root;
-  while (at && at !== target) {
-    path.push(at);
-    let next: ts.Node | undefined;
-    ts.forEachChild(at, (child) => {
-      if (!next && child.pos <= target.pos && target.end <= child.end) next = child;
-    });
-    at = next;
-  }
-  return at === target ? path : [];
-}
 
 const ASSIGNMENTS = new Set([
   ts.SyntaxKind.EqualsToken,
@@ -777,7 +765,7 @@ export class StoreProgram {
           if (constant) module.consts.add(name);
           const init = declaration.initializer && unwrap(declaration.initializer);
           if (constant && init && ts.isStringLiteralLike(init)) module.strings.set(name, init.text);
-          if (init && ts.isIdentifier(init) && init.text === "globalThis") module.registry = { slots: name, acquire: new Map(), fresh: new Set(), replaces: new Set(), read: new Map(), partial: new Map(), reset: new Set(), unknown: new Set(), prefixes: new Set(), resetPrefix: new Map(), notTotal: new Map() };
+          if (init && ts.isIdentifier(init) && init.text === "globalThis") module.registry = { slots: name, acquire: new Map(), fresh: new Set(), replaces: new Set(), read: new Map(), partial: new Map(), reset: new Set(), unknown: new Set(), totalShape: new Map(), notTotal: new Map() };
         }
       } else if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
         const expression = unwrap(statement.expression);
@@ -855,20 +843,10 @@ export class StoreProgram {
       // Assignments under `if (!s[k])` or `if (!(k in s))`: each with the slot its test names.
       const absent = new Map<ts.Node, string>();
       const text = (node: ts.Node) => node.getText(module.source).replace(/\s+/g, "");
-      // A total reset's drop: unconditional in its loop but for the registry's own prefix filter, and what that prefix is (S4b review).
-      let dropFilter: string | null = "";
-      let dropConditional: string | null = null;
       const write = (key: ts.Expression, fill: boolean, node?: ts.BinaryExpression) => {
         const index = derived(key);
         const k = unwrap(key);
         accounted++;
-        if (fill && index !== null) registry.prefixes.add(this.keyPrefix(module, fn, key));
-        if (!fill && index === null && ts.isIdentifier(k) && iterated.has(k.text)) {
-          const how = this.dropCondition(module, fn, k);
-          if (how.conditional) dropConditional ??= how.conditional;
-          else if (dropFilter === "" && how.prefix !== "") dropFilter = how.prefix;
-          else if (how.prefix !== "" && how.prefix !== dropFilter) dropConditional ??= "drops under two different filters";
-        }
         if (index !== null) {
           if (fill) filled = index;
           else dropped = index;
@@ -966,8 +944,10 @@ export class StoreProgram {
         if (total || unknown) registry.unknown.add(name);
       } else if (total && dropped === null && filled === null && !unknown) {
         registry.reset.add(name);
-        if (dropConditional) registry.notTotal.set(name, `${name} drops its slots only on a condition (${dropConditional})`);
-        else registry.resetPrefix.set(name, dropFilter ?? "");
+        // Total only in the allowlisted shape (`reset-proof.ts`): anything else drops slots, but isn't a total reset.
+        const shape = resetShape(module.source, fn, registry.slots, module.strings);
+        if ("notTotal" in shape) registry.notTotal.set(name, `${name}: ${shape.notTotal}`);
+        else registry.totalShape.set(name, shape);
       }
       else if (dropped !== null && !unknown && !total) registry.partial.set(name, dropped);
       else if (filled !== null || dropped !== null || total || unknown) registry.unknown.add(name);
@@ -975,120 +955,39 @@ export class StoreProgram {
   }
 
   /**
-   * The literal prefix a registry key is made with (`Symbol.for(PREFIX + name)`, `Symbol.for(name)`
-   * is ""), through a local the key is held in; null when Peeps can't read it.
+   * What the whole program says of a total reset (`reset-proof.ts`): every registry slot fill's
+   * key prefix, in every registry module, and process state outside a detected registry. Its
+   * files unknown, or one unreadable, the prefix set is unknown and no reset is total.
    */
-  private keyPrefix(module: Module, fn: ts.Node, key: ts.Expression): string | null {
-    let expr = unwrap(key);
-    if (ts.isIdentifier(expr)) {
-      let init: ts.Expression | undefined;
-      const find = (n: ts.Node) => {
-        if (!init && ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === (expr as ts.Identifier).text) init = n.initializer;
-        if (!init) ts.forEachChild(n, find);
-      };
-      find(fn);
-      if (!init) return null;
-      expr = unwrap(init);
-    }
-    if (!ts.isCallExpression(expr) || !ts.isPropertyAccessExpression(expr.expression) || expr.expression.getText(module.source) !== "Symbol.for" || expr.arguments.length !== 1) return null;
-    const arg = unwrap(expr.arguments[0]!);
-    if (ts.isIdentifier(arg)) return module.strings.get(arg.text) ?? "";
-    if (ts.isBinaryExpression(arg) && arg.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      const left = unwrap(arg.left);
-      if (ts.isStringLiteralLike(left)) return left.text;
-      if (ts.isIdentifier(left)) return module.strings.get(left.text) ?? null;
-    }
-    if (ts.isTemplateExpression(arg) && arg.templateSpans.length > 0) return arg.head.text;
-    return null;
-  }
-
-  /**
-   * Whether a total reset's `delete slots[key]` runs for every key it iterates (S4b review): a
-   * statement of the loop's own body, under no `if`, `?:`, `&&` or inner loop, after nothing that
-   * leaves the loop or the function but the registry's own prefix filter
-   * (`if (!name?.startsWith(PREFIX)) continue;`), whose prefix it reports.
-   */
-  private dropCondition(module: Module, fn: ts.Node, key: ts.Identifier): { prefix: string; conditional: string | null } {
-    const first = (n: ts.Node) => n.getText(module.source).split("\n")[0]!.slice(0, 60);
-    const path = ancestorsOf(fn, key);
-    const del = [...path].reverse().find((n) => ts.isDeleteExpression(n));
-    if (!del) return { prefix: "", conditional: "a drop Peeps can't place" };
-    const up = path.slice(0, path.indexOf(del)).reverse();
-    let statement: ts.Node = del;
-    let loop: ts.ForOfStatement | null = null;
-    for (const [i, at] of up.entries()) {
-      if (ts.isForOfStatement(at)) {
-        loop = at;
+  resetFacts(): { fills: Array<{ prefix: string; key: "symbol" | "string" }> } | { why: string } {
+    if (this.resetCache) return this.resetCache;
+    const files = this.tree.files?.();
+    let out: { fills: Array<{ prefix: string; key: "symbol" | "string" }> } | { why: string } = { fills: [] };
+    if (!files) out = { why: "the program's files aren't all known" };
+    for (const file of files ?? []) {
+      if ("why" in out) break;
+      if (!CODE_FILE.test(file) || /(?:^|\/)node_modules\//.test(file) || TEST_FILE.test(file)) continue;
+      const text = this.tree.read(file) ?? "";
+      if (!/\bglobal(?:This)?\b/.test(text)) continue;
+      const module = this.module(file);
+      if (!module) {
+        out = { why: `${file} can't be read` };
         break;
       }
-      if (ts.isExpressionStatement(at) || ts.isParenthesizedExpression(at)) {
-        statement = at;
-        continue;
+      const outside = outsideState(module.source, module.registry?.slots ?? null);
+      if (outside) {
+        out = { why: `${file}: ${outside}` };
+        break;
       }
-      if (ts.isBlock(at) && up[i + 1] && ts.isForOfStatement(up[i + 1]!)) continue;
-      return { prefix: "", conditional: first(at) };
+      if (!module.registry) continue;
+      const fills = registryFills(module.source, module.registry.slots, module.strings);
+      if ("unknown" in fills) out = { why: `${file}: ${fills.unknown}` };
+      else out.fills.push(...fills.fills);
     }
-    if (!loop) return { prefix: "", conditional: "outside its loop" };
-    const body = ts.isBlock(loop.statement) ? [...loop.statement.statements] : [loop.statement];
-    let prefix = "";
-    for (const before of body) {
-      if (before === statement) break;
-      let leaves = false;
-      const visit = (n: ts.Node) => {
-        if (ts.isContinueStatement(n) || ts.isBreakStatement(n) || ts.isReturnStatement(n) || ts.isThrowStatement(n)) leaves = true;
-        if (!isFunctionLike(n)) ts.forEachChild(n, visit);
-      };
-      visit(before);
-      if (!leaves) continue;
-      const filter = this.prefixFilter(module, before);
-      if (filter === null) return { prefix: "", conditional: first(before) };
-      prefix = filter;
-    }
-    // Anything that leaves the function before the loop: it may not run at all.
-    let early: string | null = null;
-    const visitFn = (n: ts.Node) => {
-      if (early !== null) return;
-      if (n !== fn && isFunctionLike(n)) return;
-      if (n.getStart(module.source) < loop!.getStart(module.source) && (ts.isReturnStatement(n) || ts.isThrowStatement(n))) early = first(n);
-      ts.forEachChild(n, visitFn);
-    };
-    visitFn(fn);
-    return early ? { prefix: "", conditional: early } : { prefix, conditional: null };
-  }
-
-  /** `if (!X?.startsWith(PREFIX)) continue;`: the registry's own prefix filter, and its prefix. */
-  private prefixFilter(module: Module, statement: ts.Statement): string | null {
-    if (!ts.isIfStatement(statement) || statement.elseStatement) return null;
-    const then = ts.isBlock(statement.thenStatement) && statement.thenStatement.statements.length === 1 ? statement.thenStatement.statements[0]! : statement.thenStatement;
-    if (!ts.isContinueStatement(then) || then.label) return null;
-    const test = unwrap(statement.expression);
-    if (!ts.isPrefixUnaryExpression(test) || test.operator !== ts.SyntaxKind.ExclamationToken) return null;
-    const call = unwrap(test.operand);
-    if (!ts.isCallExpression(call) || call.arguments.length !== 1) return null;
-    const callee = call.expression;
-    if (!(ts.isPropertyAccessExpression(callee) && callee.name.text === "startsWith")) return null;
-    const arg = unwrap(call.arguments[0]!);
-    if (ts.isStringLiteralLike(arg)) return arg.text;
-    if (ts.isIdentifier(arg)) return module.strings.get(arg.text) ?? null;
-    return null;
-  }
-
-  /** Every registry key prefix the program's code makes slots with; null in it when one can't be read, or the code isn't all known. */
-  registryPrefixes(): Set<string | null> {
-    if (this.prefixCache) return this.prefixCache;
-    const out = new Set<string | null>();
-    const files = this.tree.files?.();
-    if (!files) out.add(null);
-    for (const file of files ?? []) {
-      if (!CODE_FILE.test(file) || /(?:^|\/)node_modules\//.test(file)) continue;
-      if (!(this.tree.read(file) ?? "").includes("globalThis")) continue;
-      const module = this.module(file);
-      for (const prefix of module?.registry?.prefixes ?? []) out.add(prefix);
-    }
-    this.prefixCache = out;
+    this.resetCache = out;
     return out;
   }
-  private prefixCache: Set<string | null> | null = null;
+  private resetCache: ({ fills: Array<{ prefix: string; key: "symbol" | "string" }> } | { why: string }) | null = null;
 
   functionNode(decl: ts.Node): ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | null {
     if (ts.isFunctionDeclaration(decl) && decl.body) return decl;
@@ -1595,62 +1494,16 @@ class FunctionWalk {
   }
 
   /** Where the walk is: `file:line code`, the code on one line and short. */
-  /**
-   * Why the call being walked might not run on every path that answers success, or null when it
-   * does (S4b review): it sits under no `if`, `?:`, `&&`/`||`/`??`, loop, `try` or callback in its
-   * function, and nothing before it returns or throws. A route handler (`GET`, `POST`, …) may answer
-   * an error first (`{ status: 404 }`, a throw): that path isn't a success.
-   */
-  private conditionalHere(): string | null {
-    const call = this.at;
-    if (!call) return "a call Peeps can't place";
-    const source = this.module.source;
-    const first = (n: ts.Node) => n.getText(source).split("\n")[0]!.slice(0, 60);
-    const path = ancestorsOf(source, call);
-    const fnIndex = path.map((n) => isFunctionLike(n)).lastIndexOf(true);
-    if (fnIndex < 0) return "a call outside a function";
-    const fn = path[fnIndex]!;
-    const inside = path.slice(fnIndex + 1);
-    for (const [i, at] of inside.entries()) {
-      const parent = i === 0 ? fn : inside[i - 1]!;
-      if (ts.isBlock(at)) {
-        if (parent === fn) continue;
-        return `on a condition: ${first(parent)}`;
-      }
-      if (ts.isBinaryExpression(at) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(at.operatorToken.kind)) return `on a condition: ${first(at)}`;
-      if (ts.isIfStatement(at) || ts.isConditionalExpression(at) || ts.isIterationStatement(at, false) || ts.isTryStatement(at) || ts.isCatchClause(at) || ts.isSwitchStatement(at) || ts.isCaseClause(at) || ts.isDefaultClause(at)) return `on a condition: ${first(at)}`;
-      if ((ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at) || ts.isCallExpression(at)) && at.questionDotToken) return `on a condition: ${first(at)}`;
+  /** Why a total-shaped reset with this prefix isn't total here, or null when it is (`reset-proof.ts`). */
+  private notTotalHere(shape: { prefix: string; keys: "symbol" | "any" }): string | null {
+    const site = this.at ? resetCallSite(this.module.source, this.at) : "a call Peeps can't place";
+    if (site !== null) return site;
+    const facts = this.program.resetFacts();
+    if ("why" in facts) return facts.why;
+    for (const fill of facts.fills) {
+      if (!fill.prefix.startsWith(shape.prefix)) return `it clears "${shape.prefix}" and leaves the "${fill.prefix}" stores`;
+      if (shape.keys === "any" && fill.key === "symbol") return "it iterates string keys, and a slot is keyed by a Symbol";
     }
-    if (ts.isCallExpression(call) && call.questionDotToken) return `on a condition: ${first(call)}`;
-    const name = (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) && fn.name ? fn.name.getText(source) : fnIndex > 0 && ts.isVariableDeclaration(path[fnIndex - 1]!) ? (path[fnIndex - 1] as ts.VariableDeclaration).name.getText(source) : undefined;
-    const handler = name !== undefined && ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(name);
-    const errorAnswer = (n: ts.ReturnStatement | ts.ThrowStatement) => {
-      if (ts.isThrowStatement(n)) return true;
-      let error = false;
-      const visit = (m: ts.Node) => {
-        if (ts.isPropertyAssignment(m) && m.name.getText(source) === "status" && ts.isNumericLiteral(unwrap(m.initializer)) && Number((unwrap(m.initializer) as ts.NumericLiteral).text) >= 400) error = true;
-        if (!error) ts.forEachChild(m, visit);
-      };
-      if (n.expression) visit(n.expression);
-      return error;
-    };
-    let early: string | null = null;
-    const visit = (n: ts.Node) => {
-      if (early !== null) return;
-      if (n !== fn && isFunctionLike(n)) return;
-      const holds = n.pos <= call.pos && call.end <= n.end;
-      if ((ts.isReturnStatement(n) || ts.isThrowStatement(n)) && !holds && n.getStart(source) < call.getStart(source) && !(handler && errorAnswer(n))) early = `a path that answers before it: ${first(n)}`;
-      ts.forEachChild(n, visit);
-    };
-    visit(fn);
-    return early;
-  }
-
-  /** Why a reset with this prefix leaves some registry store alive, or null when it covers every one the program makes (S4b review). */
-  private uncovered(prefix: string): string | null {
-    const prefixes = this.program.registryPrefixes();
-    if (prefixes.has(null)) return "a registry key Peeps can't read, so the reset can't be shown to reach it";
-    for (const other of prefixes) if (!other!.startsWith(prefix)) return `it clears "${prefix}" and leaves the "${other}" stores`;
     return null;
   }
 
@@ -2130,7 +1983,8 @@ class FunctionWalk {
       // Only the proven total reset drops every slot (Fable B4), and only when it runs on every
       // path that answers success and its prefix covers every registry prefix the program makes (S4b review).
       if (registry.reset.has(name)) {
-        const why = registry.notTotal.get(name) ?? this.conditionalHere() ?? this.uncovered(registry.resetPrefix.get(name) ?? "");
+        const shape = registry.totalShape.get(name);
+        const why = shape ? this.notTotalHere(shape) : (registry.notTotal.get(name) ?? `${name} isn't the total reset's shape`);
         if (why === null) this.guards.totalReset = true;
         else this.guards.why.reset ??= `${this.here()} (${why})`;
       }
@@ -2142,7 +1996,7 @@ class FunctionWalk {
     const wasTotal = this.guards.totalReset;
     this.applyGuards(summary.guards);
     if (summary.guards.totalReset && !wasTotal) {
-      const why = this.conditionalHere();
+      const why = this.at ? resetCallSite(this.module.source, this.at) : "a call Peeps can't place";
       if (why !== null) {
         this.guards.totalReset = false;
         this.guards.why.reset ??= `${this.here()} (${why})`;
