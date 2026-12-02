@@ -3316,15 +3316,15 @@ function composeV3Parts(input2) {
     const blindReset = input2.isolation?.resetBlind === true && resetPath !== null && resetIsTotal(input2.states, resetPath) ? new Set(input2.states.filter((st) => routeMeetsPath(st.route, resetPath)).map((st) => st.route)) : /* @__PURE__ */ new Set();
     const contractSpecs = new Set(input2.contractFiles ?? []);
     for (const [run2, bound] of bounds) {
-      if (bound.state !== "verified") {
-        effects.set(run2, EVERY_STORE);
+      if (!input2.direct) {
+        if (bound.state !== "verified") effects.set(run2, EVERY_STORE);
         continue;
       }
-      if (!input2.direct) continue;
       const record = planned.find((r) => r.runId === run2);
       const direct = specOf(record, input2.direct);
       const blind = direct !== null && input2.contractFiles !== null && !contractSpecs.has(direct) ? blindReset : /* @__PURE__ */ new Set();
-      effects.set(run2, testEffects(table, reachedRoutes(bound.routes, input2.states, input2.routes), direct ? input2.direct.get(direct) : EVERY_STORE, blind));
+      const reached = bound.state === "verified" ? bound.routes : resetPath !== null ? [resetPath] : [];
+      effects.set(run2, testEffects(table, reachedRoutes(reached, input2.states, input2.routes), direct ? input2.direct.get(direct) : EVERY_STORE, blind));
     }
   }
   const isolation = /* @__PURE__ */ new Map();
