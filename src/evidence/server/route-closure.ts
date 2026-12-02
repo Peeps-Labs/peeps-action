@@ -225,7 +225,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const unplaced = routes.filter((e) => e.pattern === null).map((e) => e.file).sort();
   // A route Peeps can't place has no record; the build says so, on a head-only fingerprint too.
   if (unplaced.length > 0) admitted.add("route_unplaced");
-  const admissionNow = () => (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "route_unplaced"] as const).filter((flag) => admitted.has(flag));
+  const admissionNow = () => (["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "route_unplaced", "closure_over_budget"] as const).filter((flag) => admitted.has(flag));
   // Middleware or a proxy runs before every route: route mode is refused, so no closure is
   // read or written (its cost stays out of the fingerprint's budget).
   if (admitted.has("middleware") || admitted.has("proxy")) return { routes: [], admission: admissionNow(), closureBudgetExceeded: false, unplaced };
@@ -355,6 +355,9 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     }
   }
 
+  // Over budget: no records, and the build says why (admission bit 7, BUILD-PLAN §10), so the
+  // selector refuses as `closure_over_budget` instead of reading a version 1 fingerprint.
+  if (budgetExceeded) admitted.add("closure_over_budget");
   const admission = admissionNow();
   if (budgetExceeded) return { routes: [], admission, closureBudgetExceeded: true, unplaced };
   const sorted = (set: Set<string> | undefined) => [...(set ?? [])].sort();

@@ -129,10 +129,11 @@ test("admission: middleware, proxy, tracing config, unreadable manifests and rou
   assert.equal(bit((f) => f.set("routes-manifest.json", JSON.stringify({ version: 3, basePath: "", rewrites: [], i18n: { locales: ["en", "fr"], defaultLocale: "en" } }))).includes("routing_config"), true);
 });
 
-test("a closure over its budget says so and gives no closures", () => {
+test("a closure over its budget says so and gives no closures: admission bit 7, closure_over_budget (BUILD-PLAN §10)", () => {
   const all = closures(build(), undefined, 3);
   assert.equal(all.closureBudgetExceeded, true);
   assert.deepEqual(all.routes, []);
+  assert.deepEqual(all.admission, ["closure_over_budget"]);
 });
 
 test("read from a .next on disk, the closures are the same as from its files", () => {
