@@ -14,17 +14,6 @@ const CLIENT = new Set(["axios", "ky", "got", "ofetch", "superagent", "$fetch"])
 const VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "request"]);
 const GLOBALS = new Set(["globalThis", "global", "window", "self"]);
 const MENTIONS_REQUEST = /\b(?:fetch|ofetch|got|ky|axios|superagent)\b|\.(?:get|post|put|patch|delete|head|options|request)\(/;
-/** Navigation (S4b review, Fable B1): a link, a form, the router, a redirect, a revalidation, each sends the browser (or Next) to a route. */
-const MENTIONS_NAVIGATION = /\b(?:href|action|redirect|permanentRedirect|revalidatePath|push|replace|prefetch)\b/;
-/** Calls that navigate to their first argument: `redirect` and `permanentRedirect` (next/navigation), `revalidatePath` (next/cache). */
-const NAVIGATING_CALLS = new Set(["redirect", "permanentRedirect", "revalidatePath"]);
-/** `NextResponse.redirect(url)`, `Response.redirect(url)`. */
-const REDIRECTING_RESPONSES = new Set(["NextResponse", "Response"]);
-/** The router's navigations: `router.push/replace/prefetch(url)` on a `useRouter()` binding. */
-const ROUTER_METHODS = new Set(["push", "replace", "prefetch"]);
-/** Elements whose attribute names a route: a Link's or an anchor's href, a form's action. */
-const NAVIGATING_ATTRIBUTES: Record<string, string> = { Link: "href", a: "href", form: "action" };
-
 /** Hosts that are this machine: a URL on one may be the app's own. */
 const LOOPBACK_HOSTS = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::[^/]*)?$/i;
 /** A literal URL on another host (`https://api.postmarkapp.com/email`): never a request to this app (I6). A computed host or base stays a path. */
@@ -48,29 +37,21 @@ interface Marks {
 
 /**
  * Every request one source makes, for a route's consumer edges (PQA-3201 A2): each direct
- * request's path, and apart from them each navigation's (a link, a form, the router, a redirect),
- * or opaque when an address can't be read. A `x.get(…)` with a literal path
+ * request's path, or opaque when an address can't be read. A `x.get(…)` with a literal path
  * counts too (an extra edge only widens); one with an unread address is left out unless `x`
- * is a known client, as the reach leaves a binding it can't prove is one.
- */
-/**
- * `resolve`: the paths an address the syntax alone can't read can only be, or null (the
- * scanner's producer trace: `fetch(ownHost("/api/health"))`, BUILD-PLAN §10).
+ * is a known client, as the reach leaves a binding it can't prove is one. Navigations are the
+ * test bound's reader's (`navigationsIn`), the one reader of them (review sol P1, Opus B2).
  */
 export function requestsIn(
   file: string,
   text: string,
   importedClients: ReadonlySet<string> = new Set(),
+  /** The paths an address the syntax alone can't read can only be, or null (the scanner's producer trace: `fetch(ownHost("/api/health"))`, BUILD-PLAN §10). */
   resolve?: (address: ts.Expression) => string[] | null,
-  /** `navigation: false` reads the code's own requests only (a test's bound follows links and redirects by its own rules, A5). */
-  options: { navigation?: boolean } = {},
-): { paths: string[]; navigations: string[]; opaque: boolean } {
-  const navigation = options.navigation !== false;
-  // Where the code sends the browser (or Next) apart from what it requests: the server follows them callee-ward only (orchestrator ruling 1).
-  const navigations = new Set<string>();
+): { paths: string[]; opaque: boolean } {
   const paths = new Set<string>();
   let opaque = false;
-  if (!MENTIONS_REQUEST.test(text) && !(navigation && MENTIONS_NAVIGATION.test(text))) return { paths: [], navigations: [], opaque };
+  if (!MENTIONS_REQUEST.test(text)) return { paths: [], opaque };
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : undefined);
   // A client a factory makes here (`const api = axios.create(…)`), or one imported that another module made.
   const clients = new Set(importedClients);
@@ -82,27 +63,6 @@ export function requestsIn(
     ts.forEachChild(node, findClients);
   };
   findClients(source);
-  // `const router = useRouter()`: its push, replace and prefetch navigate.
-  const routers = new Set<string>();
-  const findRouters = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(node.initializer) && ts.isIdentifier(node.initializer.expression) && node.initializer.expression.text === "useRouter") routers.add(node.name.text);
-    ts.forEachChild(node, findRouters);
-  };
-  findRouters(source);
-  // A navigation's target: a path when it can be read, opaque when it can't; one that isn't this app's (`#top`, `mailto:`) is no edge.
-  const navigate = (target: ts.Expression | undefined): void => {
-    const address = addressOf(target);
-    if (address === null) {
-      // The producer trace's paths, when it proves what the target can only be.
-      const traced = target && resolve ? resolve(target) : null;
-      if (traced) for (const path of traced) navigations.add(path);
-      else opaque = true;
-      return;
-    }
-    if (foreignHost(address)) return;
-    const path = fetchedPath(address);
-    if (path !== null) navigations.add(path.path);
-  };
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       const request = requestOf(node);
@@ -121,38 +81,11 @@ export function requestsIn(
           }
         }
       }
-      const callee = node.expression;
-      if (!navigation) {
-        // The code's own requests only.
-      } else if (ts.isIdentifier(callee) && NAVIGATING_CALLS.has(callee.text)) navigate(node.arguments[0]);
-      else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
-        if (callee.name.text === "redirect" && REDIRECTING_RESPONSES.has(callee.expression.text)) navigate(node.arguments[0]);
-        else if (ROUTER_METHODS.has(callee.name.text) && routers.has(callee.expression.text)) navigate(node.arguments[0]);
-      }
-    }
-    if (navigation && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
-      const attribute = ts.isIdentifier(node.tagName) ? NAVIGATING_ATTRIBUTES[node.tagName.text] : undefined;
-      for (const prop of attribute ? node.attributes.properties : []) {
-        if (!ts.isJsxAttribute(prop) || !ts.isIdentifier(prop.name) || prop.name.text !== attribute) continue;
-        const init = prop.initializer;
-        if (!init) continue;
-        if (ts.isStringLiteral(init)) navigate(init);
-        else if (ts.isJsxExpression(init) && init.expression) {
-          const value = init.expression;
-          // A form's action given a function is a server action, tied apart (route-closure.ts), not a URL.
-          if (attribute === "action" && (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value) || ts.isArrowFunction(value) || ts.isFunctionExpression(value))) continue;
-          // A Link's href object: its pathname.
-          if (ts.isObjectLiteralExpression(value)) {
-            const pathname = value.properties.find((p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "pathname") as ts.PropertyAssignment | undefined;
-            navigate(pathname?.initializer);
-          } else navigate(value);
-        }
-      }
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { paths: [...paths].sort(), navigations: [...navigations].sort(), opaque };
+  return { paths: [...paths].sort(), opaque };
 }
 
 /** The own-host fetched paths a surface meets through the index the reach uses (tests, A3). */
