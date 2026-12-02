@@ -802,6 +802,57 @@
       "payloadHex": "505149520301020666696c653a6104666e3a6201010100010203040506070801000000400000"
     },
     {
+      "name": "v3: a head fingerprint refusing closure_over_budget, with no route records",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "fn:b",
+            "file": "file:a",
+            "layer": "browser",
+            "valueHash": "0102030405060708"
+          }
+        ],
+        "global": ["file:a"],
+        "closureSets": [],
+        "routes": [],
+        "admission": ["closure_over_budget"],
+        "closureBudgetExceeded": false,
+        "harness": []
+      },
+      "payloadHex": "505149520301020666696c653a6104666e3a6201010100010203040506070801000000800000"
+    },
+    {
+      "name": "v3: a head fingerprint with every admission bit",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "fn:b",
+            "file": "file:a",
+            "layer": "browser",
+            "valueHash": "0102030405060708"
+          }
+        ],
+        "global": ["file:a"],
+        "closureSets": [],
+        "routes": [],
+        "admission": [
+          "middleware",
+          "proxy",
+          "tracing_config",
+          "manifests_unreadable",
+          "routing_config",
+          "transport_uncounted",
+          "route_unplaced",
+          "closure_over_budget"
+        ],
+        "closureBudgetExceeded": false,
+        "harness": []
+      },
+      "payloadHex": "505149520301020666696c653a6104666e3a6201010100010203040506070801000000ff0000"
+    },
+    {
       "name": "v3: footprints with no members and every section empty",
       "value": {
         "kind": "footprints",
@@ -1121,10 +1172,6 @@
     {
       "name": "v3: an unknown guard bit",
       "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a313131313131313131313131313131313131313131313131313131313131313102000001010203040506070801000411121314151617180001010002020100010101030301040108030000000000002201020001a1a2a3a4a5a6a7a80600"
-    },
-    {
-      "name": "v3: an unknown admission bit",
-      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a313131313131313131313131313131313131313131313131313131313131313102000001010203040506070801000411121314151617180001010002020100010101030301040102030000000000008001020001a1a2a3a4a5a6a7a80600"
     },
     {
       "name": "v3: a closure budget byte of 2",
