@@ -26,7 +26,7 @@ export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree
  */
 export type RouteWhy = Partial<Record<GuardFlag | "store:*", string>>;
 
-export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState & { why?: RouteWhy }> {
+export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState & { why?: RouteWhy; lateRegistration?: true }> {
   const program = new StoreProgram(tree, options);
   return routes.map((route) => {
     let reached: ReturnType<typeof reachRoute>;
@@ -35,7 +35,7 @@ export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree
     } catch (error) {
       // A walk that failed (a stack too deep, a tree that couldn't be read): every store, every guard.
       const failed = `the walk failed: ${String(error).slice(0, 120)}`;
-      return { route: route.route, stores: [{ id: ALL_STORES, access: "writer" as const }], guards: [...GUARD_FLAGS], why: { "store:*": failed, shared_state: failed, late_store_take: failed, background_work: failed } };
+      return { route: route.route, stores: [{ id: ALL_STORES, access: "writer" as const }], guards: [...GUARD_FLAGS], lateRegistration: true as const, why: { "store:*": failed, shared_state: failed, late_store_take: failed, background_work: failed } };
     }
     const tripped: Record<GuardFlag, boolean> = reached.unreadable
       ? { shared_state: true, late_store_take: true, background_work: true }
@@ -46,7 +46,9 @@ export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree
     const why: RouteWhy = {};
     if (reached.unreadable) why["store:*"] = facts.store ?? "every store";
     for (const flag of guards) why[flag] = of[flag] ?? facts.store ?? "unknown";
-    return { route: route.route, stores: reached.stores, guards, ...(Object.keys(why).length > 0 ? { why } : {}) };
+    // Not uploaded: a key it may register after an await, which A11's drained bit can't excuse.
+    const lateRegistration = reached.guards.lateRegister || reached.unreadable;
+    return { route: route.route, stores: reached.stores, guards, ...(Object.keys(why).length > 0 ? { why } : {}), ...(lateRegistration ? { lateRegistration: true as const } : {}) };
   });
 }
 
