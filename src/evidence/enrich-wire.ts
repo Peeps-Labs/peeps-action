@@ -16,7 +16,7 @@ export interface Enrichment {
   traceOnly: Array<[string, string]>;
   /** Names server-side closure sources reference statically, sorted. */
   envNames: string[];
-  /** Closure sources that read the environment as a whole or by a computed name: the environment can't be bound. */
+  /** Closure sources that read the environment as a whole or by a computed name: logged; they name nothing (BUILD-PLAN §10). */
   wholeEnv: string[];
   harness?: HarnessSources;
   ms: number;

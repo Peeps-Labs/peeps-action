@@ -94,10 +94,19 @@ export function harnessInputOf(job: HarnessJob, enriched: Enrichment, read: (rep
       fixtures = "unreadable";
     }
   }
-  // Code that reads the environment whole or by a computed name can't be bound by names: unreadable, never narrowed.
-  const whole = enriched.wholeEnv.length > 0 || (sources?.dynamic.length ?? 0) > 0;
-  const env: HarnessInput["env"] = sources && !sources.unreadable && !whole ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
+  // A read of the environment whole or by a computed name names nothing: logged, it contributes nothing (BUILD-PLAN §2.1, §10).
+  const env: HarnessInput["env"] = sources && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
+}
+
+/** A path with its symlinks resolved, through its nearest existing ancestor when it is absent. */
+function realOf(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    const parent = path.dirname(file);
+    return parent === file ? file : path.join(realOf(parent), path.basename(file));
+  }
 }
 
 /** Umami's took 15–18 s in spike 2. */
@@ -181,7 +190,8 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       const repoRoot = realpathSync((await input.repository.git("rev-parse", "--show-toplevel")).trim());
       repoRootAbs = repoRoot;
       // Every suite path relative to the repository's root, as the scanner reads the tree.
-      const rel = (file: string) => path.relative(repoRoot, file).split(path.sep).join("/");
+      // Realpath'd as the root is: a workspace under a symlink (`/var` → `/private/var`) still reads in the repository (review Fable A2 #6).
+      const rel = (file: string) => path.relative(repoRoot, realOf(file)).split(path.sep).join("/");
       const suite = input.harness ? { config: input.harness.suite.config === null ? null : rel(input.harness.suite.config), specs: input.harness.suite.specs.map(rel), globalSetups: input.harness.suite.globalSetups.map(rel) } : undefined;
       enriched = await (input.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...(suite ? { suite } : {}) });
     } catch {
@@ -193,10 +203,10 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       const result = c.admission.includes("middleware") || c.admission.includes("proxy") ? ` (${c.admission.join(", ")}: no closures)` : c.closureBudgetExceeded ? " (over budget: no closures)" : c.admission.length > 0 ? ` (admission: ${c.admission.join(", ")})` : "";
       log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
       if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
-      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: the environment can't be bound`);
+      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: those reads aren't bound`);
       if (enriched.states === null) log("route states: none read, route mode is refused");
       else if (enriched.states) log(`route states: ${enriched.states.length} route(s), ${enriched.states.filter((s) => s.stores.length > 0).length} with stores, ${enriched.states.filter((s) => s.guards.length > 0).length} with guards, ${enriched.statesMs} ms`);
-      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic[0]}: the environment can't be bound`);
+      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic.length} file(s), such as ${enriched.harness.dynamic[0]}: those reads aren't bound`);
     }
   }
   // The leg is the job's own (`PrepareInput.leg`): one source for the binding and the harness.

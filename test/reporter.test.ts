@@ -187,3 +187,10 @@ test("each attempt's record carries when it began and ended, its repeat and its 
   for (const r of records) assert.ok(r.beginMs >= before && r.endMs >= r.beginMs, JSON.stringify(r));
   assert.ok(records[1].beginMs >= records[0].endMs, "the retry began after the first try ended");
 });
+
+test("the plan key joins project, path and title path with NUL, and reporter.ts holds no literal NUL byte (git reads it as text)", async () => {
+  const { planKey } = await import("../src/reporter");
+  assert.equal(planKey({ pwProject: "chromium", path: "e2e/a.spec.ts", titlePath: "a › b" }), "chromium\u0000e2e/a.spec.ts\u0000a › b");
+  const { readFile } = await import("node:fs/promises");
+  assert.equal((await readFile(path.join(__dirname, "../src/reporter.ts"))).includes(0), false);
+});

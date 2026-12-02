@@ -11,9 +11,9 @@ var __export = (target, all) => {
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
-    for (let key2 of __getOwnPropNames(from))
-      if (!__hasOwnProp.call(to, key2) && key2 !== except)
-        __defProp(to, key2, { get: () => from[key2], enumerable: !(desc = __getOwnPropDesc(from, key2)) || desc.enumerable });
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
   }
   return to;
 };
@@ -38,6 +38,7 @@ __export(reporter_exports, {
   identityOf: () => identityOf,
   isLastAttempt: () => isLastAttempt,
   narrowedOutcome: () => narrowedOutcome,
+  planKey: () => planKey,
   testFileOf: () => testFileOf
 });
 module.exports = __toCommonJS(reporter_exports);
@@ -635,7 +636,7 @@ function identityOf(test, rootDirAbs, rootDirRepo) {
     pwProject: projectName
   };
 }
-function key(id) {
+function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
 var ATTACH_PLAN_DEADLINE_MS = 6e4;
@@ -678,7 +679,7 @@ var PeepsCiReporter = class {
     const planPath = process.env.PEEPS_PLAN_FILE;
     if (!planPath) throw new Error("PEEPS_PLAN_FILE is not set");
     this.plan = JSON.parse((0, import_node_fs3.readFileSync)(planPath, "utf8"));
-    for (const entry of this.plan.runs) this.entries.set(key(entry), entry);
+    for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
   }
   printsToStdio() {
     return false;
@@ -743,7 +744,7 @@ var PeepsCiReporter = class {
     }
     const rootDir = import_node_path3.default.relative(workspace, config.rootDir).split(import_node_path3.default.sep).join("/") || ".";
     const tests = suite.allTests().map((t) => identityOf(t, config.rootDir, rootDir));
-    const unique = [...new Map(tests.map((t) => [key(t), t])).values()];
+    const unique = [...new Map(tests.map((t) => [planKey(t), t])).values()];
     const files = [];
     for (const file of new Set(suite.allTests().map((t) => t.location.file))) {
       const bytes = await (0, import_promises.readFile)(file);
@@ -763,7 +764,7 @@ var PeepsCiReporter = class {
     });
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };
-    for (const entry of this.plan.runs) this.entries.set(key(entry), entry);
+    for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
     this.batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
     console.log(`[peeps] attach: reporting ${this.entries.size} run(s) to ${env.peepsUrl}`);
     await this.writeAttachState();
@@ -868,7 +869,7 @@ var PeepsCiReporter = class {
     );
   }
   entryFor(test) {
-    return this.entries.get(key(identityOf(test, this.rootDirAbs, this.plan.rootDir))) ?? null;
+    return this.entries.get(planKey(identityOf(test, this.rootDirAbs, this.plan.rootDir))) ?? null;
   }
   enqueue(entry, event) {
     const queue = this.queues.get(entry.runId) ?? [];
@@ -947,5 +948,6 @@ function htmlReportDir(config) {
   identityOf,
   isLastAttempt,
   narrowedOutcome,
+  planKey,
   testFileOf
 });
