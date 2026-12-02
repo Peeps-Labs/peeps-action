@@ -402,3 +402,11 @@ test("shared_state: a nested write to another module's literal is shared state, 
     assert.equal(route(config, `const { items } = CFG; items.push(x)`), true, `${config} is shallow`);
   }
 });
+
+// Review (sol 8): the caller's deadline is checked inside a route's walk, not only between routes.
+test("a deadline that passes inside a route's walk makes that route every store and every guard", () => {
+  let checks = 0;
+  const out = routeStates([route("/d", "app/c/timing/dispatch-board/page.tsx")], sourceTree(BENCH), { late: () => ++checks > 1 });
+  assert.deepEqual(out[0]!.stores, [{ id: "store:*", access: "writer" }]);
+  assert.match(out[0]!.why?.["store:*"] ?? "", /deadline/);
+});

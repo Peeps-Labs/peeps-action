@@ -517,12 +517,15 @@ export class StoreProgram {
   private walks = 0;
 
   private maxWalks: number;
+  /** The caller's deadline, checked before each walk: past it, every store (review sol 8). */
+  private late: () => boolean;
 
   constructor(
     private tree: SourceTree,
-    options: { maxWalks?: number } = {},
+    options: { maxWalks?: number; late?: () => boolean } = {},
   ) {
     this.maxWalks = options.maxWalks ?? MAX_WALKS;
+    this.late = options.late ?? (() => false);
   }
 
   /** Each registry's creators, by key: their seeds, or null when one isn't provable. */
@@ -991,6 +994,7 @@ export class StoreProgram {
       for (let i = at + 1; i < this.stack.length; i++) this.stack[i]!.deps.add(key);
       return emptySummary();
     }
+    if (this.late()) return unboundedSummary("the route states' deadline passed");
     if (++this.walks > this.maxWalks) return unboundedSummary(`past the walk budget of ${this.maxWalks} at ${key.replace(/\0/g, " ")}`);
     this.running.add(key);
     const frame = { key, deps: new Set<string>() };
