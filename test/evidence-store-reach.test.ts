@@ -504,3 +504,22 @@ test("sol 16: a route whose own sources hold code but no entry under app/ or pag
   const out = storeReach([helper, routeEntries({ id: "route:/favicon.ico", closure: ["file:app/favicon.ico"], flags: [] })], sourceTree({ "lib/helper.ts": `export const X = 1;\n` }));
   assert.deepEqual(out.map((r) => r.stores), [[{ id: "store:*", access: ACCESS.writer }], []]);
 });
+
+// Orchestrator: raw SQL can write. A query call is a write of the db store unless its SQL is a
+// literal provably read-only: one SELECT, no function Peeps can't classify.
+test("raw SQL is a db write unless it is one literal read-only SELECT", async () => {
+  const { readOnlySql } = await import("../src/evidence/server/store-reach");
+  assert.equal(readOnlySql("SELECT id, count(*) FROM users WHERE a = $1 GROUP BY id"), true);
+  assert.equal(readOnlySql("  select * from t"), true);
+  for (const sql of ["TRUNCATE users", "SELECT 1; DELETE FROM t", "SELECT * INTO copy FROM t", "SELECT * FROM t FOR UPDATE", "SELECT nextval('s')", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x", "SELECT pg_advisory_lock(1)"]) assert.equal(readOnlySql(sql), false, sql);
+  const pool = { "lib/pool.ts": `import { Pool } from "pg";\nexport const pool = new Pool();\n` };
+  const route = (body: string) => ONE({ ...pool, "app/api/x/route.ts": `import { pool } from "@/lib/pool";\nexport async function POST(req: Request) { ${body}; return new Response(""); }\n` });
+  assert.deepEqual(route(`await pool.query("TRUNCATE users")`), { "store:db": ACCESS.writer });
+  assert.deepEqual(route(`await pool.query("SELECT * FROM users")`), { "store:db": ACCESS.reader });
+  assert.deepEqual(route(`const sql = await req.text(); await pool.query(sql)`), { "store:db": ACCESS.writer }, "SQL Peeps can't read");
+  const prisma = { "lib/prisma.ts": `import { PrismaClient } from "@prisma/client";\nexport const prisma = new PrismaClient();\n` };
+  const viaPrisma = (body: string) => ONE({ ...prisma, "app/api/x/route.ts": `import { prisma } from "@/lib/prisma";\nexport async function POST() { ${body}; return new Response(""); }\n` });
+  assert.deepEqual(viaPrisma("await prisma.$queryRaw`SELECT * FROM users WHERE id = ${1}`"), { "store:db": ACCESS.reader });
+  assert.deepEqual(viaPrisma("await prisma.$queryRaw`DELETE FROM users`"), { "store:db": ACCESS.writer });
+  assert.deepEqual(viaPrisma(`await prisma.$executeRawUnsafe("SELECT 1")`), { "store:db": ACCESS.writer }, "execute is a write");
+});

@@ -42,7 +42,7 @@ async function recorded(t: { after(fn: () => unknown): void }, over: Partial<Rec
   const bounds = { byLocation: new Map([["e2e/a.spec.ts:3", bound], ["e2e/contract.spec.ts:5", bound]]), routes: ["/a", RESET], publicFiles: [] };
   const states = [
     { route: "route:/a", stores: [{ id: "store:process:cart", access: "writer" as const }], guards: [] },
-    { route: `route:${RESET}`, stores: [{ id: "store:process:*", access: "writer" as const }], guards: [] },
+    { route: `route:${RESET}`, stores: [{ id: "store:process:*", access: "writer" as const }], guards: [], totalReset: true },
   ];
   const v3: RecordingV3Context = {
     inventory: [identity("e2e/a.spec.ts", "a"), identity("e2e/contract.spec.ts", "reset"), identity("e2e/a.spec.ts", "a", "firefox"), identity("e2e/b.spec.ts", "b")],

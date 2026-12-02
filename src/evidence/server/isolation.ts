@@ -16,6 +16,7 @@
 import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag, type RouteState } from "./bound-types";
 import type { RequestLine, RequestLog } from "./request-log";
 import { surfaceMeetsPath } from "../../reach/match";
+import { isBuildStatic } from "./static-path";
 
 /** One attempt as its worker saw it. */
 export interface AttemptWindow {
@@ -30,6 +31,8 @@ export interface AttemptWindow {
   status: string;
   /** The worker slot that ran it (`TestResult.parallelIndex`); unknown proves nothing. */
   parallelIndex?: number;
+  /** Start + Playwright's duration, when `endMs` is the later step end: the end used if that one would reach the next attempt. */
+  slotEndMs?: number;
 }
 
 export interface IsolationOptions {
@@ -41,6 +44,8 @@ export interface IsolationOptions {
   resetIsTotal?: boolean;
   /** The auto fixture's teardown provably closes the contexts and request contexts a test left open (`contract.ts`). */
   teardownProven?: boolean;
+  /** The app's basePath, for its build's static assets (`isBuildStatic`). */
+  basePath?: string | null;
   /** Late work Peeps proved confined to the store the reset dropped (A10's guards on its route). */
   confined?: (line: RequestLine) => boolean;
 }
@@ -64,7 +69,16 @@ const ordered = (set: Set<IsolationFlag>): IsolationFlag[] => ISOLATION_FLAGS.fi
  */
 export function attemptIsolation(attempts: readonly AttemptWindow[], log: RequestLog, options: IsolationOptions): AttemptEvidence[] {
   // Only a skip before the attempt started (duration 0) ran nothing: one skipped part way ran its fixture, the reset included (A12 review).
-  const ran = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const sorted = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  // A window never ends after the next attempt's begin on its step end: its slot end stands, and its teardown and drain are unproven (A12 replay; Fable r2 N1).
+  const clipped = new Set<AttemptWindow>();
+  const ran = sorted.map((a, i) => {
+    const next = sorted[i + 1];
+    if (!next || a.endMs <= next.beginMs || a.slotEndMs === undefined || a.slotEndMs >= a.endMs || a.slotEndMs > next.beginMs) return a;
+    const kept = { ...a, endMs: a.slotEndMs };
+    clipped.add(kept);
+    return kept;
+  });
   const slots = new Set(ran.map((a) => a.parallelIndex));
   const oneSlot = slots.size <= 1 && !slots.has(undefined);
   const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
@@ -98,11 +112,14 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
     const flags = new Set<IsolationFlag>(["non_overlapping"]);
     if (openingReset(own)) flags.add("reset_first");
     // The fixture closes what the test left open, and nothing started after the attempt ended and before the next reset.
-    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
+    // A build static asset the browser loaded late runs no app code (A12 replay #6): left out, by attribution's own predicate.
+    if (options.teardownProven === true && !clipped.has(a) && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
     // Everything the attempt started had answered by the next reset, or wrote only into the store that reset dropped, in its process.
-    const finished = (l: RequestLine) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
+    // Or, its connection closed first, the app's handler still ended the response by then: the work finished (A12 replay group A).
+    const finished = (l: RequestLine) => (l.status !== null && l.endMs !== null && l.endMs <= boundary) || (l.handlerEndMs !== undefined && l.handlerEndMs <= boundary);
     const confined = (l: RequestLine) => nextReset !== undefined && l.pid === nextReset.pid && options.confined?.(l) === true;
-    if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
+    // A clipped window lost the lines its steps still made past its slot end: their work isn't proven drained (Fable r2 N1).
+    if (!clipped.has(a) && own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
 }
@@ -139,11 +156,12 @@ export function isolationNeeded(run: { codecVersion: number; appGiven: boolean; 
  * and its `duration`): the runner hears of a test after its worker started it, and of its end
  * later still. A record without both has no window: no record, so no bit.
  */
-export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; workerStartMs?: number | null; workerEndMs?: number | null; parallelIndex?: number | null }>): AttemptWindow[] {
+export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; workerStartMs?: number | null; workerEndMs?: number | null; workerSlotEndMs?: number | null; parallelIndex?: number | null }>): AttemptWindow[] {
   const out: AttemptWindow[] = [];
   for (const r of records) {
     if (typeof r.workerStartMs !== "number" || typeof r.workerEndMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...(typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {}) });
+    const slot = typeof r.workerSlotEndMs === "number" && r.workerSlotEndMs < r.workerEndMs ? { slotEndMs: r.workerSlotEndMs } : {};
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...(typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {}), ...slot });
   }
   return out;
 }
@@ -157,14 +175,16 @@ export function routeMeetsPath(route: string, path: string): boolean {
 }
 
 /**
- * Whether the reset route's head state is a total reset (BUILD-PLAN §10, fixed store ids): every
- * route meeting its path writes every process store. No state for it proves nothing (review
- * sol 4, Opus A11-3).
+ * Whether the reset route's head state is a total reset: every route meeting its path calls the
+ * registry's proven reset (the action-only `totalReset` fact; a `store:process:*` write alone may
+ * be a direct globalThis write, which drops nothing). No state for it proves nothing (review
+ * sol 4, Opus A11-3, Fable B4).
  */
-export function resetIsTotal(states: ReadonlyArray<{ route: string } & RouteState> | null | undefined, resetPath: string | null): boolean {
+export function resetIsTotal(states: ReadonlyArray<{ route: string } & RouteState & { totalReset?: boolean }> | null | undefined, resetPath: string | null): boolean {
   if (!states || resetPath === null) return false;
   const serving = states.filter((state) => routeMeetsPath(state.route, resetPath));
-  return serving.length > 0 && serving.every((state) => state.stores.some((store) => store.id === "store:process:*" && store.access === "writer"));
+  // The action-only fact, set only where the route calls the registry's proven reset (Fable B4).
+  return serving.length > 0 && serving.every((state) => state.totalReset === true);
 }
 
 /**
@@ -179,6 +199,7 @@ export function confinedBy(states: ReadonlyArray<{ route: string } & RouteState 
     const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
     // A registration that may come after an await can put its key back after the next reset
     // (BUILD-PLAN §10): membership the reset didn't isolate, so not confined.
-    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:")));
+    // Named process stores only: `store:process:*` may be a direct globalThis write the reset never drops (Fable B4).
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:") && store.id !== "store:process:*"));
   };
 }

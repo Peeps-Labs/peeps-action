@@ -131,7 +131,7 @@ const proven = (over: Partial<ComposeInput> = {}): ComposeInput => {
   return {
     ...base,
     isolation: { resetPath: RESET, workers: 1, teardownProven: true },
-    states: [...base.states!, { route: `route:${RESET}`, stores: [{ id: "store:process:*", access: "writer" }], guards: [] }],
+    states: [...base.states!, { route: `route:${RESET}`, stores: [{ id: "store:process:*", access: "writer" }], guards: [], totalReset: true }],
     routes: ["/a", RESET],
     ...over,
   };
@@ -253,6 +253,11 @@ test("a bound route with no route state is every store, never dropped; the `%5F`
   assert.deepEqual(effects(["/a/"], ["/a"])!.reads, ["store:process:cart"]);
   // No app route and no state serves it (a 404, a public file): nothing.
   assert.deepEqual(effects(["/a", "/favicon.ico"], ["/a"]), { writes: ["store:process:cart"], reads: ["store:process:cart"] });
+  // A wildcard bound entry meets the routes it could be (Fable N0): `*+` and `**` reach /api/items/:id's stores.
+  const apiStates = [{ route: "route:/api/items/:id", stores: [{ id: "store:db", access: "writer" as const }], guards: [] }];
+  const apiEffects = (routes: string[]) => composeV3Parts(input({ attributed: bounds(routes), states: apiStates, routes: ["/api/items/:id"] })).effects.get("r1");
+  for (const entry of ["/api/*+", "/api/**", "/api/*", "/api/items/:id"]) assert.deepEqual(apiEffects([entry]), { writes: ["store:db"], reads: ["store:db"] }, entry);
+  assert.deepEqual(apiEffects(["/other/*+"]), { writes: [], reads: [] }, "a wildcard no route can be: nothing");
   // The app's routes unknown: a path no state serves can't be proven to serve none.
   assert.deepEqual(effects(["/a", "/favicon.ico"], null), { writes: ["store:*", "store:process:cart"], reads: ["store:*", "store:process:cart"] });
 });
@@ -297,11 +302,58 @@ test("what a test's spec, fixtures and hooks touch directly joins its effects; a
   assert.ok(!("inventory" in compose(none)));
 });
 
-test("a run Playwright repeated (repeatEach) can't be written in the codec's retry-only attempts: no isolation for it, so version 2, never a repeat read as a retry (A12 review: sol 6)", () => {
+// Fable N1: what happens today with `repeatEach > 1` is that the job records nothing, at any version: two
+// records of one run share a retry, and the codec's retry-only attempts refuse that on the v2 encode too.
+// The composer still leaves such a run out of isolation, so it can never be written as v3; the upload
+// below pins today's behaviour (nothing sent), which this PR doesn't change.
+test("a run Playwright repeated (repeatEach > 1) records nothing, as today: the composer gives it no isolation, and the upload, v2 included, sends nothing (A12 review: sol 6, Fable N1)", async () => {
   const base = input();
   const repeated = [...base.records, { ...base.records[0]!, testId: "t1-repeat1", repeatEachIndex: 1, workerStartMs: 160, workerEndMs: 170, beginMs: 160, endMs: 170, identity: { ...base.records[0]!.identity!, repeat: 1 } }];
   const log = { ...base.invocations[0]!.log!, lines: [...base.invocations[0]!.log!.lines, { ...reset, seq: 9, startMs: 161, endMs: 162 }] };
   const parts = composeV3Parts({ ...base, records: repeated, jobRecords: repeated, invocations: [{ log, tests: ["t1", "t2", "t1-repeat1"], problems: [] }] });
   assert.equal(parts.isolation.has("r1"), false);
   assert.ok(parts.isolation.has("r2"));
+  const { uploadEvidence } = await import("../src/evidence/upload");
+  const { membersOf } = await import("../src/evidence/members");
+  const job = membersOf(repeated, [], { scripts: new Map(), sheets: new Map(), files: new Map() } as never, { coverage: false, har: true }, []);
+  const sent: Uint8Array[] = [];
+  const ok = await uploadEvidence({ postBytes: async (_p: string, b: Uint8Array) => (sent.push(b), {}), postJson: async () => ({}) } as never, { batchId: "b", key, layers: job.layers, measured: job.measured, members: job.members, codecVersion: 3, v3: parts, writer: 3 }, () => undefined);
+  assert.deepEqual([ok, sent.length], [false, 0], "today's behaviour: nothing recorded");
+});
+
+// Fable B1: a setup project's test runs in every recording invocation. Each physical attempt now leaves
+// its own record (one per Playwright process), so recordServer counts it in both invocations, and the
+// composer can't place it in either: v2, never a hidden attempt.
+test("a setup test that ran in two recording invocations, fed through recordServer's own counts: both invocations prove no isolation, and the upload keeps v2 (Fable B1)", async () => {
+  const { recordServer } = await import("../src/evidence/server/record");
+  const records: Array<ComposeInput["records"][number] & { invocation?: number }> = [];
+  const reset = (at: number) => ({ pid: 1, seq: at, method: "POST", path: "/api/bench/test-reset", forwarded: null, status: 200, startMs: at, endMs: at + 1 });
+  const logs = [okLog(reset(101), reset(201)), okLog(reset(301), reset(401))];
+  let call = 0;
+  const result = await recordServer({
+    perRun: 1,
+    app: { start: "x", readyUrl: "http://127.0.0.1:1", reset: null, cwd: "/", env: {} },
+    specs: ["/repo/e2e/a.spec.ts", "/repo/e2e/b.spec.ts"],
+    preload: "/p",
+    coverageDir: "/c",
+    scripts: new Map(),
+    nextDir: "/repo/.next",
+    runTests: async (files, index) => {
+      if (!files) return 0;
+      // The setup test X runs first in each invocation, then that invocation's own test.
+      const base = index === 1 ? 100 : 300;
+      records.push(rec("x", "", base - 10, base - 5, { unplanned: true, identity: undefined, invocation: index } as never));
+      records.push(rec(index === 1 ? "t1" : "t2", index === 1 ? "r1" : "r2", base, base + 20, { invocation: index } as never));
+      return 0;
+    },
+    attempts: () => records.map((r) => ({ testId: r.testId, file: r.file ?? null, ...(r.unplanned ? { unplanned: true } : {}) })),
+    invoke: async (_a, o, tests) => ({ exitCode: await tests(), coverage: { started: [1], taken: [1], covered: [1], unreadable: 0, problems: [], files: [], requests: o.kind === "spec" ? logs[call++]! : okLog() } }),
+  });
+  const invocations = result.server.invocations!;
+  assert.deepEqual(invocations.slice(1).map((i) => i.tests), [["x", "t1"], ["x", "t2"]], "X is counted in both invocations");
+  const own = records.filter((r) => r.runId !== "");
+  const parts = composeV3Parts(proven({ records: own, jobRecords: records, inventory: own.map((r) => r.identity!), contractFiles: [], invocations }));
+  assert.equal(parts.isolation.size, 0);
+  const blob = footprintsRecording(key, { layers: ["browser", "server"], measured: ["code", "route"], members: own.map((r) => ({ run: r.runId, attempts: [{ retry: 0, passed: true }], evidence: [{ keys: [], paths: [], partial: [], reasons: [] }] })), codecVersion: 3, v3: parts } as never);
+  assert.ok(!("inventory" in blob));
 });

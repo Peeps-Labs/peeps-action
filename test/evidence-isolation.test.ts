@@ -293,14 +293,101 @@ test("through the live path: a late-registering route's state from the enrichmen
 });
 
 // Review (sol 4, Opus A11-3): the reset route's own head state proves it a total reset.
-test("the reset route is a total reset only when its state writes every process store; a login POST isn't", async () => {
+test("the reset route is a total reset only when its state says it calls the registry's reset; a login POST isn't", async () => {
   const { resetIsTotal } = await import("../src/evidence/server/isolation");
   const states = [
-    { route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" as const }], guards: [] },
+    { route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" as const }], guards: [], totalReset: true },
     { route: "route:/api/login", stores: [{ id: "store:db", access: "writer" as const }], guards: [] },
   ];
   assert.equal(resetIsTotal(states, RESET), true);
   assert.equal(resetIsTotal(states, "/api/login"), false);
   assert.equal(resetIsTotal(states, "/nowhere"), false, "no state proves nothing");
   assert.equal(resetIsTotal(null, RESET), false);
+});
+
+test("an unplanned attempt between two planned ones has its own window: its late work is checked, and charged to it", async () => {
+  const { windowsOf } = await import("../src/evidence/server/isolation");
+  const record = (testId: string, start: number, end: number, unplanned = false) => ({ testId, runId: unplanned ? "" : `r-${testId}`, ...(unplanned ? { unplanned: true } : {}), retry: 0, passed: true, har: null, repeatEachIndex: 0, status: "passed", workerStartMs: start, workerEndMs: end, parallelIndex: 0 });
+  const windows = windowsOf([record("a", 100, 200), record("setup", 200, 300, true), record("b", 300, 400)]);
+  assert.equal(windows.length, 3);
+  const lines = [line(RESET, 101, 105), line(RESET, 201, 205), line("/c/poll", 250, 320), line(RESET, 301, 305), line("/c/y", 310, 350)];
+  const out = flags(attemptIsolation(windows, log(lines), OPTS));
+  assert.equal(out["setup#0"]!.includes("work_drained"), false);
+  assert.deepEqual(out["a#0"], ALL);
+});
+
+// Fable B4: only a route that calls the registry's proven total reset resets; a globalThis write
+// or an unreadable registry function writes `store:process:*` too, and drops nothing.
+test("B4: resetIsTotal needs the route's totalReset fact, and confinedBy accepts only named process stores, through the live path", async () => {
+  const { confinedBy, resetIsTotal } = await import("../src/evidence/server/isolation");
+  const { routeStatesUnder } = await import("../src/evidence/enrich");
+  const { BENCH, sourceTree } = await import("./support/store-tree");
+  const states = routeStatesUnder(
+    {
+      routes: [
+        { id: "route:/api/bench/test-reset", closure: ["file:app/api/bench/test-reset/route.ts"], outputs: [], consumers: [], flags: [] },
+        { id: "route:/api/login", closure: ["file:app/api/login/route.ts"], outputs: [], consumers: [], flags: [] },
+      ],
+      admission: [],
+      closureBudgetExceeded: false,
+      unplaced: [],
+    },
+    sourceTree({ ...BENCH, "app/api/login/route.ts": `export function POST() { (globalThis as any).sessions = {}; return new Response(""); }\n` }),
+    () => false,
+  );
+  assert.equal(resetIsTotal(states, RESET), true);
+  assert.equal(resetIsTotal(states, "/api/login"), false, "a globalThis write is no reset");
+  assert.equal(confinedBy(states)(line("/api/login", 100, 300)), false, "store:process:* is never confined");
+  // Hand-built: a wildcard writer without the fact.
+  assert.equal(resetIsTotal([{ route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" }], guards: [] }], RESET), false);
+});
+
+// Group B (A12 replay #6, challenges.spec.ts:16): the browser's late chunk loads run no app code.
+test("a build static asset (/_next/static) loaded after the attempt ended doesn't cost teardown; anything else after the end still does, `/_next/image` included", () => {
+  const { attempts, lines } = clean();
+  const chunks = [line("/_next/static/chunks/a.js", 250, 252), line("/_next/static/css/b.css", 251, 253)];
+  assert.deepEqual(flags(attemptIsolation(attempts, log([...lines, ...chunks]), OPTS))["a#0"], ALL);
+  for (const p of ["/_next/image", "/_next/data/x/a.json", "/favicon.ico", "/c/x"]) {
+    assert.equal(flags(attemptIsolation(attempts, log([...lines, line(p, 250, 252)]), OPTS))["a#0"]!.includes("teardown_verified"), false, p);
+  }
+  // Under a basePath, the same asset is `/base/_next/static/…`.
+  assert.deepEqual(flags(attemptIsolation(attempts, log([...lines, line("/base/_next/static/chunks/a.js", 250, 252)]), { ...OPTS, basePath: "/base" }))["a#0"], ALL);
+  assert.equal(flags(attemptIsolation(attempts, log([...lines, line("/base/_next/static/chunks/a.js", 250, 252)]), OPTS))["a#0"]!.includes("teardown_verified"), false, "no basePath given: not the build's");
+});
+
+test("attribution and isolation read one static predicate: what attribution calls the build's static is exactly what the teardown check leaves out", async () => {
+  const { isBuildStatic } = await import("../src/evidence/server/static-path");
+  assert.equal(isBuildStatic("/_next/static/chunks/a.js"), true);
+  assert.equal(isBuildStatic("/base/_next/static/chunks/a.js", "/base"), true);
+  for (const p of ["/_next/image", "/_next/static", "/_next/staticx/a.js", "/public/a.js", "/base/_next/static/a.js"]) assert.equal(isBuildStatic(p), false, p);
+});
+
+test("a window that ends at its last step recovers the attempt's own late requests (A12 replay #7–#10), and one whose step end would reach past the next attempt's begin keeps its slot end with teardown and drain unproven", async () => {
+  const { windowsOf } = await import("../src/evidence/server/isolation");
+  const rec = (testId: string, start: number, slotEnd: number, end: number) => ({ testId, retry: 0, repeatEachIndex: 0, status: "passed", workerStartMs: start, workerEndMs: end, workerSlotEndMs: slotEnd, parallelIndex: 0 });
+  // a's own request at 205 lies past its slot end (200) but inside its step end (210).
+  const lines = [line(RESET, 101, 105), line("/c/x", 205, 207), line(RESET, 301, 305)];
+  assert.deepEqual(flags(attemptIsolation(windowsOf([rec("a", 100, 200, 210), rec("b", 300, 400, 400)]), log(lines), OPTS)), { "a#0": ALL, "b#0": ALL });
+  // Step end past b's begin: the slot end stands, teardown isn't proven, and the windows still don't overlap.
+  const clipped = flags(attemptIsolation(windowsOf([rec("a", 100, 200, 320), rec("b", 300, 400, 400)]), log(lines), OPTS));
+  assert.deepEqual(clipped["a#0"], ["reset_first", "non_overlapping"]);
+  assert.deepEqual(clipped["b#0"], ALL);
+});
+
+// Group A (A12 replay #1–#5): the client closed the connection; whether the app's work finished is the handler's end.
+test("an aborted request whose handler ended its response before the next reset is drained; one with no handler end, or one ended after the reset, isn't", () => {
+  const { attempts, lines } = clean();
+  const aborted = (handlerEndMs?: number) => ({ ...line("/c/log", 150, 160, null), ...(handlerEndMs !== undefined ? { handlerEndMs } : {}) });
+  assert.deepEqual(flags(attemptIsolation(attempts, log([...lines, aborted(280)]), OPTS))["a#0"], ALL);
+  assert.equal(flags(attemptIsolation(attempts, log([...lines, aborted()]), OPTS))["a#0"]!.includes("work_drained"), false, "no handler end: not drained");
+  assert.equal(flags(attemptIsolation(attempts, log([...lines, aborted(310)]), OPTS))["a#0"]!.includes("work_drained"), false, "ended after the next reset began");
+});
+
+test("a window clipped to its slot end clears work_drained too: a request in the clipped span, the attempt's own, may not have finished (Fable r2 N1)", async () => {
+  const { windowsOf } = await import("../src/evidence/server/isolation");
+  const rec = (testId: string, start: number, slotEnd: number, end: number) => ({ testId, retry: 0, repeatEachIndex: 0, status: "passed", workerStartMs: start, workerEndMs: end, workerSlotEndMs: slotEnd, parallelIndex: 0 });
+  // A: slot end 120, step end 155; B begins 150. A's /a at 130 never answered.
+  const lines = [line(RESET, 101, 105), line("/a", 130, null, null), line(RESET, 151, 155)];
+  const out = flags(attemptIsolation(windowsOf([rec("a", 100, 120, 155), rec("b", 150, 200, 200)]), log(lines), OPTS));
+  assert.deepEqual(out["a#0"], ["reset_first", "non_overlapping"]);
 });

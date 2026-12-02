@@ -706,12 +706,27 @@ function setIdentityOf(test, rootDirAbs, rootDirRepo) {
 function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
+function invocationIndex() {
+  const n = Number(process.env.PEEPS_INVOCATION_INDEX);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 function windowOf(test, result) {
+  const start = result.startTime instanceof Date ? result.startTime.getTime() : null;
+  const slotEnd = start !== null && typeof result.duration === "number" ? start + result.duration : null;
+  let stepEnd = Number.NEGATIVE_INFINITY;
+  const walk = (steps) => {
+    for (const step of steps ?? []) {
+      if (step.startTime instanceof Date && typeof step.duration === "number" && step.duration >= 0) stepEnd = Math.max(stepEnd, step.startTime.getTime() + step.duration);
+      walk(step.steps);
+    }
+  };
+  walk(result.steps);
   return {
     repeatEachIndex: test.repeatEachIndex,
     status: result.status,
-    workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
-    workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+    workerStartMs: start,
+    workerEndMs: slotEnd === null ? null : Math.max(slotEnd, stepEnd),
+    workerSlotEndMs: slotEnd,
     parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null
   };
 }
@@ -884,6 +899,40 @@ var PeepsCiReporter = class {
       console.log(`[peeps] could not record ${name}: ${String(error)}`);
     }
   }
+  /**
+   * The one record of an attempt, planned or not (A4, A7, A11): its v2 footprint as today; on a
+   * physical recording its requests and their capture (review Fable B11, B12); its window,
+   * worker slot and identity for isolation and the three sets.
+   */
+  recordAttempt(test, result, now, runId, footprint, hidden) {
+    if (!this.plan.evidence) return;
+    const sent = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: hidden }) : void 0;
+    const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, hidden) : null;
+    const v2 = runId !== "" && sent ? { paths: sent.paths, complete: sent.complete } : null;
+    const record = {
+      testId: test.id,
+      runId,
+      ...runId === "" ? { unplanned: true } : {},
+      retry: result.retry,
+      passed: result.status === "passed",
+      har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : v2,
+      file: testFileOf(test),
+      line: test.location?.line,
+      beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
+      // Its identity as the three sets name it, for the completion's isolation entries (A7).
+      identity: this.setIdentity(test),
+      ...windowOf(test, result),
+      endMs: now,
+      // Which recording invocation ran it: a setup project's test runs in every one (Fable B1).
+      ...invocationIndex() !== null ? { invocation: invocationIndex() } : {}
+    };
+    const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
+    try {
+      (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
+    } catch (error) {
+      console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
+    }
+  }
   testEnded(test, result, now) {
     if (this.plan.sets) {
       const identity = this.setIdentity(test);
@@ -895,16 +944,7 @@ var PeepsCiReporter = class {
       this.plan.footprints?.origins ?? []
     ) : void 0;
     const entry = this.entryFor(test);
-    if (!entry && this.plan.evidence?.physical) {
-      const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : void 0;
-      const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line, ...windowOf(test, result) };
-      try {
-        (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 384, flag: "wx" });
-      } catch (error2) {
-        console.log(`[peeps] could not record what this attempt ran: ${String(error2)}`);
-      }
-    }
+    if (!entry && this.plan.evidence) this.recordAttempt(test, result, now, "", footprint, false);
     if (!entry) {
       if (this.attachDir && this.batches.length === 0) return;
       console.log(`[peeps] not planned, not reported: ${test.titlePath().join(" \u203A ")} (${result.status})`);
@@ -916,28 +956,7 @@ var PeepsCiReporter = class {
       repeatEach: test.parent.project()?.repeatEach ?? 1,
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
-    if (this.plan.evidence) {
-      const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false) : null;
-      const record = {
-        testId: test.id,
-        runId: entry.runId,
-        retry: result.retry,
-        passed: result.status === "passed",
-        har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null,
-        file: testFileOf(test),
-        line: test.location?.line,
-        beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
-        identity: this.setIdentity(test),
-        ...windowOf(test, result),
-        endMs: now
-      };
-      const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
-      try {
-        (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
-      } catch (error2) {
-        console.log(`[peeps] could not record what this attempt ran: ${String(error2)}`);
-      }
-    }
+    if (this.plan.evidence) this.recordAttempt(test, result, now, entry.runId, footprint, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false);
     const narrowed = this.plan.narrowed === true;
     const outcome = narrowed ? narrowedOutcome(test, result) : null;
     const error = outcome ? outcome.error : result.errors[0];

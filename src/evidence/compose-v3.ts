@@ -15,7 +15,8 @@ import type { AttemptRecord } from "./members";
 import type { FootprintsV3Input } from "./recording";
 import type { AttemptIsolation, InventoryIdentity, RouteState, TestBound, TestEffects } from "./server/bound-types";
 import type { AttributionResult } from "./server/attribution";
-import { attemptIsolation, confinedBy, ownedCleanly, ranNothing, resetIsTotal, routeMeetsPath, windowsOf } from "./server/isolation";
+import { attemptIsolation, confinedBy, ownedCleanly, ranNothing, resetIsTotal, windowsOf } from "./server/isolation";
+import { patternsIntersect, surfaceMeetsFetched } from "../reach/match";
 import type { RequestLog } from "./server/request-log";
 import { testEffects } from "./server/test-effects";
 
@@ -33,11 +34,11 @@ export interface ComposeInput {
   /** A11: the spec files whose own code calls the total reset; null when they couldn't be read. */
   contractFiles: string[] | null;
   /** Each invocation of the recording: its request log, the tests it ran and its app's lifecycle problems. */
-  invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean; problems?: readonly string[] }>;
+  invocations: ReadonlyArray<{ log: RequestLog | null; tests: string[]; buildChanged?: boolean; problems?: readonly string[]; index?: number }>;
   /** A11: the project's total-reset route, whether its fixture's teardown is proven, and the resolved workers; null when unknown. */
-  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean } | null;
+  isolation: { resetPath: string | null; workers: number | null; teardownProven?: boolean; basePath?: string | null } | null;
   /** A9/A10: each route's stores and guards, as the build's enrichment read them; null when none. */
-  states: Array<{ route: string } & RouteState & { lateRegistration?: boolean }> | null;
+  states: Array<{ route: string } & RouteState & { lateRegistration?: boolean; totalReset?: boolean }> | null;
   /** A5: the app's routes as the test bounds name them (patterns); null when unknown. */
   routes: readonly string[] | null;
   /** Each spec's direct store effects (its fixtures, hooks and helpers), by workspace-relative path; null when they couldn't be read. */
@@ -48,6 +49,8 @@ const EVERY_STORE: TestEffects = { writes: ["store:*"], reads: ["store:*"] };
 const sameIdentity = (a: InventoryIdentity, b: InventoryIdentity) => a.path === b.path && a.project === b.project && a.repeat === b.repeat && a.titlePath.length === b.titlePath.length && a.titlePath.every((t, i) => t === b.titlePath[i]);
 /** Next's `%5F` folder is a literal `_` in the URL: the test bounds keep the folder's spelling, the route states decode it. */
 const canonical = (route: string) => route.replace(/%5f/gi, "_");
+/** A segment that is itself a pattern: `*`, `**`, `*+` or a `:param`. */
+const WILDCARD = /(?:^|\/)(?:\*\*?\+?|:[^/]+)(?:\/|$)/;
 const attemptKey = (testId: string, retry: number, repeat: number) => `${testId}\0${retry}\0${repeat}`;
 /** A record that ran nothing against the app: skipped before it started, its window empty. */
 const recordRanNothing = (r: AttemptRecord) => typeof r.workerStartMs === "number" && typeof r.workerEndMs === "number" && ranNothing({ status: r.status, beginMs: r.workerStartMs, endMs: r.workerEndMs });
@@ -69,9 +72,11 @@ function reachedRoutes(paths: readonly string[], states: ReadonlyArray<{ route: 
   const out = new Set<string>();
   for (const raw of paths) {
     const p = canonical(raw);
-    const serving = states.filter((state) => canonical(state.route) === `route:${p}` || routeMeetsPath(canonical(state.route), p));
+    // A bound entry may itself be a pattern (`/api/*+`, `/api/**`, `:id`): it meets every route it could be (Fable N0).
+    const meets = (route: string) => (WILDCARD.test(p) ? patternsIntersect(route, p) : surfaceMeetsFetched(route, p));
+    const serving = states.filter((state) => canonical(state.route) === `route:${p}` || meets(canonical(state.route).replace(/^route:/, "")));
     if (serving.length > 0) for (const state of serving) out.add(state.route);
-    else if (appRoutes === null || appRoutes.some((route) => canonical(route) === p || routeMeetsPath(`route:${canonical(route)}`, p))) out.add(`route:unknown:${raw}`);
+    else if (appRoutes === null || appRoutes.some((route) => canonical(route) === p || meets(canonical(route)))) out.add(`route:unknown:${raw}`);
   }
   return [...out];
 }
@@ -121,7 +126,7 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
       if (!invocation.log || invocation.log.state !== "ok" || !invocation.problems || !ownedCleanly(invocation.problems)) continue;
       if ([...tests].some((id) => (seen.get(id) ?? 0) > 1)) continue;
       // Every attempt it ran, planned, another project's or unplanned: each one that ran needs its window.
-      const ran = input.jobRecords.filter((r) => tests.has(r.testId));
+      const ran = input.jobRecords.filter((r) => tests.has(r.testId) && (r.invocation === undefined || invocation.index === undefined || r.invocation === invocation.index));
       if ([...tests].some((id) => !ran.some((r) => r.testId === id))) continue;
       const windows = windowsOf(ran);
       if (windows.length !== ran.length) continue;
@@ -132,7 +137,8 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
     for (const r of planned) byRun.set(r.runId, [...(byRun.get(r.runId) ?? []), r]);
     const placed = new Set(input.invocations.filter((i) => i.log && i.log.state === "ok" && i.problems && ownedCleanly(i.problems)).flatMap((i) => i.tests));
     for (const [run, records] of byRun) {
-      // A run Playwright repeated holds two attempts of one retry: the codec's attempts are by retry alone, so it can't be written (v2).
+      // A run Playwright repeated holds two attempts of one retry: the codec's attempts are by retry alone, so it's never written as v3.
+      // (Today such a job records nothing at all: the v2 encode refuses the duplicate retry too, Fable N1.)
       const retries = records.map((r) => r.retry);
       if (records.some((r) => (r.repeatEachIndex ?? 0) > 0) || new Set(retries).size !== retries.length) continue;
       const list: AttemptIsolation[] = [];

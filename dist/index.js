@@ -1750,6 +1750,13 @@ async function prepareImpact(input2, log = say2) {
   return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null, leg } : null;
 }
 
+// src/evidence/server/static-path.ts
+function isBuildStatic(path26, basePath) {
+  const base = basePath && basePath !== "/" ? basePath.replace(/\/+$/, "") : "";
+  const bare = base && path26.startsWith(`${base}/`) ? path26.slice(base.length) : base ? null : path26;
+  return bare !== null && bare.startsWith("/_next/static/") && bare.length > "/_next/static/".length;
+}
+
 // src/reach/match.ts
 function surfaceMeetsPath(surface, path26) {
   const want = segments(surface);
@@ -1884,7 +1891,7 @@ function attribute(input2) {
       const inner = normalisePath(path26.slice("/_next/image?url=".length));
       return inner.startsWith("/_next/image") ? null : pageOf(inner);
     }
-    if (path26 === "/_next/image" || path26.startsWith("/_next/static/") || input2.staticAssets.has(path26) || input2.publicFiles?.has(path26)) return "static";
+    if (path26 === "/_next/image" || isBuildStatic(path26) || input2.staticAssets.has(path26) || input2.publicFiles?.has(path26)) return "static";
     if (METADATA.test(path26) && !knownRoute(path26)) return "static";
     const data = NEXT_DATA.exec(path26);
     if (data) return data[1] === input2.buildId ? data[2] === "index" ? "/" : `/${data[2]}` : null;
@@ -1958,7 +1965,7 @@ function attributionInputOf(gathered) {
       return {
         log: invocation.log ?? LOST,
         buildChanged: invocation.buildChanged,
-        attempts: gathered.records.filter((record) => tests.has(record.testId)).map((record) => ({
+        attempts: gathered.records.filter((record) => tests.has(record.testId) && (record.invocation === void 0 || invocation.index === void 0 || record.invocation === invocation.index)).map((record) => ({
           run: record.runId,
           retry: record.retry,
           // An attempt Peeps never planned is bounded by nothing it selects: all routes, its HAR still checked.
@@ -2131,6 +2138,15 @@ function browserCollector(index) {
 }
 
 // src/evidence/members.ts
+function firstAttempts(records) {
+  const first = /* @__PURE__ */ new Map();
+  for (const record of records) {
+    const key = `${record.testId}\0${record.retry}`;
+    const held = first.get(key);
+    if (!held || (record.invocation ?? Number.POSITIVE_INFINITY) < (held.invocation ?? Number.POSITIVE_INFINITY)) first.set(key, record);
+  }
+  return records.filter((record) => first.get(`${record.testId}\0${record.retry}`) === record);
+}
 function membersOf(records, coverage, fingerprint, collected, contexts, taints = [], serverEvidence) {
   const server = serverEvidence && (collected.coverage || !collected.har) ? serverEvidence : void 0;
   const taintedAttempts = new Set(taints.map((t) => `${t.testId}\0${t.retry}`));
@@ -2578,7 +2594,7 @@ var isNumOrNull = (v) => v === null || isNum(v);
 function rawLine(v) {
   if (typeof v !== "object" || v === null) return false;
   const l = v;
-  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs);
+  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs) && (l.handlerEndMs === void 0 || isNum(l.handlerEndMs));
 }
 function rawLog(v) {
   if (typeof v !== "object" || v === null) return false;
@@ -2943,11 +2959,11 @@ async function recordServer(input2) {
     work?.();
   };
   const byTest = /* @__PURE__ */ new Map();
-  const ambientInvocation = { log: null, tests: [], buildChanged: ambientRun.rewrote };
+  const ambientInvocation = { log: null, tests: [], buildChanged: ambientRun.rewrote, index: 0 };
   const invocations = [ambientInvocation];
   const counts = () => {
     const out = /* @__PURE__ */ new Map();
-    for (const { testId, file } of input2.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });
+    for (const { testId, file, unplanned } of input2.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file, unplanned: unplanned === true });
     return out;
   };
   for (const [i, files] of groupsOf(input2.specs, input2.perRun).entries()) {
@@ -2975,7 +2991,7 @@ async function recordServer(input2) {
     const rewrote = settleBuild(input2.buildDir ?? ambientRun.build);
     if (rewrote) tainted = true;
     const servedTainted = tainted;
-    const invocation = { log: null, tests: [], buildChanged: servedTainted };
+    const invocation = { log: null, tests: [], buildChanged: servedTainted, index: i + 1 };
     invocations.push(invocation);
     const read = run.read ?? (() => run.coverage);
     flush();
@@ -2987,8 +3003,12 @@ async function recordServer(input2) {
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say4(`${label}: server evidence partial (${own.reasons.join(", ")})`);
-      for (const [id, { count, file }] of after) {
+      for (const [id, { count, file, unplanned }] of after) {
         if (count === (before.get(id)?.count ?? 0)) continue;
+        if (unplanned) {
+          invocation.tests.push(id);
+          continue;
+        }
         byTest.set(id, file !== null && files.includes(file) && !byTest.has(id) ? own : elsewhere);
         invocation.tests.push(id);
       }
@@ -3001,7 +3021,15 @@ async function recordServer(input2) {
 // src/evidence/server/isolation.ts
 var ordered = (set) => ISOLATION_FLAGS.filter((flag2) => set.has(flag2));
 function attemptIsolation(attempts, log, options) {
-  const ran = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const sorted = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const clipped = /* @__PURE__ */ new Set();
+  const ran = sorted.map((a, i) => {
+    const next = sorted[i + 1];
+    if (!next || a.endMs <= next.beginMs || a.slotEndMs === void 0 || a.slotEndMs >= a.endMs || a.slotEndMs > next.beginMs) return a;
+    const kept = { ...a, endMs: a.slotEndMs };
+    clipped.add(kept);
+    return kept;
+  });
   const slots = new Set(ran.map((a) => a.parallelIndex));
   const oneSlot = slots.size <= 1 && !slots.has(void 0);
   const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
@@ -3030,10 +3058,10 @@ function attemptIsolation(attempts, log, options) {
     const boundary = next ? nextReset ? nextReset.startMs : next.beginMs : Number.POSITIVE_INFINITY;
     const flags = /* @__PURE__ */ new Set(["non_overlapping"]);
     if (openingReset(own)) flags.add("reset_first");
-    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
-    const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
+    if (options.teardownProven === true && !clipped.has(a) && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
+    const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary || l.handlerEndMs !== void 0 && l.handlerEndMs <= boundary;
     const confined = (l) => nextReset !== void 0 && l.pid === nextReset.pid && options.confined?.(l) === true;
-    if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
+    if (!clipped.has(a) && own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
 }
@@ -3050,7 +3078,8 @@ function windowsOf(records) {
   const out = [];
   for (const r of records) {
     if (typeof r.workerStartMs !== "number" || typeof r.workerEndMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {} });
+    const slot = typeof r.workerSlotEndMs === "number" && r.workerSlotEndMs < r.workerEndMs ? { slotEndMs: r.workerSlotEndMs } : {};
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {}, ...slot });
   }
   return out;
 }
@@ -3060,13 +3089,13 @@ function routeMeetsPath(route, path26) {
 function resetIsTotal(states, resetPath) {
   if (!states || resetPath === null) return false;
   const serving = states.filter((state) => routeMeetsPath(state.route, resetPath));
-  return serving.length > 0 && serving.every((state) => state.stores.some((store) => store.id === "store:process:*" && store.access === "writer"));
+  return serving.length > 0 && serving.every((state) => state.totalReset === true);
 }
 function confinedBy(states) {
   if (!states) return () => false;
   return (line) => {
     const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
-    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:")));
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:") && store.id !== "store:process:*"));
   };
 }
 
@@ -3120,6 +3149,7 @@ function testEffects(routes, reached, direct = { writes: [], reads: [] }) {
 var EVERY_STORE = { writes: ["store:*"], reads: ["store:*"] };
 var sameIdentity = (a, b) => a.path === b.path && a.project === b.project && a.repeat === b.repeat && a.titlePath.length === b.titlePath.length && a.titlePath.every((t, i) => t === b.titlePath[i]);
 var canonical2 = (route) => route.replace(/%5f/gi, "_");
+var WILDCARD = /(?:^|\/)(?:\*\*?\+?|:[^/]+)(?:\/|$)/;
 var attemptKey = (testId, retry, repeat) => `${testId}\0${retry}\0${repeat}`;
 var recordRanNothing = (r) => typeof r.workerStartMs === "number" && typeof r.workerEndMs === "number" && ranNothing({ status: r.status, beginMs: r.workerStartMs, endMs: r.workerEndMs });
 function specOf(record, files) {
@@ -3131,9 +3161,10 @@ function reachedRoutes(paths, states, appRoutes) {
   const out = /* @__PURE__ */ new Set();
   for (const raw of paths) {
     const p = canonical2(raw);
-    const serving = states.filter((state) => canonical2(state.route) === `route:${p}` || routeMeetsPath(canonical2(state.route), p));
+    const meets = (route) => WILDCARD.test(p) ? patternsIntersect(route, p) : surfaceMeetsFetched(route, p);
+    const serving = states.filter((state) => canonical2(state.route) === `route:${p}` || meets(canonical2(state.route).replace(/^route:/, "")));
     if (serving.length > 0) for (const state of serving) out.add(state.route);
-    else if (appRoutes === null || appRoutes.some((route) => canonical2(route) === p || routeMeetsPath(`route:${canonical2(route)}`, p))) out.add(`route:unknown:${raw}`);
+    else if (appRoutes === null || appRoutes.some((route) => canonical2(route) === p || meets(canonical2(route)))) out.add(`route:unknown:${raw}`);
   }
   return [...out];
 }
@@ -3172,7 +3203,7 @@ function composeV3Parts(input2) {
       if (tests.size === 0) continue;
       if (!invocation.log || invocation.log.state !== "ok" || !invocation.problems || !ownedCleanly(invocation.problems)) continue;
       if ([...tests].some((id) => (seen.get(id) ?? 0) > 1)) continue;
-      const ran = input2.jobRecords.filter((r) => tests.has(r.testId));
+      const ran = input2.jobRecords.filter((r) => tests.has(r.testId) && (r.invocation === void 0 || invocation.index === void 0 || r.invocation === invocation.index));
       if ([...tests].some((id) => !ran.some((r) => r.testId === id))) continue;
       const windows = windowsOf(ran);
       if (windows.length !== ran.length) continue;
@@ -3517,15 +3548,15 @@ async function runReport(env, peeps) {
       files,
       ...announceFieldsOf(negotiated),
       ...setsFields,
-      // The leg goes only with the inventory, as `announceSetsOf` says.
-      ...setsFields.inventory && leg ? { leg } : {},
+      // The leg whenever there is one: the fingerprint went up under it, so the exact base finds it (Fable N11).
+      ...codecVersion >= 3 && leg ? { leg } : {},
       // The tested tree, for S3b (review sol 15).
       ...treeSha ? { treeSha } : {}
     };
     let reach = computed;
     let saidTooLarge = false;
     const sized = (body) => {
-      const fit = withinWireCap(body, [["inventory", "filter", "leg"]]);
+      const fit = withinWireCap(body, [["inventory", "filter"]]);
       if (fit.dropped.length > 0 && !saidTooLarge) console.log("[peeps] not sending the test inventory: the announce would be past what Peeps takes in one request");
       saidTooLarge ||= fit.dropped.length > 0;
       return fit.body;
@@ -3591,7 +3622,7 @@ async function runReport(env, peeps) {
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
     const workers = typeof list.config.workers === "number" ? list.config.workers : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null, allTests: tests.length } });
   } finally {
     fingerprinted();
     await earlyAmbient;
@@ -3638,10 +3669,14 @@ async function executeAndReport(env, peeps, input2) {
   const scratch = await (0, import_promises10.mkdtemp)(import_node_path17.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
   const planFile = import_node_path17.default.join(scratch, "plan.json");
   const reportDir = import_node_path17.default.join(scratch, "report");
+  const wantsIsolation = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
+  const notOwned = wantsIsolation !== null && !await ownable(env);
+  if (notOwned) console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+  const isolating = notOwned ? null : wantsIsolation;
+  const narrowed = input2.narrowed === true && !notOwned;
   const plan = { peepsUrl: env.peepsUrl, rootDir: input2.rootDir, runs: input2.runs };
-  if (input2.narrowed) plan.narrowed = true;
+  if (narrowed) plan.narrowed = true;
   if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
-  const isolating = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
   const evidence = input2.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir, ...input2.impact?.bounds ? { physical: true } : {} };
   const physical = plan.evidence?.physical === true;
@@ -3654,7 +3689,12 @@ async function executeAndReport(env, peeps, input2) {
   let invocations = 1;
   await (0, import_promises10.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
-  let ranFullSuite = input2.ranFullSuite === true;
+  let ranFullSuite = input2.ranFullSuite === true || notOwned;
+  let executed = notOwned && input2.executed && input2.isolation?.allTests !== void 0 ? { mode: "full", tests: input2.isolation.allTests } : input2.executed;
+  const fullRun = () => {
+    ranFullSuite = true;
+    if (executed && input2.isolation?.allTests !== void 0) executed = { mode: "full", tests: input2.isolation.allTests };
+  };
   try {
     const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path17.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
     const plan2 = input2.impact?.server;
@@ -3676,17 +3716,14 @@ async function executeAndReport(env, peeps, input2) {
         ...ambient ? { ambient: Promise.resolve(ambient) } : {},
         runTests: (files, index) => {
           if (files !== null) invocations += 1;
-          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`), ...plan2.unshard ? { unshard: true } : {} }, false, physical);
+          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec", ...files === null ? {} : { PEEPS_INVOCATION_INDEX: String(index) } }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`), ...plan2.unshard ? { unshard: true } : {} }, false, physical);
         },
-        attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null }))
+        // Every attempt: an unplanned one is in its invocation's tests (attribution checks its requests as all-routes; its window bounds isolation), but holds no server footprint.
+        attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null, ...record.unplanned ? { unplanned: true } : {} }))
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
-    } else if (isolating && evidence && !await ownable(env)) {
-      console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-      ranFullSuite = true;
-      exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
     } else if (isolating && evidence) {
       let run = null;
       try {
@@ -3698,9 +3735,9 @@ async function executeAndReport(env, peeps, input2) {
       } catch (error) {
         if (!(error instanceof AppNotOwned)) throw error;
         console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-        ranFullSuite = true;
+        fullRun();
       }
-      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
+      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, false, input2.footprints?.record === true, coverage);
       else exitCode = run.exitCode;
       const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
       const requests = run && ownedCleanly(problems) ? run.coverage?.requests : void 0;
@@ -3714,9 +3751,9 @@ async function executeAndReport(env, peeps, input2) {
         return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
       });
       const whole2 = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? resetIsTotal(isolating.states, facts.resetPath) ? "" : ", not proven a total reset" : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, false, physical);
+      exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? void 0 : input2.selection, input2.extraEnv, narrowed, input2.footprints?.record === true, coverage, void 0, false, physical);
     }
     if (evidence && input2.impact) {
       await recordEvidence(env, peeps, input2.impact, evidence, { coverage: coverage !== void 0, har: input2.footprints?.record === true }, server).catch((error) => {
@@ -3742,7 +3779,7 @@ async function executeAndReport(env, peeps, input2) {
         {
           reportUploaded,
           ...ranFullSuite ? { ranFullSuite: true } : {},
-          ...input2.executed ? { executed: input2.executed } : {},
+          ...executed ? { executed } : {},
           ...completion?.get(b.batchId) ?? {}
         },
         [["isolation"], ["effective", "terminals"]]
@@ -3823,15 +3860,16 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
       } catch {
         buildId = "";
       }
+      const basePath = await basePathOf(import_node_path17.default.join(env.workingDirectory, ".next"));
       const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path17.default.relative(env.workspace, record.file).split(import_node_path17.default.sep).join("/")}:${record.line}`) : void 0;
       const deadline = Date.now() + 5e3;
       const result = attribute({
-        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(import_node_path17.default.join(env.workingDirectory, ".next")) }),
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath }),
         shouldStop: () => Date.now() > deadline
       });
       for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
       console.log(`[peeps] attribution took ${Date.now() - started} ms`);
-      attributed = { result, bounds: got, locate };
+      attributed = { result, bounds: got, locate, basePath };
     }
   }
   const contracts = attributed && impact.v3 ? impact.v3.contracts : null;
@@ -3848,7 +3886,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
     let job;
     try {
       job = membersOf(
-        own,
+        firstAttempts(own),
         coverage.filter((file) => tests.has(file.testId)),
         impact.fingerprint,
         { coverage: collected.coverage && project.collect.coverage, har: collected.har, tables: project.collect.tables ? tables : void 0 },
@@ -3884,7 +3922,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
           inventory: impact.v3?.inventory ?? null,
           contractFiles: contracts?.contracts ?? null,
           invocations: server?.invocations ?? [],
-          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null } : null,
+          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
           states: impact.v3?.states ?? null,
           routes: attributed.bounds.routes,
           direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null
