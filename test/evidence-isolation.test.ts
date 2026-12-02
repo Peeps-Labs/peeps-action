@@ -226,3 +226,14 @@ test("lifecycle problems withhold every bit: another app already answering, a fa
   assert.equal(ownedCleanly([]), true);
   for (const problem of ["ready_before_start", "reset_failed", "app_exited", "not_ready", "killed"]) assert.equal(ownedCleanly([problem]), false, problem);
 });
+
+test("an unplanned attempt between two planned ones has its own window: its late work is checked, and charged to it", async () => {
+  const { windowsOf } = await import("../src/evidence/server/isolation");
+  const record = (testId: string, start: number, end: number, unplanned = false) => ({ testId, runId: unplanned ? "" : `r-${testId}`, ...(unplanned ? { unplanned: true } : {}), retry: 0, passed: true, har: null, repeatEachIndex: 0, status: "passed", workerStartMs: start, workerEndMs: end, parallelIndex: 0 });
+  const windows = windowsOf([record("a", 100, 200), record("setup", 200, 300, true), record("b", 300, 400)]);
+  assert.equal(windows.length, 3);
+  const lines = [line(RESET, 101, 105), line(RESET, 201, 205), line("/c/poll", 250, 320), line(RESET, 301, 305), line("/c/y", 310, 350)];
+  const out = flags(attemptIsolation(windows, log(lines), OPTS));
+  assert.equal(out["setup#0"]!.includes("work_drained"), false);
+  assert.deepEqual(out["a#0"], ALL);
+});

@@ -384,7 +384,8 @@ export async function executeAndReport(
         ...(ambient ? { ambient: Promise.resolve(ambient) } : {}),
         runTests: (files, index) =>
           runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) }),
-        attempts: () => (evidence.read("att-") as AttemptRecord[]).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null })),
+        // Planned attempts only: an unplanned one's record is its window, for the isolation check.
+        attempts: () => (evidence.read("att-") as AttemptRecord[]).filter((record) => !(record as { unplanned?: boolean }).unplanned).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null })),
       });
       exitCode = recorded.exitCode;
       server = recorded.server;

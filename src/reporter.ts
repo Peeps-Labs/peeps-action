@@ -290,6 +290,39 @@ export default class PeepsCiReporter implements Reporter {
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
 
+  /**
+   * One attempt's evidence record: what it sent, and its window on the worker's own clock (A11).
+   * `runId` empty and `unplanned` for an attempt Peeps never planned, which recording skips.
+   */
+  private recordWindow(test: TestCase, result: TestResult, now: number, runId: string, sent?: { paths: string[]; complete: boolean }): void {
+    if (!this.plan.evidence) return;
+    const record = {
+      testId: test.id,
+      runId,
+      ...(runId === "" ? { unplanned: true } : {}),
+      retry: result.retry,
+      passed: result.status === "passed",
+      har: sent ? { paths: sent.paths, complete: sent.complete } : null,
+      file: testFileOf(test),
+      repeatEachIndex: test.repeatEachIndex,
+      status: result.status,
+      beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
+      // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
+      workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
+      // And its end on the same clock, with the worker slot that ran it: the windows A11 joins on.
+      workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+      parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
+      endMs: now,
+    };
+    const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
+    try {
+      writeFileSync(path.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      // No record is no member: Peeps reads that test as not recorded, and runs it.
+      console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
+    }
+  }
+
   private testEnded(test: TestCase, result: TestResult, now: number): void {
     // Before anything else: a test Peeps didn't plan was recorded too.
     const footprint = this.plan.footprints
@@ -300,6 +333,9 @@ export default class PeepsCiReporter implements Reporter {
         )
       : undefined;
     const entry = this.entryFor(test);
+    // An attempt Peeps never planned (a setup project, an unmatched or run-time test) still ran
+    // against the app: its window lets A11 check what it left running (Fable B2).
+    if (!entry && this.plan.evidence) this.recordWindow(test, result, now, "");
     if (!entry) {
       // An attached run Peeps never planned has said so once already; it reports nothing.
       if (this.attachDir && this.batches.length === 0) return;
@@ -314,33 +350,9 @@ export default class PeepsCiReporter implements Reporter {
           hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false,
         })
       : undefined;
-    if (this.plan.evidence) {
-      const record = {
-        testId: test.id,
-        runId: entry.runId,
-        retry: result.retry,
-        passed: result.status === "passed",
-        har: sent ? { paths: sent.paths, complete: sent.complete } : null,
-        file: testFileOf(test),
-        repeatEachIndex: test.repeatEachIndex,
-        status: result.status,
-        beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
-        // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
-        workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
-        // And its end on the same clock, with the worker slot that ran it: the windows A11 joins on.
-        workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
-        parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
-        endMs: now,
-      };
-      const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
-      try {
-        writeFileSync(path.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 0o600, flag: "wx" });
-      } catch (error) {
-        // No record is no member: Peeps reads that test as not recorded, and runs it.
-        console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
-      }
-    }
+    if (this.plan.evidence) this.recordWindow(test, result, now, entry.runId, sent);
     const narrowed = this.plan.narrowed === true;
+
     const outcome = narrowed ? narrowedOutcome(test, result) : null;
     const error = outcome ? outcome.error : result.errors[0];
     this.enqueue(entry, {

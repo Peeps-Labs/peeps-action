@@ -198,3 +198,40 @@ test("the plan key joins project, path and title path with NUL, and reporter.ts 
   const { readFile } = await import("node:fs/promises");
   assert.equal((await readFile(path.join(__dirname, "../src/reporter.ts"))).includes(0), false);
 });
+
+// Fable B2: an attempt Peeps didn't plan (a setup project, an unmatched or run-time test) still
+// gets its window, so whatever it leaves running is checked; recording reads planned runs only.
+test("with evidence on, an attempt Peeps didn't plan still leaves its window record, marked unplanned", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const evidence = path.join(dir, "evidence");
+  const { mkdir, readdir, readFile } = await import("node:fs/promises");
+  await mkdir(evidence);
+  const plan: PlanFile = {
+    peepsUrl: "https://peeps.test",
+    rootDir: "e2e",
+    runs: [{ runId: "run-1", path: "e2e/other.spec.ts", titlePath: "something else", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+    evidence: { dir: evidence },
+  };
+  const planFile = path.join(dir, "plan.json");
+  await writeFile(planFile, JSON.stringify(plan));
+  process.env.PEEPS_PLAN_FILE = planFile;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    delete process.env.PEEPS_PLAN_FILE;
+  });
+  const reporter = new PeepsCiReporter();
+  const rootDir = path.join(dir, "e2e");
+  reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
+  const spec = { ...fakeTest(rootDir, 0), id: "unplanned-1" } as unknown as TestCase;
+  reporter.onTestBegin(spec, fakeResult(0, "passed"));
+  reporter.onTestEnd(spec, fakeResult(0, "passed"));
+  await reporter.onEnd();
+  const files = (await readdir(evidence)).filter((f) => f.startsWith("att-"));
+  assert.equal(files.length, 1);
+  const record = JSON.parse(await readFile(path.join(evidence, files[0]!), "utf8"));
+  assert.deepEqual([record.testId, record.runId, record.unplanned, record.parallelIndex], ["unplanned-1", "", true, 0]);
+  assert.ok(typeof record.workerStartMs === "number" && typeof record.workerEndMs === "number");
+});
