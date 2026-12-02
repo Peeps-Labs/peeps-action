@@ -11,6 +11,7 @@ import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
 import { fromWire, type WireFingerprint } from "../evidence/fingerprint/wire";
 import { toWire } from "../evidence/fingerprint/wire";
 import { readTestSources } from "../footprint/test-trace";
+import { projectResetPath } from "../evidence/server/contract";
 import { scan } from "./scan";
 import type { FileChange } from "./types";
 
@@ -30,7 +31,8 @@ type Input =
       /** The fingerprint already taken, as the action wrote it. */
       fingerprintFile: string;
       suite?: { config: string | null; specs: string[]; globalSetups: string[] };
-    };
+    }
+  | { kind: "resetRoute"; root: string; specs: string[] };
 
 const SKIPPED = new Set(["node_modules", ".git", ".next", ".nuxt", ".turbo", ".cache", "dist", "build", "out", "coverage"]);
 
@@ -59,6 +61,15 @@ if (input.kind === "fingerprint") {
   // The tracked tree only: an untracked file the run left behind is no part of what was tested.
   const files = input.files ?? listFiles(input.root, () => {});
   process.stdout.write(JSON.stringify(testBoundsWithRoutes({ files, read, specs: input.specs, appRoots: input.appRoots, globalSetups: input.globalSetups, config: input.config, hooksUnread: input.hooksUnread })));
+} else if (input.kind === "resetRoute") {
+  const readOrNull = (file: string) => {
+    try {
+      return read(file);
+    } catch {
+      return null;
+    }
+  };
+  process.stdout.write(JSON.stringify({ resetPath: projectResetPath(input.specs, readOrNull) }));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

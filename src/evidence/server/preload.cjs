@@ -18,9 +18,12 @@
 const PROBE_HEADER = "x-peeps-probe";
 const REQUEST_LOG_CAP = 50000;
 const dir = process.env.PEEPS_SERVER_COVERAGE;
+// PQA-3201 A11: a targeted run sets no NODE_V8_COVERAGE, so the preload logs requests only:
+// no coverage is taken, and no `taken-` marker is written.
+const requestsOnly = dir !== undefined && process.env.NODE_V8_COVERAGE === undefined;
 // The main thread only: a worker shares the pid, and its take must not vouch for the main
 // thread's. V8 writes a worker's own coverage when it ends.
-if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads").isMainThread) {
+if (dir && (process.env.NODE_V8_COVERAGE === dir || requestsOnly) && require("node:worker_threads").isMainThread) {
   const fs = require("node:fs");
   const path = require("node:path");
   const v8 = require("node:v8");
@@ -33,7 +36,7 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
   };
   let taken = false;
   const take = () => {
-    if (taken) return;
+    if (taken || requestsOnly) return;
     taken = true;
     try {
       // An app that stopped coverage itself makes a take write nothing, silently: only a

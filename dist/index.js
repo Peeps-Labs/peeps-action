@@ -338,9 +338,9 @@ function runnerHeaders(env = process.env) {
   return headers;
 }
 var PeepsHttpError = class extends Error {
-  constructor(path25, status, body) {
-    super(`Peeps ${path25} \u2192 ${status}: ${body.slice(0, 500)}`);
-    this.path = path25;
+  constructor(path26, status, body) {
+    super(`Peeps ${path26} \u2192 ${status}: ${body.slice(0, 500)}`);
+    this.path = path26;
     this.status = status;
     this.body = body;
     this.name = "PeepsHttpError";
@@ -407,11 +407,11 @@ var PeepsClient = class {
     );
   }
   /** Raw upload (artifacts). Retries transient failures a couple of times. */
-  async postBytes(path25, bytes) {
+  async postBytes(path26, bytes) {
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await fetch(`${this.env.peepsUrl}${path25}`, {
+        const response = await fetch(`${this.env.peepsUrl}${path26}`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${await this.token()}`,
@@ -426,9 +426,9 @@ var PeepsClient = class {
         if (response.ok) return;
         const text2 = await response.text();
         if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          throw new Error(`Peeps ${path25} \u2192 ${response.status}: ${text2.slice(0, 300)}`);
+          throw new Error(`Peeps ${path26} \u2192 ${response.status}: ${text2.slice(0, 300)}`);
         }
-        lastError = new Error(`Peeps ${path25} \u2192 ${response.status}`);
+        lastError = new Error(`Peeps ${path26} \u2192 ${response.status}`);
       } catch (error) {
         lastError = error;
       }
@@ -437,8 +437,8 @@ var PeepsClient = class {
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
   /** GET that treats 204 as "nothing" (long-poll idle) instead of an error. */
-  async getOrNull(path25) {
-    const response = await fetch(`${this.env.peepsUrl}${path25}`, {
+  async getOrNull(path26) {
+    const response = await fetch(`${this.env.peepsUrl}${path26}`, {
       headers: {
         Authorization: `Bearer ${await this.token()}`,
         Accept: "application/json",
@@ -450,12 +450,12 @@ var PeepsClient = class {
     if (response.status === 204) return null;
     const text2 = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path25, response.status, text2);
+      throw new PeepsHttpError(path26, response.status, text2);
     }
     return JSON.parse(text2);
   }
-  async get(path25, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path25}`, {
+  async get(path26, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path26}`, {
       headers: {
         Authorization: `Bearer ${await this.token()}`,
         Accept: "application/json",
@@ -466,12 +466,12 @@ var PeepsClient = class {
     });
     const text2 = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path25, response.status, text2);
+      throw new PeepsHttpError(path26, response.status, text2);
     }
     return JSON.parse(text2);
   }
-  async post(path25, body) {
-    const response = await fetch(`${this.env.peepsUrl}${path25}`, {
+  async post(path26, body) {
+    const response = await fetch(`${this.env.peepsUrl}${path26}`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${await this.token()}`,
@@ -484,7 +484,7 @@ var PeepsClient = class {
     });
     const text2 = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path25, response.status, text2);
+      throw new PeepsHttpError(path26, response.status, text2);
     }
     return text2 ? JSON.parse(text2) : {};
   }
@@ -657,7 +657,7 @@ return { default: withEvidence };
 // src/report.ts
 var import_promises10 = require("node:fs/promises");
 var import_node_os4 = require("node:os");
-var import_node_path16 = __toESM(require("node:path"));
+var import_node_path17 = __toESM(require("node:path"));
 
 // src/narrow.ts
 var MAX_GREP_BYTES = 64 * 1024;
@@ -1195,8 +1195,8 @@ function tokenOf(key, plain) {
 function identityToken(key, identity2) {
   return `test:${keyedId(key, "test", JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]))}`;
 }
-function pathToken(key, path25) {
-  return `route:${encodePath(key, path25)}`;
+function pathToken(key, path26) {
+  return `route:${encodePath(key, path26)}`;
 }
 function segmentsOf(route) {
   return route.split("/").map((raw) => raw.split(";", 1)[0]).filter((segment) => segment !== "").map((segment) => {
@@ -1217,8 +1217,8 @@ function encodeMatcher(key, route) {
   });
   return `/${out.join("/")}`;
 }
-function encodePath(key, path25) {
-  const out = segmentsOf(path25).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
+function encodePath(key, path26) {
+  const out = segmentsOf(path26).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
   return `/${out.join("/")}`;
 }
 function evidenceTokens(key, evidence) {
@@ -1396,20 +1396,20 @@ var MAX_BLOB_BYTES = 8 * 1024 * 1024;
 var MAX_MEMBERS = 16e3;
 var PROTOCOL_VERSION = 2;
 function peepsTransport(peepsUrl, token) {
-  const send = async (path25, body, contentType, timeoutMs) => {
-    const response = await fetch(`${peepsUrl}${path25}`, {
+  const send = async (path26, body, contentType, timeoutMs) => {
+    const response = await fetch(`${peepsUrl}${path26}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${await token()}`, "Content-Type": contentType, Accept: "application/json", "User-Agent": "peeps-action/0.1" },
       body,
       signal: AbortSignal.timeout(timeoutMs)
     });
     const text2 = await response.text();
-    if (!response.ok) throw new Error(`Peeps ${path25.split("?")[0]} \u2192 ${response.status}`);
+    if (!response.ok) throw new Error(`Peeps ${path26.split("?")[0]} \u2192 ${response.status}`);
     return text2 ? JSON.parse(text2) : {};
   };
   return {
-    postBytes: (path25, bytes, timeoutMs) => send(path25, new Uint8Array(bytes), "application/octet-stream", timeoutMs),
-    postJson: (path25, body, timeoutMs) => send(path25, JSON.stringify(body), "application/json", timeoutMs)
+    postBytes: (path26, bytes, timeoutMs) => send(path26, new Uint8Array(bytes), "application/octet-stream", timeoutMs),
+    postJson: (path26, body, timeoutMs) => send(path26, JSON.stringify(body), "application/json", timeoutMs)
   };
 }
 var say = (message) => console.log(`[peeps] ${message}`);
@@ -1488,6 +1488,9 @@ async function scannerEnrich(nextDir, sourcePrefix, fingerprint, extras) {
   }
 }
 var say2 = (line) => console.log(`[peeps] ${line}`);
+function statesOf(routes) {
+  return new Map((routes.states ?? []).map(({ route, stores, guards }) => [route, { stores, guards }]));
+}
 async function prepareImpact(input2, log = say2) {
   const asked = input2.collect.filter((c) => c.fingerprint);
   if (asked.length === 0) return null;
@@ -1543,6 +1546,8 @@ async function prepareImpact(input2, log = say2) {
       log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
       if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
       if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: those reads aren't bound`);
+      if (enriched.states === null) log("route states: none read, route mode is refused");
+      else if (enriched.states) log(`route states: ${enriched.states.length} route(s), ${enriched.states.filter((s2) => s2.stores.length > 0).length} with stores, ${enriched.states.filter((s2) => s2.guards.length > 0).length} with guards, ${enriched.statesMs} ms`);
       if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic.length} file(s), such as ${enriched.harness.dynamic[0]}: those reads aren't bound`);
     }
   }
@@ -1555,9 +1560,11 @@ async function prepareImpact(input2, log = say2) {
   const projects = [];
   for (const collect of asked) {
     let blob = fingerprintRecording(fingerprint, collect.key);
+    const harness = harnessInput ? harnessDigests(collect.key, harnessInput) : null;
     const codecVersion = Math.min(collect.codecVersion, writer);
-    if (closures && enriched && harnessInput && input2.states && codecVersion >= 3) {
-      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: input2.states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
+    const states = input2.states ?? (enriched?.states ? () => statesOf(enriched) : void 0);
+    if (closures && enriched && harness && states && codecVersion >= 3) {
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness, extraEntities: enriched.traceOnly });
       try {
         if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
         else if ((0, import_node_zlib2.gzipSync)(encodePayload(v3, codecVersion, writer)).length <= MAX_BLOB_BYTES) blob = v3;
@@ -1567,15 +1574,15 @@ async function prepareImpact(input2, log = say2) {
       }
     }
     const receipt = await uploadFingerprint(input2.transport, { blob, projectId: collect.projectId, base, leg: input2.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
-    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
+    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt, harness });
   }
-  return projects.length > 0 ? { fingerprint, projects } : null;
+  return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null } : null;
 }
 
 // src/reach/match.ts
-function surfaceMeetsPath(surface, path25) {
+function surfaceMeetsPath(surface, path26) {
   const want = segments(surface);
-  const have = segments(path25);
+  const have = segments(path26);
   if (want.includes(MANY)) return manyMeet(want, have);
   for (let i = 0; i < want.length; i++) {
     const segment = want[i];
@@ -1589,8 +1596,8 @@ function surfaceMeetsPath(surface, path25) {
   }
   return want.length === have.length;
 }
-function segments(path25) {
-  return path25.split("/").map((segment) => segment.split(";")[0]).filter((segment) => segment !== "");
+function segments(path26) {
+  return path26.split("/").map((segment) => segment.split(";")[0]).filter((segment) => segment !== "");
 }
 function readable(segment) {
   try {
@@ -1676,8 +1683,8 @@ function surfaceMeetsFetched(surface, fetched) {
 var ATTRIBUTION_BUDGET = 5e5;
 var NEXT_DATA = /^\/_next\/data\/([^/]+)\/(.*)\.json$/;
 var METADATA = /^\/(?:favicon\.ico|robots\.txt|sitemap(?:-\d+)?\.xml|manifest\.(?:json|webmanifest)|(?:apple-)?icon[^/]*\.(?:png|jpe?g|ico|svg)|(?:opengraph|twitter)-image[^/]*\.(?:png|jpe?g|gif))$/;
-function normalisePath(path25) {
-  const [bare, query] = path25.split("?", 2);
+function normalisePath(path26) {
+  const [bare, query] = path26.split("?", 2);
   const p = bare.length > 1 ? bare.replace(/\/+$/, "") : bare;
   if (p.endsWith("/_next/image") && query !== void 0) {
     const url = new URLSearchParams(query).get("url");
@@ -1700,21 +1707,21 @@ function attribute(input2) {
   const base = input2.basePath && input2.basePath !== "/" ? input2.basePath.replace(/\/+$/, "") : "";
   const knownRoute = (page) => input2.routes.find((r) => surfaceMeetsFetched(r, page));
   const pageOf = (raw) => {
-    let path25 = normalisePath(raw);
-    if (base && (path25 === base || path25.startsWith(`${base}/`))) path25 = path25.slice(base.length) || "/";
-    if (path25.startsWith("/_next/image?url=")) {
-      const inner = normalisePath(path25.slice("/_next/image?url=".length));
+    let path26 = normalisePath(raw);
+    if (base && (path26 === base || path26.startsWith(`${base}/`))) path26 = path26.slice(base.length) || "/";
+    if (path26.startsWith("/_next/image?url=")) {
+      const inner = normalisePath(path26.slice("/_next/image?url=".length));
       return inner.startsWith("/_next/image") ? null : pageOf(inner);
     }
-    if (path25 === "/_next/image" || path25.startsWith("/_next/static/") || input2.staticAssets.has(path25) || input2.publicFiles?.has(path25)) return "static";
-    if (METADATA.test(path25) && !knownRoute(path25)) return "static";
-    const data = NEXT_DATA.exec(path25);
+    if (path26 === "/_next/image" || path26.startsWith("/_next/static/") || input2.staticAssets.has(path26) || input2.publicFiles?.has(path26)) return "static";
+    if (METADATA.test(path26) && !knownRoute(path26)) return "static";
+    const data = NEXT_DATA.exec(path26);
     if (data) return data[1] === input2.buildId ? data[2] === "index" ? "/" : `/${data[2]}` : null;
-    if (path25 === "/_next" || path25.startsWith("/_next/")) return null;
-    return path25;
+    if (path26 === "/_next" || path26.startsWith("/_next/")) return null;
+    return path26;
   };
   const covers = (bound, page) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
-  const key = (method, path25) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path25)}`;
+  const key = (method, path26) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path26)}`;
   const invocations = [];
   for (const invocation of input2.invocations) {
     if (stopped) break;
@@ -1795,7 +1802,7 @@ function attributionInputOf(gathered) {
   };
 }
 function attributionLines(result, routes = []) {
-  const shown = (path25) => routes.find((r) => surfaceMeetsFetched(r, path25)) ?? path25.split("/").map((seg) => /\d|^.{25,}$/.test(seg) ? ":id" : seg).join("/");
+  const shown = (path26) => routes.find((r) => surfaceMeetsFetched(r, path26)) ?? path26.split("/").map((seg) => /\d|^.{25,}$/.test(seg) ? ":id" : seg).join("/");
   const lines = result.invocations.map((invocation, i) => `invocation ${i + 1}: excess ${invocation.excess.length > 0 ? invocation.excess.join(", ") : "none"}, served unexplained: ${invocation.servedUnexplained ? "yes" : "no"}`);
   const { cause, run, route } = result.qualification;
   lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${shown(route)}` : ""}`);
@@ -2527,7 +2534,7 @@ async function runInvocation(app, options, tests) {
     stdio: ["ignore", "inherit", "inherit"],
     env: {
       ...env,
-      NODE_V8_COVERAGE: options.dir,
+      ...options.coverage === false ? {} : { NODE_V8_COVERAGE: options.dir },
       PEEPS_SERVER_COVERAGE: options.dir,
       NODE_OPTIONS: `${app.env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(options.preload)}`.trim()
     }
@@ -2818,8 +2825,178 @@ async function recordServer(input2) {
   return { exitCode, server: { ambient, byTest, invocations } };
 }
 
-// src/reach/index.ts
+// src/evidence/server/isolation.ts
+var ordered = (set) => ISOLATION_FLAGS.filter((flag2) => set.has(flag2));
+function attemptIsolation(attempts, log, options) {
+  const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const usable = options.workers === 1 && log.state === "ok" && options.resetPath !== null;
+  if (!usable) return ran.map(({ testId, retry, repeatEachIndex }) => ({ testId, retry, repeatEachIndex, flags: [] }));
+  ran.forEach((a, i) => {
+    const next = ran[i + 1];
+    if (next && a.endMs > next.beginMs) ran[i] = { ...a, endMs: next.beginMs };
+  });
+  const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
+  const inWindow = (a) => lines.filter((l) => l.startMs >= a.beginMs && l.startMs <= a.endMs);
+  const isReset = (l) => l !== void 0 && l.method === "POST" && l.path === options.resetPath && l.status === 200;
+  const first = (own) => {
+    const head = own.find((l) => !own.some((m) => m.startMs < l.startMs || m.startMs === l.startMs && m.pid === l.pid && m.seq < l.seq));
+    if (!head) return void 0;
+    return own.some((m) => m !== head && m.startMs === head.startMs && m.pid !== head.pid) ? void 0 : head;
+  };
+  return ran.map((a, index) => {
+    const own = inWindow(a);
+    const next = ran[index + 1];
+    const nextOwn = next ? inWindow(next) : [];
+    const nextFirst = first(nextOwn);
+    const boundary = next ? isReset(nextFirst) ? nextFirst.startMs : next.beginMs : Number.POSITIVE_INFINITY;
+    const flags = /* @__PURE__ */ new Set();
+    if (isReset(first(own))) flags.add("reset_first");
+    if (!lines.some((l) => l.startMs > a.endMs && l.startMs < boundary)) flags.add("teardown_verified");
+    const drained = own.every((l) => l.endMs !== null && l.endMs <= boundary || options.confined?.(l) === true);
+    if (drained) flags.add("work_drained");
+    if (!ran.some((b) => b !== a && b.beginMs < a.endMs && a.beginMs < b.endMs)) flags.add("non_overlapping");
+    return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
+  });
+}
+function isolationNeeded(run) {
+  return run.codecVersion >= 3 && run.appGiven && run.targeted && !run.ranFullSuite;
+}
+function windowsOf(records) {
+  const out = [];
+  for (const r of records) {
+    const begin = typeof r.workerStartMs === "number" ? r.workerStartMs : r.beginMs;
+    if (typeof begin !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: begin, endMs: r.endMs, status: r.status });
+  }
+  return out;
+}
+function routeMeetsPath(route, path26) {
+  return surfaceMeetsPath(route.replace(/^route:/, ""), path26);
+}
+function confinedBy(states) {
+  if (!states) return () => false;
+  return (line) => {
+    const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:")));
+  };
+}
+
+// src/evidence/server/reset-route.ts
 var import_node_path15 = __toESM(require("node:path"));
+var BUDGET_MS2 = 1e4;
+async function workspaceResetPath(workspace, specs, options = {}) {
+  const answer = await runBundled(
+    options.scanner ?? import_node_path15.default.join(__dirname, "reach.js"),
+    { kind: "resetRoute", root: workspace, specs },
+    options.budgetMs ?? BUDGET_MS2
+  ).catch(() => null);
+  return answer && answer !== "timeout" && typeof answer.resetPath === "string" ? answer.resetPath : null;
+}
+
+// src/three-sets.ts
+var import_node_crypto6 = require("node:crypto");
+var THREE_SETS_LIMITS = {
+  identities: 2e4,
+  path: 600,
+  titlePath: 2e3,
+  project: 200,
+  repeat: 1e3,
+  retries: 100
+};
+var TITLE_SEPARATOR = " \u203A ";
+var identityKey = (identity2) => JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]);
+var repoPath = (rootDir, file) => {
+  const trimmed = rootDir.trim();
+  const root = trimmed === "" || trimmed === "." || trimmed === "./" ? "" : trimmed.replace(/^\.\//, "").replace(/\/+$/, "");
+  const rel = file.replace(/^\.\//, "");
+  return root === "" ? rel : `${root}/${rel}`;
+};
+function inventoryOf(list, rootDir) {
+  const out = [];
+  const walk3 = (suite, titles, isFile) => {
+    const here = isFile ? titles : [...titles, suite.title];
+    for (const spec of suite.specs ?? []) {
+      const seen = /* @__PURE__ */ new Map();
+      for (const t of spec.tests ?? []) {
+        const project = t.projectName ?? "";
+        const repeat = seen.get(project) ?? 0;
+        seen.set(project, repeat + 1);
+        out.push({ path: repoPath(rootDir, spec.file), titlePath: [...here, spec.title], project, repeat });
+      }
+    }
+    for (const child of suite.suites ?? []) walk3(child, here, false);
+  };
+  for (const suite of list.suites) walk3(suite, [], true);
+  return out;
+}
+var fits = (identity2) => identity2.path.length >= 1 && identity2.path.length <= THREE_SETS_LIMITS.path && identity2.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && identity2.project.length <= THREE_SETS_LIMITS.project && Number.isInteger(identity2.repeat) && identity2.repeat >= 0 && identity2.repeat <= THREE_SETS_LIMITS.repeat && (!("retries" in identity2) || identity2.retries >= 0 && identity2.retries <= THREE_SETS_LIMITS.retries);
+function bounded(identities) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const identity2 of identities) if (!byKey.has(identityKey(identity2))) byKey.set(identityKey(identity2), identity2);
+  const unique = [...byKey.values()];
+  if (unique.length > THREE_SETS_LIMITS.identities || !unique.every(fits)) return null;
+  return unique;
+}
+function forBatch(identities, batches) {
+  const owner = /* @__PURE__ */ new Map();
+  for (const batch of batches) {
+    for (const t of batch.tests) {
+      const key = JSON.stringify([t.path, t.titlePath, t.pwProject]);
+      owner.set(key, [...owner.get(key) ?? [], batch.batchId]);
+    }
+  }
+  const out = new Map(batches.map((b) => [b.batchId, []]));
+  for (const identity2 of identities) {
+    const owners = owner.get(JSON.stringify([identity2.path, identity2.titlePath.join(TITLE_SEPARATOR), identity2.project])) ?? batches.slice(0, 1).map((b) => b.batchId);
+    for (const id of owners) out.get(id).push(identity2);
+  }
+  return out;
+}
+function mergeSets(parts) {
+  if (parts.length === 0 || parts.some((part) => !Array.isArray(part))) return null;
+  const byKey = /* @__PURE__ */ new Map();
+  for (const part of parts) for (const identity2 of part) byKey.set(identityKey(identity2), identity2);
+  return bounded([...byKey.values()]);
+}
+function completionFields(batches, sets) {
+  const effective = sets.effective ? forBatch(sets.effective, batches) : null;
+  const terminals = sets.terminals ? forBatch(sets.terminals, batches) : null;
+  const isolation = sets.isolation ? forBatch(sets.isolation, batches) : null;
+  return new Map(
+    batches.map((b) => [
+      b.batchId,
+      {
+        ...effective ? { effective: effective.get(b.batchId) } : {},
+        ...terminals ? { terminals: terminals.get(b.batchId) } : {},
+        ...isolation ? { isolation: isolation.get(b.batchId) } : {}
+      }
+    ])
+  );
+}
+function filterOf(config) {
+  return config.shard && config.shard.total > 1 ? ["shard"] : [];
+}
+function legOf(input2) {
+  const harness = input2.harness;
+  if (!harness || harness.length === 0 || harness.some((p) => p.digests === null)) return null;
+  const digests = [...harness].sort((a, b) => a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0).map((p) => [p.projectId, [...p.digests].map((d) => `${d.component}=${d.digest ?? ""}`).sort()]);
+  const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
+  const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
+  return (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard])).digest("hex");
+}
+function legHarnessOf(asked, prepared) {
+  if (!prepared) return null;
+  return asked.map(({ projectId }) => ({ projectId, digests: prepared.find((p) => p.projectId === projectId)?.harness ?? null }));
+}
+function announceSetsOf(input2) {
+  if (input2.codecVersion < 3 || !input2.whole) return {};
+  const inventory = bounded(inventoryOf(input2.whole, input2.rootDir));
+  if (!inventory) return {};
+  return { inventory, filter: filterOf(input2.list.config), ...input2.leg ? { leg: input2.leg } : {} };
+}
+
+// src/reach/index.ts
+var import_node_path16 = __toESM(require("node:path"));
 
 // src/reach/checkout.ts
 async function readCheckout(repository, sha) {
@@ -2955,7 +3132,7 @@ async function computeReach(env, input2, options = {}) {
     const remaining = budgetMs - (Date.now() - started);
     if (remaining <= 0) return widened("timeout", checkout.base, changedFiles);
     const answer = await runBundled(
-      options.scanner ?? import_node_path15.default.join(__dirname, "reach.js"),
+      options.scanner ?? import_node_path16.default.join(__dirname, "reach.js"),
       { root: checkout.root, files, changes: checkout.changes, specFiles: input2.specFiles, base: checkout.base, deadlineMs: remaining },
       remaining
     );
@@ -3024,7 +3201,7 @@ async function negotiateTargetedRuns(env, peeps, log = addMask) {
 var MAX_UPLOAD_BYTES = 128 * 1024 * 1024;
 var NARROWED_DEFAULT_RETRIES = 1;
 function plannedTestsOf(list, rootDir) {
-  return listedTestsOf(list, rootDir).map(({ path: path25, titlePath, pwProject }) => ({ path: path25, titlePath, pwProject }));
+  return listedTestsOf(list, rootDir).map(({ path: path26, titlePath, pwProject }) => ({ path: path26, titlePath, pwProject }));
 }
 function listedTestsOf(list, rootDir) {
   const out = [];
@@ -3050,7 +3227,7 @@ function listedTestsOf(list, rootDir) {
   return out;
 }
 function harnessJobOf(env, list, rootDirAbs, specFiles) {
-  const abs = (file) => import_node_path16.default.resolve(rootDirAbs, file);
+  const abs = (file) => import_node_path17.default.resolve(rootDirAbs, file);
   const projects = list.config.projects ?? [];
   const hooks = list.config.globalSetups && list.config.globalTeardowns ? [...list.config.globalSetups, ...list.config.globalTeardowns] : null;
   return {
@@ -3060,7 +3237,7 @@ function harnessJobOf(env, list, rootDirAbs, specFiles) {
     // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
     suite: {
       config: list.config.configFile ? abs(list.config.configFile) : null,
-      specs: specFiles.map((file) => import_node_path16.default.resolve(env.workspace, file)),
+      specs: specFiles.map((file) => import_node_path17.default.resolve(env.workspace, file)),
       globalSetups: (hooks ?? [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat()).map(abs)
     },
     hooksUnreadable: hooks === null,
@@ -3074,24 +3251,21 @@ async function runReport(env, peeps) {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
-  const rootDir = import_node_path16.default.relative(env.workspace, rootDirAbs).split(import_node_path16.default.sep).join("/") || ".";
+  const rootDir = import_node_path17.default.relative(env.workspace, rootDirAbs).split(import_node_path17.default.sep).join("/") || ".";
   const tests = plannedTestsOf(list, rootDir);
   console.log(`[peeps] report: ${tests.length} tests at ${env.sha.slice(0, 7)} (${env.ref ?? "?"})`);
   const jobUrl = env.runUrl;
   const files = await specFilePayload(env, list);
-  const specFiles = specFilesOf(list).map((file) => import_node_path16.default.relative(env.workspace, import_node_path16.default.join(rootDirAbs, file)).split(import_node_path16.default.sep).join("/"));
+  const specFiles = specFilesOf(list).map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.join(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
   const started = Date.now();
   const negotiated = await negotiateTargetedRuns(env, peeps);
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
-  const announce = {
-    sha: env.sha,
-    jobUrl,
-    baseUrl: process.env.BASE_URL ?? null,
-    tests,
-    files,
-    ...announceFieldsOf(negotiated)
-  };
+  const codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
+  const sharded = filterOf(list.config).length > 0;
+  const whole = codecVersion < 3 ? null : sharded ? await wholeList(env) : list;
+  const setsFields = announceSetsOf({ codecVersion, list, whole, rootDir, leg: null });
+  if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
   let fingerprinted;
   const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
   const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list, fingerprintRead) : void 0;
@@ -3107,6 +3281,19 @@ async function runReport(env, peeps) {
       harness: harnessJobOf(env, list, rootDirAbs, specFiles)
     }) : null;
     fingerprinted();
+    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard, harness: legHarnessOf(negotiated.collect ?? [], impact?.projects ?? null) });
+    if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
+    const announce = {
+      sha: env.sha,
+      jobUrl,
+      baseUrl: process.env.BASE_URL ?? null,
+      tests,
+      files,
+      ...announceFieldsOf(negotiated),
+      ...setsFields,
+      // The leg goes only with the inventory, as `announceSetsOf` says.
+      ...setsFields.inventory && leg ? { leg } : {}
+    };
     let reach = computed;
     let response;
     try {
@@ -3135,45 +3322,47 @@ async function runReport(env, peeps) {
     );
     for (const u of unmatched.slice(0, 10)) console.log(`[peeps]   unknown: ${u.path} \u203A ${u.titlePath}`);
     const batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
+    const sets = codecVersion >= 3 ? response.batches.map((b) => ({ batchId: b.batchId, tests: [...b.runs, ...b.unmatched] })) : void 0;
     let footprints;
     if (negotiated.protocol && response.batches.some((b) => b.collectFootprints === true)) {
-      const globalSetups = [list.config.globalSetup ?? []].flat().map((file) => import_node_path16.default.relative(env.workspace, import_node_path16.default.resolve(rootDirAbs, file)).split(import_node_path16.default.sep).join("/"));
+      const globalSetups = [list.config.globalSetup ?? []].flat().map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.resolve(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
       const sources = await workspaceTestSources(env.workspace, specFiles, globalSetups);
       for (const { file, why } of sources.reasons.slice(0, 5)) console.log(`[peeps] not recording footprints: ${file}: ${why}`);
       if (sources.reasons.length > 0) console.log("[peeps] so every test here reads unknown, and always runs");
       footprints = { origins: response.batches.flatMap((b) => b.footprintOrigins ?? []), hiddenRequests: sources.hiddenRequests, record: sources.reasons.length === 0 };
     }
     if (!answeredNarrowed(response)) {
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     const listed = listedTestsOf(list, rootDir);
     const reporterRuns = withReporterTitles(runs, listed);
     if (!isNarrowed(response)) {
       console.log("[peeps] not narrowing, running the full suite: Peeps did not narrow every project's batch");
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     const selected = [...runs, ...unmatched];
     if (selected.length === 0) {
       console.log("[peeps] narrowed to 0 test(s) for this pull request");
-      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 });
+      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
       return;
     }
-    const grep = await verifiedGrep(env, selected, listed, rootDir);
+    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded);
     if (grep === null) {
-      await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
       return;
     }
     console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
-    await executeAndReport(env, peeps, { ...recording, rootDir, runs: reporterRuns, batches, selection: { files: [], grep }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length } });
+    const workers = typeof list.config.workers === "number" ? list.config.workers : null;
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null } });
   } finally {
     fingerprinted();
     await earlyAmbient;
   }
 }
 var named = (tests) => tests.slice(0, 10).map((test) => `${test.path} \u203A ${test.titlePath}`).join("; ");
-async function verifiedGrep(env, selected, listed, rootDir) {
+async function verifiedGrep(env, selected, listed, rootDir, unshard = false) {
   const fallBack = (why) => {
     console.log(`[peeps] not narrowing, running the full suite: ${why}`);
     return null;
@@ -3187,7 +3376,7 @@ async function verifiedGrep(env, selected, listed, rootDir) {
   if (bytes > MAX_GREP_BYTES) return fallBack(`its grep is ${bytes} bytes, over the limit of ${MAX_GREP_BYTES}`);
   let found;
   try {
-    found = listedTestsOf(await listTests(env, ["--grep", grep, "--no-deps"]), rootDir);
+    found = listedTestsOf(await listTests(env, [...unshard ? [UNSHARD] : [], "--grep", grep, "--no-deps"]), rootDir);
   } catch (error) {
     const why = error.stderr || String(error);
     return fallBack(`Playwright could not list the grep's tests: ${why.slice(0, 500)}`);
@@ -3197,53 +3386,79 @@ async function verifiedGrep(env, selected, listed, rootDir) {
   if (extra.length > 0) return fallBack(`${extra.length} other test(s) also selected by its grep: ${named(extra)}`);
   return grep;
 }
-async function completeBatches(peeps, batches, executed) {
+async function completeBatches(peeps, batches, executed, sets) {
   for (const b of batches) {
     try {
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false, ...executed ? { executed } : {} });
+      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false, ...executed ? { executed } : {}, ...sets ? { effective: [], terminals: [] } : {} });
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
     }
   }
 }
 async function executeAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises10.mkdtemp)(import_node_path16.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
-  const planFile = import_node_path16.default.join(scratch, "plan.json");
-  const reportDir = import_node_path16.default.join(scratch, "report");
+  const scratch = await (0, import_promises10.mkdtemp)(import_node_path17.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
+  const planFile = import_node_path17.default.join(scratch, "plan.json");
+  const reportDir = import_node_path17.default.join(scratch, "report");
   const plan = { peepsUrl: env.peepsUrl, rootDir: input2.rootDir, runs: input2.runs };
   if (input2.narrowed) plan.narrowed = true;
   if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
-  const evidence = input2.impact ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
+  const isolating = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
+  const evidence = input2.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir, ...input2.impact?.bounds ? { physical: true } : {} };
   const physical = plan.evidence?.physical === true;
+  const setsDir = input2.sets ? import_node_path17.default.join(scratch, "sets") : null;
+  if (setsDir) {
+    await (0, import_promises10.mkdir)(setsDir, { recursive: true, mode: 448 });
+    plan.sets = { dir: setsDir };
+  }
+  let isolationEntries = null;
   await (0, import_promises10.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
   try {
-    const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path16.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
+    const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path17.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
     const plan2 = input2.impact?.server;
     let server;
     const ambient = plan2?.ambient ? await plan2.ambient : null;
     const ambientFailed = plan2?.ambient !== void 0 && ambient === null;
     if (evidence && plan2 && !input2.selection && coverage !== void 0 && !ambientFailed) {
-      const blobDir = import_node_path16.default.join(scratch, "blobs");
+      const blobDir = import_node_path17.default.join(scratch, "blobs");
       const recorded = await recordServer({
         app: { ...plan2.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
         specs: plan2.specs,
-        preload: realOr(import_node_path16.default.join(__dirname, "evidence-preload.js")),
-        coverageDir: import_node_path16.default.join(scratch, "server-coverage"),
+        preload: realOr(import_node_path17.default.join(__dirname, "evidence-preload.js")),
+        coverageDir: import_node_path17.default.join(scratch, "server-coverage"),
         scripts: input2.impact.fingerprint.scripts,
         sources: new Set(input2.impact.fingerprint.files.values()),
         tracked: plan2.tracked,
         nextDir: plan2.nextDir,
         ...ambient ? { ambient: Promise.resolve(ambient) } : {},
-        runTests: (files, index) => runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path16.default.join(blobDir, `report-${index}.zip`) }, physical),
+        runTests: (files, index) => runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`) }, false, physical),
         attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null }))
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
+    } else if (isolating && evidence) {
+      const run = await runInvocation(
+        { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
+        { dir: import_node_path17.default.join(scratch, "requests"), preload: realOr(import_node_path17.default.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
+        () => runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, true)
+      );
+      exitCode = run.exitCode;
+      const requests = run.coverage?.requests;
+      const resetPath = await workspaceResetPath(env.workspace, isolating.specFiles);
+      const attempts = windowsOf(evidence.read("att-"));
+      const records = evidence.read("att-");
+      const isolation = requests ? attemptIsolation(attempts, requests, { resetPath, workers: isolating.workers, confined: confinedBy(isolating.states) }) : [];
+      const identityOf = new Map(records.flatMap((r) => r.identity ? [[r.testId, r.identity]] : []));
+      isolationEntries = isolation.flatMap((a) => {
+        const identity2 = identityOf.get(a.testId);
+        return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
+      });
+      const whole = isolation.filter((a) => a.flags.length === 4).length;
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${resetPath ? ` (reset ${resetPath})` : ", no reset route found"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}`);
     } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, physical);
+      exitCode = await runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, false, physical);
     }
     if (evidence && input2.impact) {
       await recordEvidence(env, peeps, input2.impact, evidence, { coverage: coverage !== void 0, har: input2.footprints?.record === true }, server).catch((error) => {
@@ -3253,6 +3468,7 @@ async function executeAndReport(env, peeps, input2) {
   } finally {
     await evidence?.dispose().catch((error) => console.log(`[peeps] could not remove the evidence scratch directory: ${String(error).slice(0, 300)}`));
   }
+  const completion = input2.sets ? completionFields(input2.sets, { ...await readSets(setsDir), isolation: isolationEntries }) : null;
   let reportUploaded = false;
   for (const b of input2.batches) {
     try {
@@ -3266,7 +3482,8 @@ async function executeAndReport(env, peeps, input2) {
       await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, {
         reportUploaded,
         ...input2.ranFullSuite ? { ranFullSuite: true } : {},
-        ...input2.executed ? { executed: input2.executed } : {}
+        ...input2.executed ? { executed: input2.executed } : {},
+        ...completion?.get(b.batchId) ?? {}
       });
     } catch (error) {
       console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
@@ -3278,7 +3495,7 @@ async function executeAndReport(env, peeps, input2) {
 var MAX_RECEIPTS = 16;
 async function basePathOf(nextDir) {
   try {
-    const manifest = JSON.parse(await (0, import_promises10.readFile)(import_node_path16.default.join(nextDir, "routes-manifest.json"), "utf8"));
+    const manifest = JSON.parse(await (0, import_promises10.readFile)(import_node_path17.default.join(nextDir, "routes-manifest.json"), "utf8"));
     return typeof manifest.basePath === "string" ? manifest.basePath : "";
   } catch {
     return "";
@@ -3302,7 +3519,7 @@ async function boundsBeforeTests(wanted, read) {
   return wanted ? { bounds: await read() } : void 0;
 }
 function boundsRequestOf(env, specFiles, list, files) {
-  const rel = (file) => import_node_path16.default.relative(env.workspace, file).split(import_node_path16.default.sep).join("/");
+  const rel = (file) => import_node_path17.default.relative(env.workspace, file).split(import_node_path17.default.sep).join("/");
   const appRoot = rel(env.workingDirectory);
   const hooks = [...list.config.globalSetups ?? [], ...list.config.globalTeardowns ?? []];
   return {
@@ -3320,7 +3537,7 @@ function boundsRequestOf(env, specFiles, list, files) {
 async function boundsOf(env, specFiles, list) {
   const files = await localRepository(env.workspace).then((repo) => repo.git("ls-files", "-z")).then((out) => out.split("\0").filter(Boolean)).catch(() => null);
   if (!files) return null;
-  const answer = await runBundled(import_node_path16.default.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
+  const answer = await runBundled(import_node_path17.default.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
   if (!answer || answer === "timeout") return null;
   return { byLocation: unionBounds(answer.results), routes: answer.routes, publicFiles: answer.publicFiles ?? [] };
 }
@@ -3338,14 +3555,14 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       const staticAssets = new Set([...impact.fingerprint.scripts.keys(), ...impact.fingerprint.sheets.keys()].filter((f) => f.startsWith("static/")).map((f) => `/_next/${f}`));
       let buildId = "";
       try {
-        buildId = (await (0, import_promises10.readFile)(import_node_path16.default.join(env.workingDirectory, ".next", "BUILD_ID"), "utf8")).trim();
+        buildId = (await (0, import_promises10.readFile)(import_node_path17.default.join(env.workingDirectory, ".next", "BUILD_ID"), "utf8")).trim();
       } catch {
         buildId = "";
       }
-      const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path16.default.relative(env.workspace, record.file).split(import_node_path16.default.sep).join("/")}:${record.line}`) : void 0;
+      const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path17.default.relative(env.workspace, record.file).split(import_node_path17.default.sep).join("/")}:${record.line}`) : void 0;
       const deadline = Date.now() + 5e3;
       const result = attribute({
-        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(import_node_path16.default.join(env.workingDirectory, ".next")) }),
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(import_node_path17.default.join(env.workingDirectory, ".next")) }),
         shouldStop: () => Date.now() > deadline
       });
       for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
@@ -3355,7 +3572,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
   }
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
   const pgLog = process.env.PEEPS_PG_LOG;
-  const tables = pgLog && impact.projects.some((p) => p.collect.tables) ? await collectTables(import_node_path16.default.resolve(env.workspace, pgLog)) : void 0;
+  const tables = pgLog && impact.projects.some((p) => p.collect.tables) ? await collectTables(import_node_path17.default.resolve(env.workspace, pgLog)) : void 0;
   if (tables) console.log(tables.partial.length === 0 ? `[peeps] read ${tables.keys.length} table key(s) from the Postgres log${tables.errored ? ` (${tables.errored} statement(s) that errored left out)` : ""}` : `[peeps] not recording tables: the Postgres log doesn't prove them (${tables.reasons.join(", ")})`);
   for (const project of impact.projects) {
     const runs = new Set(project.runIds);
@@ -3407,8 +3624,20 @@ function v3PartsOf(records, attributed) {
   const { cause, run } = attributed.result.qualification;
   return { bounds, producers, isolation: /* @__PURE__ */ new Map(), effects: /* @__PURE__ */ new Map(), invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
 }
-async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, physical = false) {
-  const reporterPath = import_node_path16.default.join(__dirname, "reporter.js");
+var UNSHARD = "--shard=1/1";
+function selectionArgs(selection) {
+  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, "--", ...selection.files];
+}
+async function wholeList(env) {
+  try {
+    return await listTests(env, [UNSHARD]);
+  } catch (error) {
+    console.log(`[peeps] could not list the whole suite past the config's shard: ${String(error.stderr || error).slice(0, 300)}`);
+    return null;
+  }
+}
+async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, ownsApp = false, physical = false) {
+  const reporterPath = import_node_path17.default.join(__dirname, "reporter.js");
   const reporters = invocation ? invocation.files === null ? "list" : `${reporterPath},list${invocation.blobFile ? ",blob" : ""}` : `${reporterPath},list,html`;
   const args = ["playwright", "test", `--reporter=${reporters}`];
   let capture;
@@ -3418,16 +3647,14 @@ async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {},
       ...collectFootprints ? { collectFootprints } : {},
       ...physical ? { physical } : {},
       ...coverage ? { coverage } : {},
-      ...invocation ? { ownsApp: true } : {}
+      ...invocation || ownsApp ? { ownsApp: true } : {}
     });
   } catch (error) {
     console.warn(`[peeps] screenshot/video defaults could not be applied; using the original config: ${String(error)}`);
   }
   const configPath = capture?.configPath ?? env.configPath;
   if (configPath) args.push("--config", configPath);
-  if (selection) {
-    args.push("--grep", selection.grep, "--", ...selection.files);
-  }
+  if (selection) args.push(...selectionArgs(selection));
   if (invocation) args.push(...invocation.files === null ? ["--grep", "(?!)", "--pass-with-no-tests"] : invocation.files.map(specFilter));
   try {
     return await new Promise((resolve) => {
@@ -3472,16 +3699,16 @@ function startEarlyAmbient(env, collect, list, startAfter) {
   if (!env.app || !collect.some((c) => c.coverage) || process.env.NODE_V8_COVERAGE || list.config.shard) return void 0;
   let nextDir;
   try {
-    nextDir = (0, import_node_fs7.realpathSync)(import_node_path16.default.join(env.workingDirectory, ".next"));
+    nextDir = (0, import_node_fs7.realpathSync)(import_node_path17.default.join(env.workingDirectory, ".next"));
   } catch {
     return void 0;
   }
   const app = env.app;
   return (async () => {
-    const dir = await (0, import_promises10.mkdtemp)(import_node_path16.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-ambient-"));
+    const dir = await (0, import_promises10.mkdtemp)(import_node_path17.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-ambient-"));
     return runAmbient({
       app: { ...app, cwd: env.workingDirectory, env: { ...process.env, CI: "1" } },
-      preload: realOr(import_node_path16.default.join(__dirname, "evidence-preload.js")),
+      preload: realOr(import_node_path17.default.join(__dirname, "evidence-preload.js")),
       coverageDir: dir,
       nextDir,
       startAfter,
@@ -3496,7 +3723,7 @@ function trackedFiles(dir) {
   try {
     const root = (0, import_node_fs7.realpathSync)((0, import_node_child_process5.execFileSync)("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
     const listed = (0, import_node_child_process5.execFileSync)("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-    return new Set(listed.split("\0").filter(Boolean).map((file) => import_node_path16.default.join(root, file).split(import_node_path16.default.sep).join("/")));
+    return new Set(listed.split("\0").filter(Boolean).map((file) => import_node_path17.default.join(root, file).split(import_node_path17.default.sep).join("/")));
   } catch {
     return /* @__PURE__ */ new Set();
   }
@@ -3513,15 +3740,20 @@ function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard) {
   }
   let nextDir;
   try {
-    nextDir = (0, import_node_fs7.realpathSync)(import_node_path16.default.join(env.workingDirectory, ".next"));
+    nextDir = (0, import_node_fs7.realpathSync)(import_node_path17.default.join(env.workingDirectory, ".next"));
   } catch {
     console.log("[peeps] not recording server evidence: no Next build in the working directory");
     return null;
   }
-  const specs = [...new Set(specFiles.map((file) => realOr(import_node_path16.default.resolve(rootDirAbs, file))))].sort();
+  const specs = [...new Set(specFiles.map((file) => realOr(import_node_path17.default.resolve(rootDirAbs, file))))].sort();
   console.log(`[peeps] recording server evidence: ${specs.length} test file(s) in runs of ${FILES_PER_RUN}, each run with the app to itself, after one ambient run`);
   const tracked = trackedFiles(env.workingDirectory);
   return { app: env.app, specs, nextDir, tracked: (file) => tracked.has(file) };
+}
+async function readSets(dir) {
+  const names = (await (0, import_promises10.readdir)(dir).catch(() => [])).sort();
+  const parts = async (prefix) => Promise.all(names.filter((n) => n.startsWith(`${prefix}-`)).map((n) => (0, import_promises10.readFile)(import_node_path17.default.join(dir, n), "utf8").then((text2) => JSON.parse(text2), () => null)));
+  return { effective: mergeSets(await parts("effective")), terminals: mergeSets(await parts("terminals")) };
 }
 async function mergeReports(env, blobDir, reportDir) {
   if (!(0, import_node_fs7.existsSync)(blobDir)) return;
@@ -3544,7 +3776,7 @@ async function* walk2(dir, rel = "") {
     return;
   }
   for (const entry of entries) {
-    const abs = import_node_path16.default.join(dir, entry.name);
+    const abs = import_node_path17.default.join(dir, entry.name);
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) yield* walk2(abs, relPath);
     else if (entry.isFile()) yield { abs, rel: relPath };
@@ -3573,7 +3805,7 @@ async function uploadReport(peeps, batchId, reportDir) {
 }
 
 // src/run.ts
-var import_node_path17 = __toESM(require("node:path"));
+var import_node_path18 = __toESM(require("node:path"));
 
 // src/plan.ts
 async function requestPlan(peeps, sessionId, body) {
@@ -3648,7 +3880,7 @@ async function runDispatched(env, peeps) {
   if (!env.sessionId) throw new Error("`session-id` is required in run mode (Peeps passes it)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
-  const rootDir = import_node_path17.default.relative(env.workspace, rootDirAbs).split(import_node_path17.default.sep).join("/") || ".";
+  const rootDir = import_node_path18.default.relative(env.workspace, rootDirAbs).split(import_node_path18.default.sep).join("/") || ".";
   const plan = await requestPlan(peeps, env.sessionId, {
     tests: plannedTestsOf(list, rootDir).slice(0, 2e3)
   });
@@ -3659,7 +3891,7 @@ async function runDispatched(env, peeps) {
     return;
   }
   const files = [...new Set(plan.runs.map((r) => r.path))].map(
-    (p) => import_node_path17.default.relative(env.workingDirectory, import_node_path17.default.join(env.workspace, p)).split(import_node_path17.default.sep).join("/")
+    (p) => import_node_path18.default.relative(env.workingDirectory, import_node_path18.default.join(env.workspace, p)).split(import_node_path18.default.sep).join("/")
   );
   const environment = planEnvironmentVariables(plan.environment, process.env);
   if (environment.log) console.log(environment.log);
@@ -3766,21 +3998,21 @@ var import_node_util4 = require("node:util");
 
 // src/appium.ts
 var import_node_child_process7 = require("node:child_process");
-var import_node_crypto7 = require("node:crypto");
+var import_node_crypto8 = require("node:crypto");
 var import_node_fs10 = require("node:fs");
 var import_promises12 = require("node:fs/promises");
 var import_node_os6 = require("node:os");
-var import_node_path20 = __toESM(require("node:path"));
+var import_node_path21 = __toESM(require("node:path"));
 var import_node_url3 = require("node:url");
 
 // src/appium-reporter.ts
 var import_node_fs8 = require("node:fs");
-var import_node_path18 = __toESM(require("node:path"));
+var import_node_path19 = __toESM(require("node:path"));
 var TITLE_PATH_SEPARATOR = " \u203A ";
 function repoRelative(workspace, abs) {
   const attempt = (root, file) => {
-    const rel = import_node_path18.default.relative(root, file).split(import_node_path18.default.sep).join("/");
-    return rel === "" || rel === ".." || rel.startsWith("../") || import_node_path18.default.isAbsolute(rel) ? null : rel;
+    const rel = import_node_path19.default.relative(root, file).split(import_node_path19.default.sep).join("/");
+    return rel === "" || rel === ".." || rel.startsWith("../") || import_node_path19.default.isAbsolute(rel) ? null : rel;
   };
   const direct = attempt(workspace, abs);
   if (direct !== null) return direct;
@@ -3790,7 +4022,7 @@ function repoRelative(workspace, abs) {
     return null;
   }
 }
-function identityKey(test) {
+function identityKey2(test) {
   return `${test.path}
 ${test.titlePath}`;
 }
@@ -3809,13 +4041,13 @@ var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 
 // src/pytest.ts
 var import_node_child_process6 = require("node:child_process");
-var import_node_crypto6 = require("node:crypto");
+var import_node_crypto7 = require("node:crypto");
 var import_node_fs9 = require("node:fs");
 var import_promises11 = require("node:fs/promises");
 var import_node_os5 = require("node:os");
-var import_node_path19 = __toESM(require("node:path"));
+var import_node_path20 = __toESM(require("node:path"));
 var WDIO_CONFIG = /^wdio(\..+)?\.conf\.[cm]?[jt]s$/;
-var PLUGIN_DIR = import_node_path19.default.join(__dirname, "..", "python");
+var PLUGIN_DIR = import_node_path20.default.join(__dirname, "..", "python");
 var PLUGIN = "peeps_pytest_plugin";
 var PLAYWRIGHT_CONFIG = /^playwright(\..+)?\.config\.[cm]?[jt]s$/;
 function resolveFramework(env) {
@@ -3824,7 +4056,7 @@ function resolveFramework(env) {
   if (declared != null && declared !== "auto") {
     throw new Error(`unknown framework "${declared}": use playwright, pytest, appium or auto`);
   }
-  if (env.configPath) return WDIO_CONFIG.test(import_node_path19.default.basename(env.configPath)) ? "appium" : "playwright";
+  if (env.configPath) return WDIO_CONFIG.test(import_node_path20.default.basename(env.configPath)) ? "appium" : "playwright";
   let names;
   try {
     names = (0, import_node_fs9.readdirSync)(env.workingDirectory);
@@ -3834,7 +4066,7 @@ function resolveFramework(env) {
   if (names.some((name) => PLAYWRIGHT_CONFIG.test(name))) return "playwright";
   if (names.some((name) => WDIO_CONFIG.test(name))) return "appium";
   if (names.includes("pytest.ini") || names.includes("conftest.py")) return "pytest";
-  const pyproject = import_node_path19.default.join(env.workingDirectory, "pyproject.toml");
+  const pyproject = import_node_path20.default.join(env.workingDirectory, "pyproject.toml");
   if ((0, import_node_fs9.existsSync)(pyproject) && /^\s*\[tool\.pytest(\.ini_options)?\]/m.test((0, import_node_fs9.readFileSync)(pyproject, "utf8"))) {
     return "pytest";
   }
@@ -3902,7 +4134,7 @@ function nodeIdsForRuns(planned, runs) {
 }
 function pytestEnv(extra) {
   const env = { ...process.env, CI: "1", ...extra };
-  env.PYTHONPATH = process.env.PYTHONPATH ? `${PLUGIN_DIR}${import_node_path19.default.delimiter}${process.env.PYTHONPATH}` : PLUGIN_DIR;
+  env.PYTHONPATH = process.env.PYTHONPATH ? `${PLUGIN_DIR}${import_node_path20.default.delimiter}${process.env.PYTHONPATH}` : PLUGIN_DIR;
   if (!("PEEPS_PLAN_FILE" in extra)) delete env.PEEPS_PLAN_FILE;
   if (!("PEEPS_COLLECT_OUT" in extra)) delete env.PEEPS_COLLECT_OUT;
   if (!("PEEPS_SELECT_ONLY" in extra)) delete env.PEEPS_SELECT_ONLY;
@@ -3939,8 +4171,8 @@ function configArgs(env) {
   return env.configPath ? ["-c", env.configPath] : [];
 }
 async function collectPytest(env) {
-  const scratch = await (0, import_promises11.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-collect-"));
-  const out = import_node_path19.default.join(scratch, "collection.json");
+  const scratch = await (0, import_promises11.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-collect-"));
+  const out = import_node_path20.default.join(scratch, "collection.json");
   const { code, output } = await spawnPytest(
     ["--collect-only", "-q", "-p", PLUGIN, ...configArgs(env)],
     { cwd: env.workingDirectory, env: pytestEnv({ PEEPS_COLLECT_OUT: out }), capture: true }
@@ -3962,8 +4194,8 @@ function repoRelative2(env, abs) {
     workspace = (0, import_node_fs9.realpathSync)(workspace);
   } catch {
   }
-  const rel = import_node_path19.default.relative(workspace, abs).split(import_node_path19.default.sep).join("/");
-  if (rel === ".." || rel.startsWith("../") || import_node_path19.default.isAbsolute(rel)) {
+  const rel = import_node_path20.default.relative(workspace, abs).split(import_node_path20.default.sep).join("/");
+  if (rel === ".." || rel.startsWith("../") || import_node_path20.default.isAbsolute(rel)) {
     throw new Error(`${abs} is outside the repository (${env.workspace})`);
   }
   return rel;
@@ -3977,7 +4209,7 @@ async function moduleFilePayload(env, collection) {
   );
   const files = [];
   for (const file of [...modules].sort()) {
-    const abs = import_node_path19.default.join(collection.rootDir, file);
+    const abs = import_node_path20.default.join(collection.rootDir, file);
     const bytes = await (0, import_promises11.readFile)(abs);
     files.push({
       path: repoRelative2(env, abs),
@@ -4084,15 +4316,15 @@ function nodeIdArgument(nodeId, rootDirAbs, cwd) {
     from = (0, import_node_fs9.realpathSync)(cwd);
   } catch {
   }
-  const relative = import_node_path19.default.relative(from, import_node_path19.default.join(rootDirAbs, file)).split(import_node_path19.default.sep).join("/");
+  const relative = import_node_path20.default.relative(from, import_node_path20.default.join(rootDirAbs, file)).split(import_node_path20.default.sep).join("/");
   return relative + rest;
 }
 async function executePytestAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises11.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-"));
-  const planFile = import_node_path19.default.join(scratch, "plan.json");
-  const resultsFile = import_node_path19.default.join(scratch, "results.json");
-  const outputDir = import_node_path19.default.join(scratch, "output");
-  const artifactsDir = import_node_path19.default.join(scratch, "evidence");
+  const scratch = await (0, import_promises11.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-"));
+  const planFile = import_node_path20.default.join(scratch, "plan.json");
+  const resultsFile = import_node_path20.default.join(scratch, "results.json");
+  const outputDir = import_node_path20.default.join(scratch, "output");
+  const artifactsDir = import_node_path20.default.join(scratch, "evidence");
   await (0, import_promises11.mkdir)(artifactsDir);
   const runs = Object.fromEntries(
     Object.entries(input2.byNodeId).map(([nodeId, run]) => [
@@ -4131,7 +4363,7 @@ async function executePytestAndReport(env, peeps, input2) {
     }
   );
   const runIdByOutputDir = await readOutputDirs(resultsFile, input2.byNodeId);
-  const evidence = await stagedEvidence(import_node_path19.default.join(artifactsDir, "upload"), input2.byNodeId);
+  const evidence = await stagedEvidence(import_node_path20.default.join(artifactsDir, "upload"), input2.byNodeId);
   for (const b of input2.batches) {
     try {
       const uploaded = await uploadOutput(peeps, b.batchId, outputDir, runIdByOutputDir);
@@ -4161,7 +4393,7 @@ async function readOutputDirs(resultsFile, byNodeId) {
     const results = JSON.parse(await (0, import_promises11.readFile)(resultsFile, "utf8"));
     for (const [nodeId, dir] of Object.entries(results.outputDirs ?? {})) {
       const run = byNodeId[nodeId];
-      if (run) map.set(import_node_path19.default.basename(dir), run.runId);
+      if (run) map.set(import_node_path20.default.basename(dir), run.runId);
     }
   } catch {
   }
@@ -4173,8 +4405,8 @@ function artifactName(rel, runIdByOutputDir) {
   const runId = rest.length > 0 ? runIdByOutputDir.get(dir) : void 0;
   const flat = (runId ? [runId, ...rest] : [dir, ...rest]).join("-").replace(/[^A-Za-z0-9._-]/g, "_");
   if (flat.length <= 200) return `data/${flat}`;
-  const ext = import_node_path19.default.extname(flat);
-  return `data/${(0, import_node_crypto6.createHash)("sha1").update(rel).digest("hex")}${ext}`;
+  const ext = import_node_path20.default.extname(flat);
+  return `data/${(0, import_node_crypto7.createHash)("sha1").update(rel).digest("hex")}${ext}`;
 }
 async function* walkOutput(dir, rel = "") {
   let entries;
@@ -4184,7 +4416,7 @@ async function* walkOutput(dir, rel = "") {
     return;
   }
   for (const entry of entries) {
-    const abs = import_node_path19.default.join(dir, entry.name);
+    const abs = import_node_path20.default.join(dir, entry.name);
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) yield* walkOutput(abs, relPath);
     else if (entry.isFile()) yield { abs, rel: relPath };
@@ -4207,7 +4439,7 @@ async function stagedEvidence(uploadDir, byNodeId) {
     }
     const runId = runIds.find((id) => name.startsWith(`${id}-evidence-`));
     if (runId === void 0) continue;
-    staged.push({ abs: import_node_path19.default.join(uploadDir, name), name, runId });
+    staged.push({ abs: import_node_path20.default.join(uploadDir, name), name, runId });
   }
   return staged.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -4255,8 +4487,8 @@ async function uploadOutput(peeps, batchId, outputDir, runIdByOutputDir) {
 }
 
 // src/appium.ts
-var COLLECTOR = import_node_path20.default.join(__dirname, "..", "dist", "appium-collect.mjs");
-var APPIUM_REPORTER = import_node_path20.default.join(__dirname, "..", "dist", "appium-reporter.js");
+var COLLECTOR = import_node_path21.default.join(__dirname, "..", "dist", "appium-collect.mjs");
+var APPIUM_REPORTER = import_node_path21.default.join(__dirname, "..", "dist", "appium-reporter.js");
 var DEFAULT_CONFIGS = ["ts", "mts", "js", "mjs", "cjs", "cts"].map((ext) => `wdio.conf.${ext}`);
 var COLLECT_TIMEOUT_MS = 10 * 60 * 1e3;
 async function readAppiumCapabilities(env, configPath = wdioConfigPath(env), extraEnv = {}) {
@@ -4266,9 +4498,9 @@ async function readAppiumCapabilities(env, configPath = wdioConfigPath(env), ext
 }
 var MAX_UPLOAD_BYTES3 = 128 * 1024 * 1024;
 function wdioConfigPath(env) {
-  if (env.configPath) return import_node_path20.default.resolve(env.workingDirectory, env.configPath);
+  if (env.configPath) return import_node_path21.default.resolve(env.workingDirectory, env.configPath);
   for (const name of DEFAULT_CONFIGS) {
-    const candidate = import_node_path20.default.join(env.workingDirectory, name);
+    const candidate = import_node_path21.default.join(env.workingDirectory, name);
     if ((0, import_node_fs10.existsSync)(candidate)) return candidate;
   }
   let names = [];
@@ -4276,14 +4508,14 @@ function wdioConfigPath(env) {
     names = (0, import_node_fs10.readdirSync)(env.workingDirectory).filter((name) => WDIO_CONFIG.test(name)).sort();
   } catch {
   }
-  if (names.length === 1) return import_node_path20.default.join(env.workingDirectory, names[0]);
+  if (names.length === 1) return import_node_path21.default.join(env.workingDirectory, names[0]);
   throw new Error(
     names.length > 1 ? `several WebdriverIO configs in ${env.workingDirectory} (${names.join(", ")}): set \`config\` to the one this job runs` : `no wdio.conf.ts (or .js, .mjs, .cjs) in ${env.workingDirectory}: set \`config\` to your WebdriverIO config`
   );
 }
 async function runCollector(env, args, what, extraEnv = {}) {
-  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-collect-"));
-  const out = import_node_path20.default.join(scratch, "collection.json");
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-collect-"));
+  const out = import_node_path21.default.join(scratch, "collection.json");
   const { code, output } = await new Promise((resolve, reject) => {
     const child = (0, import_node_child_process7.spawn)(process.execPath, [COLLECTOR, ...args, out], {
       cwd: env.workingDirectory,
@@ -4325,18 +4557,18 @@ ${error.message}`);
   }
   return collection;
 }
-function repoPath(env, abs) {
-  if (import_node_path20.default.resolve(abs) === import_node_path20.default.resolve(env.workspace)) return "";
+function repoPath2(env, abs) {
+  if (import_node_path21.default.resolve(abs) === import_node_path21.default.resolve(env.workspace)) return "";
   const rel = repoRelative(env.workspace, abs);
   if (rel === null) throw new Error(`${abs} is outside the repository (${env.workspace})`);
   return rel;
 }
 function appiumRootDir(env, collection) {
-  let root = repoPath(env, collection.rootDir);
-  const files = collection.specs.map((file) => repoPath(env, file));
+  let root = repoPath2(env, collection.rootDir);
+  const files = collection.specs.map((file) => repoPath2(env, file));
   const holds = (file) => root === "" || file.startsWith(`${root}/`);
   while (!files.every(holds)) {
-    const parent = import_node_path20.default.posix.dirname(root);
+    const parent = import_node_path21.default.posix.dirname(root);
     root = parent === "." ? "" : parent;
   }
   return root || ".";
@@ -4364,7 +4596,7 @@ function lineOf(source, titles) {
 async function buildAppiumList(env, collection) {
   const rootDir = appiumRootDir(env, collection);
   const prefix = rootDir === "." ? "" : `${rootDir}/`;
-  const relativeToRoot = (abs) => repoPath(env, abs).slice(prefix.length);
+  const relativeToRoot = (abs) => repoPath2(env, abs).slice(prefix.length);
   const sources = /* @__PURE__ */ new Map();
   const files = [];
   const fileSuites = /* @__PURE__ */ new Map();
@@ -4403,7 +4635,7 @@ async function buildAppiumList(env, collection) {
   return {
     rootDir,
     list: {
-      config: { rootDir: import_node_path20.default.join(env.workspace, rootDir === "." ? "" : rootDir), projects: [] },
+      config: { rootDir: import_node_path21.default.join(env.workspace, rootDir === "." ? "" : rootDir), projects: [] },
       suites: sorted.map((file) => fileSuites.get(file))
     },
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
@@ -4584,9 +4816,9 @@ function fullTitleGrep(fullTitles) {
   return `^(?:${[...new Set(fullTitles)].map(escapeRegex3).join("|")})$`;
 }
 function exactMochaGrepFor(env, collection, matched) {
-  const wanted = new Set(matched.map(identityKey));
+  const wanted = new Set(matched.map(identityKey2));
   const collected = collection.tests.filter(
-    (test) => wanted.has(identityKey({ path: repoRelative(env.workspace, test.file) ?? "", titlePath: test.titlePath.join(TITLE_PATH_SEPARATOR) }))
+    (test) => wanted.has(identityKey2({ path: repoRelative(env.workspace, test.file) ?? "", titlePath: test.titlePath.join(TITLE_PATH_SEPARATOR) }))
   );
   return fullTitleGrep(collected.map((test) => test.titlePath.join(" ")));
 }
@@ -4623,9 +4855,9 @@ async function runAppiumDispatched(env, peeps) {
   });
 }
 function hasPackage(name, from) {
-  for (let dir = from; ; dir = import_node_path20.default.dirname(dir)) {
-    if ((0, import_node_fs10.existsSync)(import_node_path20.default.join(dir, "node_modules", name, "package.json"))) return true;
-    if (import_node_path20.default.dirname(dir) === dir) return false;
+  for (let dir = from; ; dir = import_node_path21.default.dirname(dir)) {
+    if ((0, import_node_fs10.existsSync)(import_node_path21.default.join(dir, "node_modules", name, "package.json"))) return true;
+    if (import_node_path21.default.dirname(dir) === dir) return false;
   }
 }
 var liveWrappers = /* @__PURE__ */ new Set();
@@ -4682,7 +4914,7 @@ function stopOnSignal() {
 }
 async function writeWrapperConfig(configPath, options) {
   const ts = /\.[cm]?ts$/.test(configPath);
-  const wrapper = import_node_path20.default.join(import_node_path20.default.dirname(configPath), `.peeps-${(0, import_node_crypto7.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
+  const wrapper = import_node_path21.default.join(import_node_path21.default.dirname(configPath), `.peeps-${(0, import_node_crypto8.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
   const source = [
     "// Written by peeps-action for this run and removed after it; never committed.",
     'import { createRequire } from "node:module";',
@@ -4723,9 +4955,9 @@ function runWdio(env, configPath, extraEnv) {
   });
 }
 async function executeAppiumAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-"));
-  const planFile = import_node_path20.default.join(scratch, "plan.json");
-  const artifactsDir = import_node_path20.default.join(scratch, "evidence");
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-"));
+  const planFile = import_node_path21.default.join(scratch, "plan.json");
+  const artifactsDir = import_node_path21.default.join(scratch, "evidence");
   await (0, import_promises12.mkdir)(artifactsDir);
   const plan = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: input2.runs };
   if (input2.selection) plan.onlyPlanned = true;
@@ -4738,7 +4970,7 @@ async function executeAppiumAndReport(env, peeps, input2) {
     );
   }
   await (0, import_promises12.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
-  const junitDir = hasPackage("@wdio/junit-reporter", import_node_path20.default.dirname(input2.configPath)) ? import_node_path20.default.join(scratch, "junit") : null;
+  const junitDir = hasPackage("@wdio/junit-reporter", import_node_path21.default.dirname(input2.configPath)) ? import_node_path21.default.join(scratch, "junit") : null;
   const options = { junitDir };
   if (input2.selection) {
     options.specs = input2.selection.specs.map((file) => (0, import_node_url3.pathToFileURL)(file).href);
@@ -4764,7 +4996,7 @@ async function executeAppiumAndReport(env, peeps, input2) {
     });
   }
   const byRunId = Object.fromEntries(input2.runs.map((run) => [run.runId, run]));
-  const evidence = await stagedEvidence(import_node_path20.default.join(artifactsDir, "upload"), byRunId);
+  const evidence = await stagedEvidence(import_node_path21.default.join(artifactsDir, "upload"), byRunId);
   if (junitDir && input2.batches.length > 1) {
     console.log(`[peeps] JUnit XML not uploaded: this run spans ${input2.batches.length} batches, and it holds every batch's tests`);
   }
@@ -4799,7 +5031,7 @@ async function uploadJunit(peeps, batchId, junitDir) {
   }
   let uploaded = 0;
   for (const name of names) {
-    const file = import_node_path20.default.join(junitDir, name);
+    const file = import_node_path21.default.join(junitDir, name);
     try {
       if ((await (0, import_promises12.stat)(file)).size > MAX_UPLOAD_BYTES3) continue;
       await peeps.postBytes(
@@ -4862,7 +5094,7 @@ async function readLocalResults(resultsDir) {
   }
   const byRunId = /* @__PURE__ */ new Map();
   for (const name of names) {
-    for (const raw of (await (0, import_promises12.readFile)(import_node_path20.default.join(resultsDir, name), "utf8")).split("\n")) {
+    for (const raw of (await (0, import_promises12.readFile)(import_node_path21.default.join(resultsDir, name), "utf8")).split("\n")) {
       if (!raw.trim()) continue;
       let line;
       try {
@@ -4880,10 +5112,10 @@ async function readLocalResults(resultsDir) {
 async function runAppiumTests(env, input2, options = {}) {
   const redact = options.redact ?? ((text2) => text2);
   const configPath = wdioConfigPath(env);
-  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-agent-run-"));
-  const planFile = import_node_path20.default.join(scratch, "plan.json");
-  const artifactsDir = import_node_path20.default.join(scratch, "evidence");
-  const resultsDir = import_node_path20.default.join(scratch, "results");
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-agent-run-"));
+  const planFile = import_node_path21.default.join(scratch, "plan.json");
+  const artifactsDir = import_node_path21.default.join(scratch, "evidence");
+  const resultsDir = import_node_path21.default.join(scratch, "results");
   await (0, import_promises12.mkdir)(artifactsDir);
   const plan = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: [], resultsDir };
   await (0, import_promises12.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
@@ -4907,7 +5139,7 @@ async function runAppiumTests(env, input2, options = {}) {
   }
   const sources = /* @__PURE__ */ new Map();
   const sourceOf = async (rel) => {
-    if (!sources.has(rel)) sources.set(rel, await (0, import_promises12.readFile)(import_node_path20.default.join(env.workspace, rel), "utf8").catch(() => null));
+    if (!sources.has(rel)) sources.set(rel, await (0, import_promises12.readFile)(import_node_path21.default.join(env.workspace, rel), "utf8").catch(() => null));
     return sources.get(rel) ?? null;
   };
   const results = [];
@@ -4928,7 +5160,7 @@ async function runAppiumTests(env, input2, options = {}) {
     if (end.attachments?.length) {
       result.evidence = end.attachments.map((a) => ({
         name: a.name,
-        path: import_node_path20.default.join(artifactsDir, "upload", import_node_path20.default.basename(a.path)),
+        path: import_node_path21.default.join(artifactsDir, "upload", import_node_path21.default.basename(a.path)),
         size: a.size
       }));
       const pageSource = result.evidence.find((e) => e.name.startsWith("page-source"));
@@ -4959,7 +5191,7 @@ var import_node_fs11 = require("node:fs");
 var import_promises13 = require("node:fs/promises");
 var import_node_net = require("node:net");
 var import_node_os7 = require("node:os");
-var import_node_path21 = __toESM(require("node:path"));
+var import_node_path22 = __toESM(require("node:path"));
 var DEFAULT_DEVICE_LIMITS = {
   readyWaitMs: 6e4,
   callMs: 5e4,
@@ -5326,10 +5558,10 @@ ${masked.slice(0, maxChars)}`
       const data = String(await wd("GET", "/screenshot") ?? "");
       const bytes = Buffer.from(data, "base64");
       const size = pngSize(bytes);
-      const dir = import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os7.tmpdir)(), "peeps-device");
+      const dir = import_node_path22.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os7.tmpdir)(), "peeps-device");
       await (0, import_promises13.mkdir)(dir, { recursive: true });
       screenshots += 1;
-      const file = import_node_path21.default.join(dir, `screenshot-${screenshots}.png`);
+      const file = import_node_path22.default.join(dir, `screenshot-${screenshots}.png`);
       await (0, import_promises13.writeFile)(file, bytes);
       const inline = data.length <= SCREENSHOT_INLINE_BASE64;
       const info = {
@@ -5495,14 +5727,14 @@ async function defaultReadCapabilities(env, extraEnv) {
   return (await readAppiumCapabilities(env, wdioConfigPath(env), extraEnv)).capabilities;
 }
 function resolveAppiumBinary(from, pathEnv = process.env.PATH ?? "") {
-  for (let dir = import_node_path21.default.resolve(from); ; dir = import_node_path21.default.dirname(dir)) {
-    const candidate = import_node_path21.default.join(dir, "node_modules", ".bin", "appium");
+  for (let dir = import_node_path22.default.resolve(from); ; dir = import_node_path22.default.dirname(dir)) {
+    const candidate = import_node_path22.default.join(dir, "node_modules", ".bin", "appium");
     if ((0, import_node_fs11.existsSync)(candidate)) return candidate;
-    if (import_node_path21.default.dirname(dir) === dir) break;
+    if (import_node_path22.default.dirname(dir) === dir) break;
   }
-  for (const dir of pathEnv.split(import_node_path21.default.delimiter)) {
+  for (const dir of pathEnv.split(import_node_path22.default.delimiter)) {
     if (!dir) continue;
-    const candidate = import_node_path21.default.join(dir, "appium");
+    const candidate = import_node_path22.default.join(dir, "appium");
     if ((0, import_node_fs11.existsSync)(candidate)) return candidate;
   }
   return null;
@@ -5527,7 +5759,7 @@ async function startAppiumServer(env, signal, startMs = APPIUM_START_MS) {
     );
   }
   const port = await freePort();
-  const logFile = import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os7.tmpdir)(), `peeps-appium-${port}.log`);
+  const logFile = import_node_path22.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os7.tmpdir)(), `peeps-appium-${port}.log`);
   const child = (0, import_node_child_process8.spawn)(
     bin,
     // `warn`: at its default (debug) and at info Appium logs every request
@@ -5616,17 +5848,17 @@ ${output.slice(-2e3)}`);
 
 // src/tools.ts
 var import_node_child_process9 = require("node:child_process");
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var import_node_fs12 = require("node:fs");
 var import_promises15 = require("node:fs/promises");
 var import_node_os9 = require("node:os");
-var import_node_path23 = __toESM(require("node:path"));
+var import_node_path24 = __toESM(require("node:path"));
 var import_node_util3 = require("node:util");
 
 // src/pytest-run-tool.ts
 var import_promises14 = require("node:fs/promises");
 var import_node_os8 = require("node:os");
-var import_node_path22 = __toESM(require("node:path"));
+var import_node_path23 = __toESM(require("node:path"));
 var RUN_TESTS_HOOK = ".peeps/run-tests";
 var RUN_TESTS_TIMEOUT_MS = 90 * 60 * 1e3;
 function redactHttpCalls(calls, redact) {
@@ -5682,7 +5914,7 @@ function junitTitlePath(classname, name, file, requestedFile = null) {
   let scopes;
   const dotted = file?.replace(/\.py$/, "").split(/[\\/]/).join(".");
   const parts = classname.split(".");
-  const stem = requestedFile ? import_node_path22.default.basename(requestedFile).replace(/\.py$/, "") : null;
+  const stem = requestedFile ? import_node_path23.default.basename(requestedFile).replace(/\.py$/, "") : null;
   if (dotted && (classname === dotted || classname.startsWith(`${dotted}.`))) {
     scopes = classname.slice(dotted.length).split(".").filter(Boolean);
   } else if (stem && parts.includes(stem)) {
@@ -5741,7 +5973,7 @@ var defaultDeps = {
 function evidenceEnv(out) {
   const pythonPath = process.env.PYTHONPATH;
   return {
-    PYTHONPATH: pythonPath ? `${PLUGIN_DIR}${import_node_path22.default.delimiter}${pythonPath}` : PLUGIN_DIR,
+    PYTHONPATH: pythonPath ? `${PLUGIN_DIR}${import_node_path23.default.delimiter}${pythonPath}` : PLUGIN_DIR,
     PEEPS_EVIDENCE_OUT: out
   };
 }
@@ -5777,14 +6009,14 @@ function withHttpCalls(results, evidenceJson) {
   });
 }
 async function runPytestTool(env, input2, deps = defaultDeps) {
-  const rel = import_node_path22.default.relative(env.workingDirectory, input2.fileAbs).split(import_node_path22.default.sep).join("/");
-  const repoRel = import_node_path22.default.relative(env.workspace, input2.fileAbs).split(import_node_path22.default.sep).join("/");
+  const rel = import_node_path23.default.relative(env.workingDirectory, input2.fileAbs).split(import_node_path23.default.sep).join("/");
+  const repoRel = import_node_path23.default.relative(env.workspace, input2.fileAbs).split(import_node_path23.default.sep).join("/");
   const browser = input2.browser ?? null;
   const extraEnv = input2.extraEnv ?? {};
   const target = pytestNodeArgument(rel, input2.titlePath, browser);
-  const dir = await (0, import_promises14.mkdtemp)(import_node_path22.default.join((0, import_node_os8.tmpdir)(), "peeps-pytest-"));
-  const junit = import_node_path22.default.join(dir, "junit.xml");
-  const evidence = import_node_path22.default.join(dir, "http-calls.json");
+  const dir = await (0, import_promises14.mkdtemp)(import_node_path23.default.join((0, import_node_os8.tmpdir)(), "peeps-pytest-"));
+  const junit = import_node_path23.default.join(dir, "junit.xml");
+  const evidence = import_node_path23.default.join(dir, "http-calls.json");
   const started = Date.now();
   try {
     const plan = input2.hook ? await input2.hook(dir) : { kind: "none" };
@@ -5862,12 +6094,12 @@ function str2(args, key, required = true) {
 }
 function jail(workspace, relative) {
   const cleaned = relative.replace(/\\/g, "/").replace(/^\/+/, "");
-  const abs = import_node_path23.default.resolve(workspace, cleaned);
-  const rel = import_node_path23.default.relative(workspace, abs);
-  if (rel.startsWith("..") || import_node_path23.default.isAbsolute(rel)) {
+  const abs = import_node_path24.default.resolve(workspace, cleaned);
+  const rel = import_node_path24.default.relative(workspace, abs);
+  if (rel.startsWith("..") || import_node_path24.default.isAbsolute(rel)) {
     throw new ToolError(`path escapes the workspace: ${relative}`);
   }
-  for (const seg of rel.split(import_node_path23.default.sep)) {
+  for (const seg of rel.split(import_node_path24.default.sep)) {
     if (DENY_SEGMENTS.has(seg)) throw new ToolError(`path is off limits: ${relative}`);
     if (/^\.env(\..*)?$/.test(seg)) throw new ToolError(`path is off limits: ${relative}`);
   }
@@ -5875,7 +6107,7 @@ function jail(workspace, relative) {
 }
 function jailForWrite(workspace, relative) {
   const abs = jail(workspace, relative);
-  const rel = import_node_path23.default.relative(workspace, abs).split(import_node_path23.default.sep).join("/");
+  const rel = import_node_path24.default.relative(workspace, abs).split(import_node_path24.default.sep).join("/");
   if (isCiConfiguration(rel)) {
     throw new ToolError(`workflow files are not writable by Peeps: ${relative}`);
   }
@@ -5903,22 +6135,22 @@ function maskUrlCredentials(text2) {
   return text2.replace(/https:\/\/[^@\s/]+@/g, "https://***@");
 }
 async function ensureParentDirInside(workspace, abs) {
-  const parent = import_node_path23.default.dirname(abs);
+  const parent = import_node_path24.default.dirname(abs);
   let existing = parent;
   for (; ; ) {
     try {
       await (0, import_promises15.stat)(existing);
       break;
     } catch {
-      const up = import_node_path23.default.dirname(existing);
+      const up = import_node_path24.default.dirname(existing);
       if (up === existing) break;
       existing = up;
     }
   }
   const [realWorkspace, realExisting] = await Promise.all([(0, import_promises15.realpath)(workspace), (0, import_promises15.realpath)(existing)]);
-  const rel = import_node_path23.default.relative(realWorkspace, realExisting);
-  if (rel.startsWith("..") || import_node_path23.default.isAbsolute(rel)) {
-    throw new ToolError(`path escapes the workspace: ${import_node_path23.default.relative(workspace, abs)}`);
+  const rel = import_node_path24.default.relative(realWorkspace, realExisting);
+  if (rel.startsWith("..") || import_node_path24.default.isAbsolute(rel)) {
+    throw new ToolError(`path escapes the workspace: ${import_node_path24.default.relative(workspace, abs)}`);
   }
   if (existing !== parent) await (0, import_promises15.mkdir)(parent, { recursive: true });
 }
@@ -5996,7 +6228,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   } catch {
     return { kind: "off_limits", sha256: null };
   }
-  const parent = import_node_path23.default.dirname(abs);
+  const parent = import_node_path24.default.dirname(abs);
   let realParent;
   try {
     realParent = await (0, import_promises15.realpath)(parent);
@@ -6005,9 +6237,9 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "deleted", sha256: null };
     return { kind: "other", sha256: null, reason: `parent unreadable: ${code}` };
   }
-  const resolved = import_node_path23.default.relative(realWorkspace, realParent);
-  if (resolved !== import_node_path23.default.relative(workspace, parent)) {
-    return resolved.startsWith("..") || import_node_path23.default.isAbsolute(resolved) ? { kind: "off_limits", sha256: null, reason: "under a symlinked directory that leads out of the workspace" } : { kind: "symlink", sha256: null, reason: "under a symlinked directory" };
+  const resolved = import_node_path24.default.relative(realWorkspace, realParent);
+  if (resolved !== import_node_path24.default.relative(workspace, parent)) {
+    return resolved.startsWith("..") || import_node_path24.default.isAbsolute(resolved) ? { kind: "off_limits", sha256: null, reason: "under a symlinked directory that leads out of the workspace" } : { kind: "symlink", sha256: null, reason: "under a symlinked directory" };
   }
   let info;
   try {
@@ -6024,7 +6256,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   }
   if (hashing.outOfTime()) return { kind: "file", sha256: null, reason: "time budget for digests spent" };
   try {
-    const hash = (0, import_node_crypto8.createHash)("sha256");
+    const hash = (0, import_node_crypto9.createHash)("sha256");
     for await (const chunk of (0, import_node_fs12.createReadStream)(abs)) hash.update(chunk);
     return { kind: "file", sha256: hash.digest("hex") };
   } catch (error) {
@@ -6039,26 +6271,26 @@ async function commitPaths(workspace, value) {
   const realWorkspace = await (0, import_promises15.realpath)(workspace);
   const out = /* @__PURE__ */ new Set();
   for (const relative of value) {
-    if (import_node_path23.default.isAbsolute(relative) || /^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative)) {
+    if (import_node_path24.default.isAbsolute(relative) || /^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative)) {
       throw new ToolError(`path must be repo-relative, not absolute: ${relative}`);
     }
     const abs = jailForWrite(workspace, relative);
     const info = await (0, import_promises15.lstat)(abs).catch(() => null);
     if (info?.isSymbolicLink()) throw new ToolError(`path is a symlink: ${relative}`);
     if (info?.isDirectory()) throw new ToolError(`path is a directory, not a file: ${relative}`);
-    let existing = info ? abs : import_node_path23.default.dirname(abs);
+    let existing = info ? abs : import_node_path24.default.dirname(abs);
     for (; ; ) {
       const found = await (0, import_promises15.lstat)(existing).then(() => true, () => false);
-      if (found || import_node_path23.default.dirname(existing) === existing) break;
-      existing = import_node_path23.default.dirname(existing);
+      if (found || import_node_path24.default.dirname(existing) === existing) break;
+      existing = import_node_path24.default.dirname(existing);
     }
     const real = await (0, import_promises15.realpath)(existing).catch(() => null);
-    if (real === null || import_node_path23.default.relative(realWorkspace, real) !== import_node_path23.default.relative(workspace, existing)) {
+    if (real === null || import_node_path24.default.relative(realWorkspace, real) !== import_node_path24.default.relative(workspace, existing)) {
       throw new ToolError(
         `path does not resolve to itself (it is under a symlinked directory, or differs in case): ${relative}`
       );
     }
-    out.add(import_node_path23.default.relative(workspace, abs).split(import_node_path23.default.sep).join("/"));
+    out.add(import_node_path24.default.relative(workspace, abs).split(import_node_path24.default.sep).join("/"));
   }
   return [...out];
 }
@@ -6127,7 +6359,7 @@ function createToolServer(env, deps = {}) {
         for (const e of entries) {
           if (DENY_SEGMENTS.has(e.name) || e.name.startsWith(".env")) continue;
           const r = rel ? `${rel}/${e.name}` : e.name;
-          if (e.isDirectory()) await walk3(import_node_path23.default.join(d, e.name), r, depth + 1);
+          if (e.isDirectory()) await walk3(import_node_path24.default.join(d, e.name), r, depth + 1);
           else if (e.isFile()) {
             out.push(r);
             if (out.length >= MAX_LIST) return;
@@ -6177,8 +6409,8 @@ function createToolServer(env, deps = {}) {
     },
     async apply_patch(args) {
       const patch = str2(args, "patch");
-      const dir = await (0, import_promises15.mkdtemp)(import_node_path23.default.join((0, import_node_os9.tmpdir)(), "peeps-patch-"));
-      const file = import_node_path23.default.join(dir, "change.patch");
+      const dir = await (0, import_promises15.mkdtemp)(import_node_path24.default.join((0, import_node_os9.tmpdir)(), "peeps-patch-"));
+      const file = import_node_path24.default.join(dir, "change.patch");
       await (0, import_promises15.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
 `, "utf8");
       for (const touched of await patchPaths(runGit, file)) {
@@ -6217,12 +6449,12 @@ function createToolServer(env, deps = {}) {
             } catch {
               return { kind: "changed" };
             }
-            const archive = import_node_path23.default.join(scratchDir, "peeps.tar");
-            const copy = import_node_path23.default.join(scratchDir, "hook");
+            const archive = import_node_path24.default.join(scratchDir, "peeps.tar");
+            const copy = import_node_path24.default.join(scratchDir, "hook");
             await (0, import_promises15.mkdir)(copy);
             await runGit(["archive", "--format=tar", "-o", archive, sha, ".peeps"]);
             await execFileAsync3("tar", ["-xf", archive, "-C", copy]);
-            return { kind: "ready", path: import_node_path23.default.join(copy, RUN_TESTS_HOOK) };
+            return { kind: "ready", path: import_node_path24.default.join(copy, RUN_TESTS_HOOK) };
           }
         });
         return {
@@ -6253,7 +6485,7 @@ function createToolServer(env, deps = {}) {
           { redact, runner: deps.appiumRunner }
         );
       }
-      const rel = import_node_path23.default.relative(env.workingDirectory, abs).split(import_node_path23.default.sep).join("/");
+      const rel = import_node_path24.default.relative(env.workingDirectory, abs).split(import_node_path24.default.sep).join("/");
       const project = typeof args.project === "string" && args.project ? args.project : null;
       let owners = [];
       if (project) {
@@ -6336,7 +6568,7 @@ function createToolServer(env, deps = {}) {
             (await lit("ls-files", "-z", "--with-tree=HEAD", "--", ...paths)).stdout.split("\0").filter(Boolean)
           );
           const present = await Promise.all(
-            paths.map((p) => (0, import_promises15.lstat)(import_node_path23.default.join(workspace, p)).then(() => true, () => false))
+            paths.map((p) => (0, import_promises15.lstat)(import_node_path24.default.join(workspace, p)).then(() => true, () => false))
           );
           const indexed = new Set(
             (await lit("ls-files", "-z", "--", ...paths)).stdout.split("\0").filter(Boolean)
@@ -6453,7 +6685,7 @@ function createToolServer(env, deps = {}) {
       since ? ["diff", "--name-only", "--no-renames", "-z", since, "HEAD"] : ["diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--root", "HEAD"],
       { maxBuffer: 8 * 1024 * 1024 }
     );
-    return stdout.split("\0").filter(Boolean).map((p) => prefix ? import_node_path23.default.posix.relative(prefix, p) : p);
+    return stdout.split("\0").filter(Boolean).map((p) => prefix ? import_node_path24.default.posix.relative(prefix, p) : p);
   }
   const specs = [
     { name: "read_file", description: "Read a file in the repository (repo-relative path). Up to 512 KB.", inputSchema: obj2({ path: s("Repo-relative path") }, ["path"]) },
@@ -6488,7 +6720,7 @@ function jsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value));
 }
 async function readErrorContext(file, redact, allowedRoots) {
-  if (import_node_path23.default.basename(file) !== "error-context.md") return null;
+  if (import_node_path24.default.basename(file) !== "error-context.md") return null;
   let handle;
   try {
     if (!(await (0, import_promises15.lstat)(file)).isFile()) return null;
@@ -6496,8 +6728,8 @@ async function readErrorContext(file, redact, allowedRoots) {
     const roots = await Promise.all(allowedRoots.map((r) => (0, import_promises15.realpath)(r).catch(() => null)));
     const inside = roots.some((root) => {
       if (root === null) return false;
-      const rel = import_node_path23.default.relative(root, real);
-      return rel !== "" && !rel.startsWith("..") && !import_node_path23.default.isAbsolute(rel);
+      const rel = import_node_path24.default.relative(root, real);
+      return rel !== "" && !rel.startsWith("..") && !import_node_path24.default.isAbsolute(rel);
     });
     if (!inside) return null;
     handle = await (0, import_promises15.open)(file, import_node_fs12.constants.O_RDONLY | import_node_fs12.constants.O_NOFOLLOW);
@@ -6537,8 +6769,8 @@ async function playwrightResults(report, env, redact) {
   for (const { test, specFile, errorContextPath } of summaries) {
     let file = null;
     if (typeof rootDir === "string" && specFile !== "") {
-      const rel = import_node_path23.default.relative(workspace, await real(import_node_path23.default.resolve(rootDir, specFile)));
-      if (rel !== "" && !rel.startsWith("..") && !import_node_path23.default.isAbsolute(rel)) file = rel.split(import_node_path23.default.sep).join("/");
+      const rel = import_node_path24.default.relative(workspace, await real(import_node_path24.default.resolve(rootDir, specFile)));
+      if (rel !== "" && !rel.startsWith("..") && !import_node_path24.default.isAbsolute(rel)) file = rel.split(import_node_path24.default.sep).join("/");
     }
     let evidence = {};
     if (errorContextPath !== null) {
@@ -6636,8 +6868,8 @@ async function projectGraph(env, run = runCapture, extraEnv = {}, scrub = (text2
   let dir = null;
   const limitMs = 2 * 60 * 1e3;
   try {
-    dir = await (0, import_promises15.mkdtemp)(import_node_path23.default.join((0, import_node_os9.tmpdir)(), "peeps-graph-"));
-    const reporter = import_node_path23.default.join(dir, "graph-reporter.cjs");
+    dir = await (0, import_promises15.mkdtemp)(import_node_path24.default.join((0, import_node_os9.tmpdir)(), "peeps-graph-"));
+    const reporter = import_node_path24.default.join(dir, "graph-reporter.cjs");
     await (0, import_promises15.writeFile)(reporter, PROJECT_GRAPH_REPORTER);
     const cmd = ["playwright", "test", "--list", `--reporter=${reporter}`];
     if (env.configPath) cmd.push("--config", env.configPath);
@@ -6873,10 +7105,10 @@ function playwrightJob(env) {
 }
 
 // src/attach.ts
-var import_node_crypto9 = require("node:crypto");
+var import_node_crypto10 = require("node:crypto");
 var import_promises17 = require("node:fs/promises");
 var import_node_os10 = require("node:os");
-var import_node_path24 = __toESM(require("node:path"));
+var import_node_path25 = __toESM(require("node:path"));
 var import_node_url4 = require("node:url");
 var ATTACH_STATE_FILE = "state.json";
 var CONFIG_RECORD = "config-path";
@@ -6918,12 +7150,12 @@ return { default: withPeeps };
 `;
 }
 async function runAttachStart(env) {
-  const stateDir = import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), `peeps-attach-${(0, import_node_crypto9.randomUUID)()}`);
+  const stateDir = import_node_path25.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), `peeps-attach-${(0, import_node_crypto10.randomUUID)()}`);
   await (0, import_promises17.mkdir)(stateDir, { recursive: true, mode: 448 });
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
-  const configPath = import_node_path24.default.join(dir, `.peeps-attach-${(0, import_node_crypto9.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
-  const reporterPath = import_node_path24.default.join(__dirname, "reporter.js");
+  const configPath = import_node_path25.default.join(dir, `.peeps-attach-${(0, import_node_crypto10.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
+  const reporterPath = import_node_path25.default.join(__dirname, "reporter.js");
   try {
     await (0, import_promises17.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {
       flag: "wx",
@@ -6934,7 +7166,7 @@ async function runAttachStart(env) {
     });
     throw error;
   }
-  await (0, import_promises17.writeFile)(import_node_path24.default.join(stateDir, CONFIG_RECORD), configPath, { mode: 384 });
+  await (0, import_promises17.writeFile)(import_node_path25.default.join(stateDir, CONFIG_RECORD), configPath, { mode: 384 });
   await exportVariables({
     PEEPS_ATTACH_CONFIG: configPath,
     PEEPS_ATTACH_DIR: stateDir,
@@ -6948,10 +7180,10 @@ async function runAttachFinish(_env, peeps) {
     console.log("[peeps] attach: no PEEPS_ATTACH_DIR (attach-start did not run); nothing to finish");
     return;
   }
-  const configPath = await (0, import_promises17.readFile)(import_node_path24.default.join(stateDir, CONFIG_RECORD), "utf8").catch(() => null);
+  const configPath = await (0, import_promises17.readFile)(import_node_path25.default.join(stateDir, CONFIG_RECORD), "utf8").catch(() => null);
   if (configPath) await (0, import_promises17.unlink)(configPath).catch(() => {
   });
-  const raw = await (0, import_promises17.readFile)(import_node_path24.default.join(stateDir, ATTACH_STATE_FILE), "utf8").catch(() => null);
+  const raw = await (0, import_promises17.readFile)(import_node_path25.default.join(stateDir, ATTACH_STATE_FILE), "utf8").catch(() => null);
   if (!raw) {
     console.log("[peeps] attach: the run planned nothing with Peeps (no tests ran, or Peeps was unreachable)");
     return;
@@ -7165,8 +7397,8 @@ async function waitForVercelPreview(request, deps = {}) {
   const now = deps.now ?? Date.now;
   const pollMs = deps.pollMs ?? 1e4;
   const short = request.sha.slice(0, 7);
-  const github = async (path25) => {
-    const res = await doFetch(`${request.apiUrl}/repos/${request.repository}${path25}`, {
+  const github = async (path26) => {
+    const res = await doFetch(`${request.apiUrl}/repos/${request.repository}${path26}`, {
       headers: {
         authorization: `Bearer ${request.token}`,
         accept: "application/vnd.github+json",
@@ -7178,10 +7410,10 @@ async function waitForVercelPreview(request, deps = {}) {
     }
     if (res.status === 403 || res.status === 404) {
       throw new Error(
-        `GitHub refused ${path25} (${res.status}). Give the job \`deployments: read\` and \`statuses: read\` in its permissions.`
+        `GitHub refused ${path26} (${res.status}). Give the job \`deployments: read\` and \`statuses: read\` in its permissions.`
       );
     }
-    if (!res.ok) throw new Error(`GitHub ${path25}: ${res.status} ${nameForLog((await res.text()).slice(0, 300))}`);
+    if (!res.ok) throw new Error(`GitHub ${path26}: ${res.status} ${nameForLog((await res.text()).slice(0, 300))}`);
     return await res.json();
   };
   const deadline = now() + request.timeoutMs;
@@ -7338,21 +7570,21 @@ async function main() {
   const framework = mode === "agent" ? "playwright" : resolveFramework(env);
   if (framework === "pytest" || framework === "appium") {
     console.log(`[peeps] framework=${framework}`);
-    const path25 = framework === "pytest" ? { inventory: runPytestInventory, report: runPytestReport, run: runPytestDispatched } : { inventory: runAppiumInventory, report: runAppiumReport, run: runAppiumDispatched };
+    const path26 = framework === "pytest" ? { inventory: runPytestInventory, report: runPytestReport, run: runPytestDispatched } : { inventory: runAppiumInventory, report: runAppiumReport, run: runAppiumDispatched };
     switch (mode) {
       case "inventory":
-        await path25.inventory(env, peeps);
+        await path26.inventory(env, peeps);
         return;
       case "report":
         if (onDefaultBranch(env)) {
-          await path25.inventory(env, peeps).catch(
+          await path26.inventory(env, peeps).catch(
             (error) => console.log(`[peeps] inventory skipped: ${String(error)}`)
           );
         }
-        await path25.report(env, peeps);
+        await path26.report(env, peeps);
         return;
       case "run":
-        await path25.run(env, peeps);
+        await path26.run(env, peeps);
         return;
       default:
         throw new Error(`unknown mode ${mode}`);

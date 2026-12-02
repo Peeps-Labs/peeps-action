@@ -20,7 +20,7 @@ import type { Fingerprint } from "./fingerprint/rules";
 import { fromWire, toWire, type WireFingerprint } from "./fingerprint/wire";
 import { ROUTE_ENCODER_VERSION } from "./hash";
 import { fingerprintRecording } from "./recording";
-import type { RouteClosures, RouteState } from "./server/bound-types";
+import type { HarnessDigest, RouteClosures, RouteState } from "./server/bound-types";
 import { MAX_BLOB_BYTES, uploadFingerprint, type EvidenceTransport, type Receipt } from "./upload";
 
 /** What records a fingerprint: a change to any of it reads every recording unbound. The codec is the version written. */
@@ -30,6 +30,8 @@ export interface PreparedProject {
   projectId: string;
   collect: Collect;
   receipt: Receipt;
+  /** Its harness digests under its key, for the announce's leg (A7); null when the scan couldn't read the harness. */
+  harness: HarnessDigest[] | null;
 }
 
 export interface PreparedImpact {
@@ -37,6 +39,8 @@ export interface PreparedImpact {
   fingerprint: Fingerprint;
   /** Each project whose fingerprint Peeps took, with its receipt for the announce. */
   projects: PreparedProject[];
+  /** Each route's stores and guards, as the scan read them (A9, A10): a targeted run's confinement reads them (A11, A7). */
+  states?: Array<{ route: string } & RouteState> | null;
 }
 
 export interface PrepareInput {
@@ -136,6 +140,11 @@ async function scannerEnrich(nextDir: string, sourcePrefix: string, fingerprint:
 
 const say = (line: string) => console.log(`[peeps] ${line}`);
 
+/** Each route's state by its id, for the v3 fingerprint: none read is none sent, and the recording refuses v3 without them. */
+export function statesOf(routes: { states?: Array<{ route: string } & RouteState> | null }): Map<string, RouteState> {
+  return new Map((routes.states ?? []).map(({ route, stores, guards }) => [route, { stores, guards }]));
+}
+
 /** One fingerprint of the build, hashed and uploaded once per project under that project's key. */
 export async function prepareImpact(input: PrepareInput, log: (line: string) => void = say): Promise<PreparedImpact | null> {
   const asked = input.collect.filter((c) => c.fingerprint);
@@ -199,6 +208,8 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
       if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
       if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: those reads aren't bound`);
+      if (enriched.states === null) log("route states: none read, route mode is refused");
+      else if (enriched.states) log(`route states: ${enriched.states.length} route(s), ${enriched.states.filter((s) => s.stores.length > 0).length} with stores, ${enriched.states.filter((s) => s.guards.length > 0).length} with guards, ${enriched.statesMs} ms`);
       if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic.length} file(s), such as ${enriched.harness.dynamic[0]}: those reads aren't bound`);
     }
   }
@@ -213,9 +224,12 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
   for (const collect of asked) {
     // Version 3 needs Peeps to read it and this action to write it, and every route's state (A9, A10).
     let blob = fingerprintRecording(fingerprint, collect.key);
+    const harness = harnessInput ? harnessDigests(collect.key, harnessInput) : null;
     const codecVersion = Math.min(collect.codecVersion, writer);
-    if (closures && enriched && harnessInput && input.states && codecVersion >= 3) {
-      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: input.states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
+    // Each route's state: the caller's, or the scanner's from the same enrichment (A9, A10).
+    const states = input.states ?? (enriched?.states ? () => statesOf(enriched!) : undefined);
+    if (closures && enriched && harness && states && codecVersion >= 3) {
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness, extraEntities: enriched.traceOnly });
       // Version 3 never costs the upload: one it can't encode, or past the size cap, goes up as version 1 (review opus #7).
       try {
         if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
@@ -226,7 +240,7 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       }
     }
     const receipt = await uploadFingerprint(input.transport, { blob, projectId: collect.projectId, base, leg: input.leg, keyVersion: collect.keyVersion, binding: toolchain(collect.codecVersion), codecVersion: collect.codecVersion, writer }, log);
-    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt });
+    if (receipt) projects.push({ projectId: collect.projectId, collect, receipt, harness });
   }
-  return projects.length > 0 ? { fingerprint, projects } : null;
+  return projects.length > 0 ? { fingerprint, projects, states: enriched?.states ?? null } : null;
 }

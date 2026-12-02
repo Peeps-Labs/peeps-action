@@ -4,7 +4,8 @@
 var PROBE_HEADER = "x-peeps-probe";
 var REQUEST_LOG_CAP = 5e4;
 var dir = process.env.PEEPS_SERVER_COVERAGE;
-if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads").isMainThread) {
+var requestsOnly = dir !== void 0 && process.env.NODE_V8_COVERAGE === void 0;
+if (dir && (process.env.NODE_V8_COVERAGE === dir || requestsOnly) && require("node:worker_threads").isMainThread) {
   const fs = require("node:fs");
   const path = require("node:path");
   const v8 = require("node:v8");
@@ -16,7 +17,7 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
   };
   let taken = false;
   const take = () => {
-    if (taken) return;
+    if (taken || requestsOnly) return;
     taken = true;
     try {
       const files = () => fs.readdirSync(dir).filter((name) => name.startsWith(`coverage-${process.pid}-`)).length;
