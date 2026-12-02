@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { attribute, type AttributionInput, type InvocationInput } from "../src/evidence/server/attribution";
+import { attribute, attributionInputOf, type AttributionInput, type InvocationInput } from "../src/evidence/server/attribution";
 import type { RequestLine } from "../src/evidence/server/request-log";
 
 const ROUTES = ["/a", "/b", "/c", "/api/bench/test-reset", "/api/x", "/d/:id"];
@@ -243,4 +243,63 @@ test("the caller's clock stops attribution part way, and it refuses (sol 16)", (
   const out = attribute({ ...input([{ log: ok(many), attempts: [att("r1", verified("/d/:id"), many.map((l) => ({ path: l.path })))] }]), shouldStop: () => ++asked > 1 });
   assert.equal(out.qualification.cause, "closure_over_budget");
   assert.ok(asked <= 3, `asked ${asked}`);
+});
+
+test("an unplanned attempt is in its invocation as all-routes: its HAR is still checked, and a missing one refuses (review sol 11)", () => {
+  const log = (paths: string[]) => ({ state: "complete" as const, lines: paths.map((p) => ({ method: "GET", path: p, status: 200 })), probes: 0, inFlight: 0, overflow: false });
+  const gathered = (har: { complete: boolean; requests: Array<{ path: string }> } | null) => ({
+    invocations: [{ log: log(["/a", "/b"]), tests: ["t1", "u1"], buildChanged: false }],
+    records: [
+      { testId: "t1", runId: "r1", retry: 0, har: { complete: true, requests: [{ path: "/a" }] } },
+      { testId: "u1", runId: "", unplanned: true, retry: 0, har },
+    ],
+    boundFor: (record: { runId: string }) => (record.runId === "r1" ? { state: "verified" as const, routes: ["/a"] } : { state: "verified" as const, routes: [] }),
+    routes: ["/a", "/b"],
+    staticAssets: new Set<string>(),
+    buildId: "b",
+  });
+  const ok = attribute(attributionInputOf(gathered({ complete: true, requests: [{ path: "/b" }] }) as never));
+  assert.equal(ok.qualification.cause, null, JSON.stringify(ok.qualification));
+  const missing = attribute(attributionInputOf(gathered(null) as never));
+  assert.equal(missing.qualification.cause, "exact_base_incomplete");
+});
+
+test("the tests' bounds are read to the end before any test runs, never beside them (review sol 13)", async () => {
+  const { boundsBeforeTests } = await import("../src/report");
+  const order: string[] = [];
+  const read = async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    order.push("bounds read");
+    return { byLocation: new Map(), routes: [] };
+  };
+  const pinned = await boundsBeforeTests(true, read);
+  order.push("tests start");
+  assert.deepEqual(order, ["bounds read", "tests start"]);
+  assert.deepEqual(pinned, { bounds: { byLocation: new Map(), routes: [] } });
+  assert.equal(await boundsBeforeTests(false, read), undefined);
+});
+
+test("the join is by where a test is written: every project's and repeat's attempt of one declaration finds its bound; two declarations on one line union, all-routes absorbing (review sol 15, opus A5-11)", async () => {
+  const { unionBounds } = await import("../src/report");
+  const byLocation = unionBounds([
+    { file: "e2e/a.spec.ts", line: 3, bound: { state: "verified", routes: ["/a"] } },
+    { file: "e2e/a.spec.ts", line: 3, bound: { state: "verified", routes: ["/b"] }, producers: ["lib/x.ts"] },
+    { file: "e2e/a.spec.ts", line: 9, bound: { state: "verified", routes: ["/c"] } },
+    { file: "e2e/a.spec.ts", line: 9, bound: { state: "all_routes", cause: "address" } },
+  ]);
+  assert.deepEqual(byLocation.get("e2e/a.spec.ts:3"), { bound: { state: "verified", routes: ["/a", "/b"] }, producers: ["lib/x.ts"] });
+  assert.deepEqual(byLocation.get("e2e/a.spec.ts:9")?.bound, { state: "all_routes", cause: "address" });
+  // Chromium's and Firefox's attempts of one declaration: different test ids, one location, one bound.
+  const gathered = {
+    invocations: [{ log: { state: "complete" as const, lines: [{ method: "GET", path: "/a", status: 200 }, { method: "GET", path: "/b", status: 200 }], probes: 0, inFlight: 0, overflow: false }, tests: ["chromium-id", "firefox-id"], buildChanged: false }],
+    records: [
+      { testId: "chromium-id", runId: "r1", retry: 0, file: "e2e/a.spec.ts", line: 3, har: { complete: true, requests: [{ path: "/a" }] } },
+      { testId: "firefox-id", runId: "r2", retry: 0, file: "e2e/a.spec.ts", line: 3, har: { complete: true, requests: [{ path: "/b" }] } },
+    ],
+    boundFor: (record: { file?: string; line?: number }) => byLocation.get(`${record.file}:${record.line}`)?.bound,
+    routes: ["/a", "/b", "/c"],
+    staticAssets: new Set<string>(),
+    buildId: "b",
+  };
+  assert.equal(attribute(attributionInputOf(gathered as never)).qualification.cause, null);
 });

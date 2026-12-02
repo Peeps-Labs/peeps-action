@@ -1692,7 +1692,7 @@ function attribute(input2) {
   };
   let qualification = { cause: null, run: null, route: null };
   const refuse = (cause, run = null, route = null) => {
-    if (qualification.cause === null) qualification = { cause, run, route };
+    if (qualification.cause === null) qualification = { cause, run: run === "" ? null : run, route };
   };
   const base = input2.basePath && input2.basePath !== "/" ? input2.basePath.replace(/\/+$/, "") : "";
   const knownRoute = (page) => input2.routes.find((r) => surfaceMeetsFetched(r, page));
@@ -1712,7 +1712,7 @@ function attribute(input2) {
   const invocations = [];
   for (const invocation of input2.invocations) {
     if (stopped) break;
-    const runs = [...new Set(invocation.attempts.map((a) => a.run))].sort();
+    const runs = [...new Set(invocation.attempts.map((a) => a.run).filter((run) => run !== ""))].sort();
     if (invocation.buildChanged) refuse("build_changed");
     if (invocation.log.state === "request_log_lost") refuse("request_log_lost");
     if (invocation.log.state === "transport_uncounted") refuse("transport_uncounted");
@@ -1774,7 +1774,8 @@ function attributionInputOf(gathered) {
         attempts: gathered.records.filter((record) => tests.has(record.testId)).map((record) => ({
           run: record.runId,
           retry: record.retry,
-          bound: gathered.boundFor(record) ?? { state: "all_routes", cause: "address" },
+          // An attempt Peeps never planned is bounded by nothing it selects: all routes, its HAR still checked.
+          bound: (record.unplanned ? void 0 : gathered.boundFor(record)) ?? { state: "all_routes", cause: "address" },
           requests: record.har?.requests ?? [],
           // No HAR, a partial one, or one with no physical requests read: the check can't pass on it.
           complete: record.har !== null && record.har.complete !== false && record.har.requests !== void 0
@@ -3114,7 +3115,8 @@ async function runReport(env, peeps) {
     const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
     if (earlyAmbient && !server) await earlyAmbient;
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
-    const bounds = wantsV3 ? boundsOf(env, specFiles, list) : void 0;
+    const read = await boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list));
+    const bounds = read ? Promise.resolve(read.bounds) : void 0;
     const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {} } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
@@ -3277,6 +3279,9 @@ function unionBounds(results) {
   }
   return out;
 }
+async function boundsBeforeTests(wanted, read) {
+  return wanted ? { bounds: await read() } : void 0;
+}
 function boundsRequestOf(env, specFiles, list, files) {
   const rel = (file) => import_node_path16.default.relative(env.workspace, file).split(import_node_path16.default.sep).join("/");
   const appRoot = rel(env.workingDirectory);
@@ -3375,6 +3380,7 @@ function v3PartsOf(records, attributed) {
   const bounds = /* @__PURE__ */ new Map();
   const producers = /* @__PURE__ */ new Map();
   for (const record of records) {
+    if (record.runId === "") continue;
     const found = attributed.locate(record);
     bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
     producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));

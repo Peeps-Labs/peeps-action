@@ -216,7 +216,8 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // PQA-3201 A4: the tests' bounds, read now, from the tracked tree as it is before any test
     // runs (review sol 13), and only when some project reads v3 and this action writes it.
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
-    const bounds = wantsV3 ? boundsOf(env, specFiles, list) : undefined;
+    const read = await boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list));
+    const bounds = read ? Promise.resolve(read.bounds) : undefined;
     const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}), ...(bounds ? { bounds } : {}) } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
@@ -461,6 +462,15 @@ export function unionBounds(results: Array<{ file: string; line: number; bound: 
 }
 
 /**
+ * The tests' bounds, read to the end before any test runs: the scanner reads the tree the run
+ * executes, never one a fixture or teardown rewrote meanwhile (review sol 13). Only when some
+ * project reads version 3 and this action writes it.
+ */
+export async function boundsBeforeTests(wanted: boolean, read: () => Promise<TestBounds | null>): Promise<{ bounds: TestBounds | null } | undefined> {
+  return wanted ? { bounds: await read() } : undefined;
+}
+
+/**
  * What the scanner reads for the tests' bounds: the specs, the app's root (where the build
  * lives, as the fingerprint's), the tracked files, every global setup and teardown (their work
  * is in every bound) and the config (a host header it sends), all workspace-relative.
@@ -589,6 +599,8 @@ function v3PartsOf(
   const bounds = new Map<string, TestBound>();
   const producers = new Map<string, string[]>();
   for (const record of records) {
+    // An attempt Peeps never planned has no run to bound.
+    if (record.runId === "") continue;
     const found = attributed.locate(record);
     bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
     producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
