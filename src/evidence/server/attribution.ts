@@ -97,7 +97,11 @@ export function attribute(input: AttributionInput): AttributionResult {
   const pageOf = (raw: string): string | "static" | null => {
     let path = normalisePath(raw);
     if (base && (path === base || path.startsWith(`${base}/`))) path = path.slice(base.length) || "/";
-    if (path.startsWith("/_next/image?url=")) return normalisePath(path.slice("/_next/image?url=".length));
+    // `next/image`'s own fetch of its url: whatever that url is, a static file or a route (review Fable B9).
+    if (path.startsWith("/_next/image?url=")) {
+      const inner = normalisePath(path.slice("/_next/image?url=".length));
+      return inner.startsWith("/_next/image") ? null : pageOf(inner);
+    }
     if (path === "/_next/image" || path.startsWith("/_next/static/") || input.staticAssets.has(path) || input.publicFiles?.has(path)) return "static";
     if (METADATA.test(path) && !knownRoute(path)) return "static";
     const data = NEXT_DATA.exec(path);
@@ -123,9 +127,11 @@ export function attribute(input: AttributionInput): AttributionResult {
       for (const request of attempt.requests) {
         ++spent;
         if (over()) break;
-        if (request.cached) continue;
-        const k = key(request.method, request.path);
-        seen.set(k, (seen.get(k) ?? 0) + 1);
+        // A cache hit never reached the server, but its page is one the test observed (review Fable B8).
+        if (!request.cached) {
+          const k = key(request.method, request.path);
+          seen.set(k, (seen.get(k) ?? 0) + 1);
+        }
         const page = pageOf(request.path);
         if (page === "static") continue;
         if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
@@ -169,12 +175,16 @@ export function attribute(input: AttributionInput): AttributionResult {
 export interface GatheredAttribution {
   invocations: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean }>;
   /** The reporter's attempt records: each with its run, retry and physical HAR requests. */
-  records: Array<{ testId: string; runId: string; unplanned?: boolean; retry: number; file?: string; line?: number; har: { complete?: boolean; requests?: Array<{ path: string; method?: string; cached?: boolean }> } | null }>;
+  records: Array<{ testId: string; runId: string; unplanned?: boolean; retry: number; file?: string; line?: number; har: { complete?: boolean; captured?: boolean; requests?: Array<{ path: string; method?: string; cached?: boolean }> } | null }>;
   /** Each attempt's test's bound (A5, A6), by where the test is written; a test with none is all-routes. */
   boundFor: (record: GatheredAttribution["records"][number]) => TestBound | undefined;
   routes: string[];
   staticAssets: ReadonlySet<string>;
   buildId: string;
+  /** The app's `public/` files, as served (review Fable B10). */
+  publicFiles?: ReadonlySet<string>;
+  /** The build's `basePath`, from its routes manifest. */
+  basePath?: string;
 }
 
 const LOST: RequestLog = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
@@ -184,6 +194,8 @@ export function attributionInputOf(gathered: GatheredAttribution): AttributionIn
     routes: gathered.routes,
     staticAssets: gathered.staticAssets,
     buildId: gathered.buildId,
+    ...(gathered.publicFiles ? { publicFiles: gathered.publicFiles } : {}),
+    ...(gathered.basePath ? { basePath: gathered.basePath } : {}),
     invocations: gathered.invocations.map((invocation) => {
       const tests = new Set(invocation.tests);
       return {
@@ -198,7 +210,8 @@ export function attributionInputOf(gathered: GatheredAttribution): AttributionIn
             bound: (record.unplanned ? undefined : gathered.boundFor(record)) ?? { state: "all_routes" as const, cause: "address" as const },
             requests: record.har?.requests ?? [],
             // No HAR, a partial one, or one with no physical requests read: the check can't pass on it.
-            complete: record.har !== null && record.har.complete !== false && record.har.requests !== undefined,
+            // The physical capture's own flag (a whole trace, whatever paths it holds), not v2's "has paths" (review Fable B11).
+            complete: record.har !== null && record.har.requests !== undefined && (record.har.captured ?? record.har.complete !== false) === true,
           })),
       };
     }),

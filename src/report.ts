@@ -439,6 +439,18 @@ const MAX_RECEIPTS = 16;
 export interface TestBounds {
   byLocation: Map<string, { bound: TestBound; producers: string[] }>;
   routes: string[];
+  /** The app's `public/` files, as served. */
+  publicFiles?: string[];
+}
+
+/** The build's `basePath`, from its routes manifest; "" when it has none or the manifest can't be read. */
+export async function basePathOf(nextDir: string): Promise<string> {
+  try {
+    const manifest = JSON.parse(await readFile(path.join(nextDir, "routes-manifest.json"), "utf8")) as { basePath?: unknown };
+    return typeof manifest.basePath === "string" ? manifest.basePath : "";
+  } catch {
+    return "";
+  }
 }
 
 const BOUNDS_BUDGET_MS = 20_000;
@@ -499,9 +511,9 @@ async function boundsOf(env: RunnerEnv, specFiles: string[], list: PlaywrightLis
     .then((out) => out.split("\0").filter(Boolean))
     .catch(() => null);
   if (!files) return null;
-  const answer = await runBundled<{ results: TestBoundResult[]; routes: string[] }>(path.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
+  const answer = await runBundled<{ results: TestBoundResult[]; routes: string[]; publicFiles?: string[] }>(path.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
   if (!answer || answer === "timeout") return null;
-  return { byLocation: unionBounds(answer.results), routes: answer.routes };
+  return { byLocation: unionBounds(answer.results), routes: answer.routes, publicFiles: answer.publicFiles ?? [] };
 }
 
 async function recordEvidence(
@@ -538,7 +550,7 @@ async function recordEvidence(
       // The 5 s clock stops the work itself (review sol 16).
       const deadline = Date.now() + 5_000;
       const result = attribute({
-        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId }),
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(path.join(env.workingDirectory, ".next")) }),
         shouldStop: () => Date.now() > deadline,
       });
       for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);

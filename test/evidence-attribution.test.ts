@@ -303,3 +303,70 @@ test("the join is by where a test is written: every project's and repeat's attem
   };
   assert.equal(attribute(attributionInputOf(gathered as never)).qualification.cause, null);
 });
+
+// ---------------------------------------------------------------------------
+// Fable's final review (review-a3456-fable.md B8-B11): every probe is a test.
+// ---------------------------------------------------------------------------
+
+const okLog = (paths: string[]) => ({ state: "ok" as const, lines: paths.map((p, i) => ({ pid: 1, seq: i, method: "GET", path: p, forwarded: null, status: 200, startMs: 1, endMs: 2 })), probes: 0, inFlight: 0, overflow: false });
+const fableBase = { routes: ["/a", "/b"], staticAssets: new Set(["/_next/static/media/photo.abc.png"]), buildId: "B" };
+
+test("Fable B8: a cached request is still a page the test observed: checked against the bound, only not counted as served", () => {
+  const out = attribute({ ...fableBase, invocations: [{ log: okLog([]), attempts: [{ run: "r1", retry: 0, complete: true, bound: { state: "verified", routes: ["/a"] }, requests: [{ path: "/b", cached: true }] }] }] } as never);
+  assert.deepEqual(out.qualification, { cause: "route_unexplained", run: "r1", route: "/b" });
+  const inBound = attribute({ ...fableBase, invocations: [{ log: okLog([]), attempts: [{ run: "r1", retry: 0, complete: true, bound: { state: "verified", routes: ["/b"] }, requests: [{ path: "/b", cached: true }] }] }] } as never);
+  assert.equal(inBound.qualification.cause, null);
+});
+
+test("Fable B9: next/image of a static import, a public file, or a build chunk is static; of an own route, that route", () => {
+  for (const p of ["/_next/image?url=/_next/static/media/photo.abc.png", "/_next/image?url=/logo.svg", "/_next/image?url=/_next/static/chunks/x.js"]) {
+    const out = attribute({ ...fableBase, publicFiles: new Set(["/logo.svg"]), invocations: [{ log: okLog([p]), attempts: [{ run: "r1", retry: 0, complete: true, bound: { state: "verified", routes: ["/a"] }, requests: [{ path: p }] }] }] } as never);
+    assert.equal(out.qualification.cause, null, `${p}: ${JSON.stringify(out.qualification)}`);
+  }
+  const route = attribute({ ...fableBase, invocations: [{ log: okLog(["/_next/image?url=/b"]), attempts: [{ run: "r1", retry: 0, complete: true, bound: { state: "verified", routes: ["/a"] }, requests: [{ path: "/_next/image?url=/b" }] }] }] } as never);
+  assert.equal(route.qualification.route, "/b");
+});
+
+test("Fable B10: public files and basePath reach attribution through attributionInputOf", () => {
+  const gathered = {
+    invocations: [{ log: okLog(["/docs/a", "/docs/icons/x.png"]), tests: ["t1"], buildChanged: false }],
+    records: [{ testId: "t1", runId: "r1", retry: 0, har: { complete: true, captured: true, requests: [{ path: "/docs/a" }, { path: "/docs/icons/x.png" }] } }],
+    boundFor: () => ({ state: "verified" as const, routes: ["/a"] }),
+    routes: ["/a"],
+    staticAssets: new Set<string>(),
+    buildId: "B",
+    publicFiles: new Set(["/icons/x.png"]),
+    basePath: "/docs",
+  };
+  assert.equal(attribute(attributionInputOf(gathered as never)).qualification.cause, null);
+});
+
+test("Fable B11: attribution reads the physical capture flag: a network-free attempt with a whole trace is complete; one with no trace refuses", () => {
+  const gathered = (har: Record<string, unknown> | null) => ({
+    invocations: [{ log: okLog([]), tests: ["t1"], buildChanged: false }],
+    records: [{ testId: "t1", runId: "r1", retry: 0, har }],
+    boundFor: () => ({ state: "verified" as const, routes: ["/a"] }),
+    routes: ["/a"],
+    staticAssets: new Set<string>(),
+    buildId: "B",
+  });
+  // A passing test that made no own-host request: v2's footprint says incomplete (no paths), the capture is whole.
+  assert.equal(attribute(attributionInputOf(gathered({ paths: [], complete: false, captured: true, requests: [] }) as never)).qualification.cause, null);
+  assert.equal(attribute(attributionInputOf(gathered({ paths: [], complete: false, captured: false, requests: [] }) as never)).qualification.cause, "exact_base_incomplete");
+  assert.equal(attribute(attributionInputOf(gathered(null) as never)).qualification.cause, "exact_base_incomplete");
+});
+
+test("Fable B10 wiring: the scanner names the app's public files, and the build's basePath is read from its routes manifest", async () => {
+  const { testBoundsWithRoutes } = await import("../src/footprint/test-bound");
+  const tree: Record<string, string> = { "app/x/page.tsx": "export default function P() { return null; }\n", "public/icons/x.png": "png", "e2e/a.spec.ts": 'import { test } from "@playwright/test";\ntest("a", async ({ page }) => { await page.goto("/x"); });\n' };
+  const got = testBoundsWithRoutes({ files: Object.keys(tree), read: (f) => tree[f]!, specs: ["e2e/a.spec.ts"], appRoots: [""] });
+  assert.deepEqual(got.publicFiles, ["/icons/x.png"]);
+  const { basePathOf } = await import("../src/report");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const nodePath = await import("node:path");
+  const dir = mkdtempSync(nodePath.join(tmpdir(), "peeps-next-"));
+  writeFileSync(nodePath.join(dir, "routes-manifest.json"), JSON.stringify({ version: 3, basePath: "/docs" }));
+  assert.equal(await basePathOf(dir), "/docs");
+  assert.equal(await basePathOf(nodePath.join(dir, "missing")), "");
+});

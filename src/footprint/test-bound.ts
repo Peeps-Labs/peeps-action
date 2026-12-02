@@ -1397,10 +1397,21 @@ function setupSeeds(ctx: Context, files: readonly string[]): Collected {
 }
 
 /** Every test's bound and every route the source graph has, from one walk of the app (PQA-3201 A4). */
-export function testBoundsWithRoutes(input: TestBoundInput): { results: TestBoundResult[]; routes: string[] } {
+export function testBoundsWithRoutes(input: TestBoundInput): { results: TestBoundResult[]; routes: string[]; publicFiles: string[] } {
   let routes: string[] = [];
   const results = testBounds(input, (graph) => (routes = graph.map((r) => r.pattern)));
-  return { results, routes };
+  // The app's `public/` files, as served: static assets to attribution (review Fable B10).
+  return { results, routes, publicFiles: [...publicPathsOf(input)].sort() };
+}
+
+/** Files a document can open without a route: each app root's `public/`, by the path it is served at. */
+function publicPathsOf(input: TestBoundInput): Set<string> {
+  const out = new Set<string>();
+  for (const root of input.appRoots) {
+    const prefix = `${root === "" ? "" : `${root}/`}public/`;
+    for (const f of input.files) if (f.startsWith(prefix)) out.add(`/${f.slice(prefix.length)}`);
+  }
+  return out;
 }
 
 export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArray<{ pattern: string }>) => void): TestBoundResult[] {
@@ -1435,11 +1446,7 @@ export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArr
   const ctx: Context = { tracer, files, read: input.read, resolver: new Resolver(files, input.read), parsed: new Map(), mutations: new Map(), modules: new Map(), requesterFixtures: new Set() };
   const results: TestBoundResult[] = [];
   // Files a document can open without a route: `public/`.
-  const publicPaths = new Set<string>();
-  for (const root of input.appRoots) {
-    const prefix = `${root === "" ? "" : `${root}/`}public/`;
-    for (const f of input.files) if (f.startsWith(prefix)) publicPaths.add(`/${f.slice(prefix.length)}`);
-  }
+  const publicPaths = publicPathsOf(input);
   const shared = setupSeeds(ctx, input.globalSetups ?? []);
   if (input.hooksUnread) shared.causes.add("address");
   // A host header the config sets (`use.extraHTTPHeaders`) is sent by every test.

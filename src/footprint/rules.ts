@@ -14,6 +14,8 @@ export interface Footprint {
    * `test_end` (take it off before `sentFootprint`).
    */
   requests?: Array<{ path: string; method?: string; cached?: boolean }>;
+  /** Not enumerable: every trace was read and parsed in full (A4's physical capture, review Fable B11). */
+  captured?: boolean;
 }
 
 export interface FootprintOrigins {
@@ -178,8 +180,10 @@ export interface TraceText {
  */
 export function footprintFromText(traces: Array<TraceText | null>, origins: FootprintOrigins): Footprint {
   const isApp = hostsFor(origins);
-  if (!isApp) return { paths: [], complete: false };
+  if (!isApp) return withRequests({ paths: [], complete: false }, [], false);
   const paths = new Set<string>();
+  // The physical capture: every trace read and parsed in full, whatever it holds (review Fable B11).
+  let captured = traces.length > 0;
   const requests: Array<{ path: string; method?: string; cached?: boolean }> = [];
   let complete = true;
   let sawNetwork = false;
@@ -220,6 +224,7 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
   for (const trace of traces) {
     if (!trace) {
       complete = false;
+      captured = false;
       continue;
     }
     try {
@@ -245,6 +250,7 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
       }
     } catch {
       complete = false;
+      captured = false;
     }
   }
   const sorted = [...paths].sort();
@@ -254,7 +260,13 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
   };
   // Not enumerable: a spread, `JSON.stringify` and every comparison see the footprint as it was,
   // so nothing Peeps is sent changes. The reporter reads it by name for its local record.
+  return withRequests(footprint, requests, captured);
+}
+
+/** The physical requests and whether their capture is whole: not enumerable, so nothing Peeps is sent changes. */
+function withRequests(footprint: Footprint, requests: Array<{ path: string; method?: string; cached?: boolean }>, captured: boolean): Footprint {
   Object.defineProperty(footprint, "requests", { value: requests, enumerable: false });
+  Object.defineProperty(footprint, "captured", { value: captured, enumerable: false });
   return footprint;
 }
 
