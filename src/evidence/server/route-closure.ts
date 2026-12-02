@@ -29,7 +29,9 @@ import { closureSetsOf } from "./closure-sets";
 export interface RouteRequests {
   /** Literal paths, `:id` for a computed segment. */
   paths: string[];
-  /** It also requests an address the scanner can't read. */
+  /** Where it navigates (a link, a form, the router, a redirect), apart from what it requests; absent is none. */
+  navigations?: string[];
+  /** It also requests, or navigates to, an address the scanner can't read. */
   opaque: boolean;
 }
 
@@ -334,6 +336,8 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   // Consumers: own-host requests, then shared server actions. Each source's requests are read
   // once, and each requested path matched once against the routes (review sol P1-6).
   const consumers = new Map<string, Set<string>>(routes.map((e) => [e.id, new Set<string>()]));
+  // Each route's navigations, to the routes they reach: their own edge kind (orchestrator ruling 1).
+  const navigates = new Map<string, Set<string>>(routes.map((e) => [e.id, new Set<string>()]));
   const opaque = new Set<string>();
   const requestsOf = (source: string) => input.requestsFor?.(source, serverSources.has(source)) ?? input.requests?.get(source);
   const placed = [...new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.id, e.pattern!])).entries()];
@@ -350,6 +354,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
       if (!requests) continue;
       if (requests.opaque) opaque.add(id);
       for (const p of requests.paths) for (const target of targets(p)) if (target !== id) consumers.get(target)!.add(id);
+      for (const p of requests.navigations ?? []) for (const target of targets(p)) if (target !== id) navigates.get(id)!.add(target);
     }
   }
   const actions = json(input.read, "server/server-reference-manifest.json");
@@ -380,6 +385,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     closure: sorted(closures.get(e.id)),
     outputs: sorted(outputs.get(e.id)),
     consumers: sorted(consumers.get(e.id)),
+    navigates: sorted(navigates.get(e.id)),
     flags: flagsOf(e.id),
   }));
   out.sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));

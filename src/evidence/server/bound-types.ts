@@ -90,6 +90,11 @@ export interface RouteBuild {
   outputs: string[];
   /** The `route:` ids whose closure calls this route: own-host server `fetch`, client→route calls, server actions. */
   consumers: string[];
+  /**
+   * The `route:` ids its own code navigates to (a link, a form, the router, a redirect): followed
+   * only from this route to them, never from them back (orchestrator ruling 1, codec v3).
+   */
+  navigates: string[];
   flags: RouteFlag[];
 }
 
