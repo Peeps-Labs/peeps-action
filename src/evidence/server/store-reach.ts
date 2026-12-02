@@ -1316,6 +1316,10 @@ const ENTRY_FILE = /(?:^|\/)app\/(?:.*\/)?(?:page|route|layout|template|default|
  * layouts its build closure holds, and whether it is prerendered.
  */
 export function routeEntries(build: Pick<RouteBuild, "id" | "closure" | "flags">): StoreReachRoute {
-  const entries = build.closure.filter((id) => id.startsWith("file:")).map((id) => id.slice("file:".length)).filter((file) => ENTRY_FILE.test(file));
+  // The app's own files: not Next's template copy for the route (`…templates/app-route.ts#server/…`), nor a package's.
+  const entries = build.closure
+    .filter((id) => id.startsWith("file:") && !id.includes("#"))
+    .map((id) => id.slice("file:".length))
+    .filter((file) => ENTRY_FILE.test(file) && !/(?:^|\/)node_modules\//.test(file));
   return { route: build.id, entries: [...new Set(entries)].sort(), prerendered: build.flags.includes("prerendered") };
 }
