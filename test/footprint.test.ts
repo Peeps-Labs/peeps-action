@@ -491,3 +491,16 @@ test("physical requests the way Playwright 1.63's trace marks them: routed and a
     { path: "/_next/image?url=/api/photo", method: "GET" },
   ]);
 });
+
+test("Fable B11: the physical capture is whole when every trace was read in full, whatever paths it holds; an unreadable trace isn't", async () => {
+  const { footprintFromText } = await import("../src/footprint/rules");
+  const origins = { baseUrls: ["http://localhost:3000"], origins: [] };
+  const elsewhere = JSON.stringify({ type: "resource-snapshot", snapshot: { request: { url: "https://cdn.example.com/x.js", method: "GET" }, response: { _transferSize: 10 } } });
+  const networkFree = footprintFromText([{ network: [elsewhere], actions: [] }], origins) as { complete: boolean; captured?: boolean; requests?: unknown[] };
+  assert.equal(networkFree.complete, false, "v2: no own-host path is no footprint");
+  assert.equal(networkFree.captured, true);
+  assert.deepEqual(networkFree.requests, []);
+  assert.equal((footprintFromText([null], origins) as { captured?: boolean }).captured, false);
+  assert.equal((footprintFromText([], origins) as { captured?: boolean }).captured, false);
+  assert.ok(!Object.keys(networkFree).includes("captured"), "not enumerable: test_end bytes unchanged");
+});

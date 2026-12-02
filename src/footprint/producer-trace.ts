@@ -47,10 +47,11 @@ type Binding = { expr: ts.Expression; ctx: Ctx } | { values: PValue[] } | { expr
 
 /**
  * A proven origin: `${origin}` (a URL's or request's `.origin`), or a scheme and host however
- * built (`${proto}://${host}`, `${url.protocol}//${host}`, `https://h`). A leading value without `://` is not one: it can
+ * built (`${proto}://${host}`, `${url.protocol}//${host}`, `https://h`), its host one value or a
+ * literal with an optional port: never `${host}${prefix}`, which can carry a path (review Fable B6). A leading value without `://` is not one: it can
  * carry a path prefix (`${process.env.PUBLIC_BASE}/a`, review sol 8).
  */
-export const PROVEN_ORIGIN = /^(?:\$\{origin\}|(?:\$\{x\}:?|[a-zA-Z][\w+.-]*:)\/\/[^/]*)+(?=\/|$)/;
+export const PROVEN_ORIGIN = /^(?:\$\{origin\}|(?:\$\{x\}:?|[a-zA-Z][\w+.-]*:)\/\/(?:\$\{x\}|[^/$]+)(?::(?:\d+|\$\{x\}))?)(?=\/|$)/;
 
 const MAX = 64;
 const MAX_ACTIVE = 200;
@@ -292,7 +293,7 @@ export class Producers {
     const seen = new Set<ts.Node>();
     const flows = new Set<ts.FunctionLikeDeclaration>();
     // Each place the store is: a use of it, classified.
-    const use = (node: ts.Expression, depth: number): void => {
+    const use = (node: ts.Expression, depth: number, alias = false): void => {
       if (unknown || seen.has(node)) return;
       seen.add(node);
       if (depth > MAX_DEPTH * 2) {
@@ -301,21 +302,27 @@ export class Producers {
       }
       const parent = node.parent;
       const where = node.getSourceFile().fileName;
-      if (ts.isParenthesizedExpression(parent) || ts.isAwaitExpression(parent) || ts.isNonNullExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) return use(parent, depth);
+      if (ts.isParenthesizedExpression(parent) || ts.isAwaitExpression(parent) || ts.isNonNullExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) return use(parent, depth, alias);
       // `box.get(k) ?? []`: the value is the store or a fresh one.
-      if (ts.isBinaryExpression(parent) && (parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return use(parent, depth);
-      if (ts.isConditionalExpression(parent) && parent.condition !== node) return use(parent, depth);
+      if (ts.isBinaryExpression(parent) && (parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return use(parent, depth, alias);
+      if (ts.isConditionalExpression(parent) && parent.condition !== node) return use(parent, depth, alias);
+      // Tested, compared, negated, interpolated: read.
+      if ((ts.isConditionalExpression(parent) && parent.condition === node) || ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isPrefixUnaryExpression(parent) || ts.isTemplateSpan(parent) || ts.isTypeOfExpression(parent) || (ts.isBinaryExpression(parent) && !isAssignment(parent))) return;
       if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name)) {
-        for (const ref of references(scopeOfDeclaration(parent), parent.name.text, parent.name)) use(ref, depth + 1);
+        for (const ref of references(scopeOfDeclaration(parent), parent.name.text, parent.name)) use(ref, depth + 1, alias);
         return;
       }
       if (ts.isPropertyAccessExpression(parent) && parent.expression === node) {
         const method = parent.name.text;
         const call = parent.parent;
         if (ts.isCallExpression(call) && call.expression === parent) {
-          if (method === "get") return use(call, depth + 1);
+          // Callbacks read its elements: each parameter is an element, and a write through one is a write into the store (review Fable B7).
+          if (STORE_READS.has(method) || COPIES.has(method)) for (const arg of call.arguments) if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) for (const p of arg.parameters) aliases(p.name, arg.body, depth);
+          if (method === "get" || ELEMENT_RESULTS.has(method)) return use(call, depth + 1, alias);
           // A copy of its elements (`(box.get(k) ?? []).filter(…)`): what is pushed into it may be written back.
-          if (COPIES.has(method)) return use(call, depth + 1);
+          if (COPIES.has(method)) return use(call, depth + 1, alias);
+          // In a collection that only holds the store's elements, an insert adds no value of its own.
+          if (alias && (method === "set" || method === "push" || method === "unshift")) return;
           if (method === "set" || method === "push" || method === "unshift") {
             for (const arg of method === "set" ? call.arguments.slice(1) : call.arguments) {
               const values = ts.isSpreadElement(arg) ? this.elements(this.evaluate(arg.expression, this.contextIn(where, arg))) : this.evaluate(arg, this.contextIn(where, arg));
@@ -332,26 +339,41 @@ export class Producers {
           unknown = true;
           return;
         }
-        // `.length`, `.size`: reads. A write to one of its fields: unclassified.
-        if (ts.isBinaryExpression(call) && call.left === parent && isAssignment(call)) unknown = true;
+        // `.length`, `.size`: reads. A write to one of its fields, however deep (`c.meta.x = …`): unclassified.
+        if (writtenThrough(parent)) unknown = true;
         return;
       }
       if (ts.isElementAccessExpression(parent) && parent.expression === node) {
-        if (ts.isBinaryExpression(parent.parent) && parent.parent.left === parent && isAssignment(parent.parent)) unknown = true;
+        if (writtenThrough(parent)) unknown = true;
+        // An element read by index is an element: follow it (`m.get(k)[0].id = …`).
+        else return use(parent, depth + 1, alias);
         return;
       }
-      if (ts.isForOfStatement(parent) && parent.expression === node) return;
+      // `for (const [k, v] of box)`: each loop variable is an element (review Fable B7).
+      if (ts.isForOfStatement(parent) && parent.expression === node) {
+        const decl = ts.isVariableDeclarationList(parent.initializer) ? parent.initializer.declarations[0] : undefined;
+        if (decl) aliases(decl.name, parent.statement, depth);
+        else unknown = true;
+        return;
+      }
       // Into a response body or another literal: read there (a limit: a module that mutates what it receives in a literal isn't seen).
       if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isArrayLiteralExpression(parent)) return;
       if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
         const callee = parent.expression;
-        if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && PURE_RECEIVERS.has(callee.expression.text)) return;
+        if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (PURE_RECEIVERS.has(callee.expression.text) || (callee.expression.text === "Object" && OBJECT_READS.has(callee.name.text)))) return;
         // Handed to a method that only reads or copies its arguments (`A.concat(B)`): read there.
         if (ts.isPropertyAccessExpression(callee) && (COPIES.has(callee.name.text) || STORE_READS.has(callee.name.text))) return;
         // Written back into the same store (`box.set(k, kept)`): its contents are what is pushed into it, seen there.
         if (ts.isPropertyAccessExpression(callee) && ["set", "push", "unshift"].includes(callee.name.text)) {
           const into = this.evaluate(callee.expression, this.contextIn(where, parent));
           if (into.length > 0 && into.every((v) => (v.kind === "store" && v.maker === maker) || (v.kind === "unknown" && v.madeBy === maker))) return;
+          // Into another collection declared here (`m.get(k).push(c)`): it holds the store's elements, so its uses are the store's too.
+          const holder = rootIdentifier(callee.expression);
+          const declaration = holder ? declarationOf(holder) : null;
+          if (holder && declaration) {
+            for (const ref of references(scopeOfDeclaration(declaration), holder.text, declaration.name)) use(ref, depth + 1, true);
+            return;
+          }
         }
         const fn = ts.isIdentifier(callee) ? this.functionAt(where, callee.text) : null;
         if (!fn) {
@@ -363,12 +385,15 @@ export class Producers {
           unknown = true;
           return;
         }
-        for (const ref of references(fn.fn.body, param.name.text)) use(ref, depth + 1);
+        for (const ref of references(fn.fn.body, param.name.text)) use(ref, depth + 1, alias);
         return;
       }
       // Returned: wherever its function is called, the store is.
       if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === node)) {
         const fn = ts.isReturnStatement(parent) ? enclosingFunction(parent) : parent;
+        // Returned by a read's callback (`reduce((best, m) => … ? m : best)`): the read's result.
+        const reader = fn?.parent;
+        if (fn && reader && ts.isCallExpression(reader) && reader.arguments.includes(fn as ts.Expression) && ts.isPropertyAccessExpression(reader.expression) && (STORE_READS.has(reader.expression.name.text) || COPIES.has(reader.expression.name.text))) return use(reader, depth + 1, alias);
         const fnName = fn ? functionName(fn) : null;
         if (!fn || !fnName) {
           unknown = true;
@@ -378,12 +403,17 @@ export class Producers {
         flows.add(fn);
         const sites = this.callSites(fn, fn.getSourceFile().fileName, fnName);
         if (sites === null) unknown = true;
-        else for (const site of sites) use(site, depth + 1);
+        else for (const site of sites) use(site, depth + 1, alias);
         return;
       }
       if (ts.isExpressionStatement(parent)) return;
       unknown = true;
     };
+    // Names bound to an element of the store, in `scope`: each reference is a use.
+    function aliases(name: ts.BindingName, scope: ts.Node, depth: number): void {
+      if (ts.isIdentifier(name)) for (const ref of references(scope, name.text, name)) use(ref, depth + 1);
+      else for (const el of name.elements) if (!ts.isOmittedExpression(el)) aliases(el.name, scope, depth);
+    }
     const decl = this.declared(file, name);
     if (decl?.fn) {
       // A function's opaque result: every call of it.
@@ -443,7 +473,8 @@ export class Producers {
     const out: ts.Identifier[] = [];
     const isDefault = !!fn && ts.isFunctionDeclaration(fn) && !!ts.getModifiers(fn)?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
     for (const other of this.files) {
-      if (!/\.[cm]?[jt]sx?$/.test(other) || other.includes("node_modules/")) continue;
+      // A test file runs in the test's process: what it does to a module's value never reaches the app's.
+      if (!/\.[cm]?[jt]sx?$/.test(other) || other.includes("node_modules/") || TEST_FILE.test(other)) continue;
       const source = this.source(other);
       if (!source || !source.text.includes(name)) continue;
       if (other === file) {
@@ -775,13 +806,49 @@ const isAssignment = (node: ts.BinaryExpression) => node.operatorToken.kind >= t
 
 const unwrapExpr = (n: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n) ? unwrapExpr(n.expression) : n);
 
+const TEST_FILE = /(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
 /** Methods that return a copy of a store's elements. */
 const COPIES = new Set(["filter", "slice", "toSorted", "toReversed", "concat", "sort", "reverse"]);
 
 /** Methods that read a store, or remove from it: none adds a value. */
 const STORE_READS = new Set(["concat", "sort", "toSorted", "reverse", "toReversed", "findLastIndex", "lastIndexOf", "get", "has", "find", "findLast", "findIndex", "filter", "at", "slice", "values", "entries", "keys", "forEach", "map", "flatMap", "some", "every", "includes", "indexOf", "reduce", "delete", "clear", "toString", "join"]);
 /** Receivers whose methods read what they're handed and keep nothing. */
-const PURE_RECEIVERS = new Set(["JSON", "NextResponse", "Response", "console", "Object", "Array", "String", "Number", "Math"]);
+const PURE_RECEIVERS = new Set(["JSON", "NextResponse", "Response", "console", "Array", "String", "Number", "Math"]);
+/** `Object`'s readers; `Object.assign` writes (review Fable B7). */
+const OBJECT_READS = new Set(["keys", "values", "entries", "fromEntries", "freeze", "isFrozen"]);
+/** Reads whose result is an element of the store (or an iterator over them). */
+const ELEMENT_RESULTS = new Set(["find", "findLast", "at", "pop", "shift", "values", "entries", "reduce"]);
+
+/** An access chain written to at its top: `a.b = …`, `a.b.c = …`, `a[0].id++`. */
+function writtenThrough(access: ts.Node): boolean {
+  let top = access;
+  while ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent)) && top.parent.expression === top) top = top.parent;
+  const p = top.parent;
+  if (ts.isBinaryExpression(p) && p.left === top && isAssignment(p)) return true;
+  if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) return true;
+  return ts.isDeleteExpression(p);
+}
+
+function rootIdentifier(node: ts.Expression): ts.Identifier | null {
+  let e = node;
+  for (;;) {
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) e = e.expression;
+    else if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "get") e = e.expression.expression;
+    else break;
+  }
+  return ts.isIdentifier(e) ? e : null;
+}
+
+/** The `const`/`let` an identifier names, in a block enclosing it. */
+function declarationOf(id: ts.Identifier): ts.VariableDeclaration | null {
+  for (let n: ts.Node | undefined = id.parent; n; n = n.parent) {
+    const statements = ts.isBlock(n) || ts.isSourceFile(n) ? n.statements : null;
+    if (!statements) continue;
+    for (const st of statements) if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === id.text) return d;
+  }
+  return null;
+}
 
 /** The block, function or file a declaration's name is scoped to. */
 function scopeOfDeclaration(d: ts.VariableDeclaration): ts.Node {

@@ -38,6 +38,7 @@ __export(reporter_exports, {
   identityOf: () => identityOf,
   isLastAttempt: () => isLastAttempt,
   narrowedOutcome: () => narrowedOutcome,
+  physicalOf: () => physicalOf,
   planKey: () => planKey,
   testFileOf: () => testFileOf
 });
@@ -284,8 +285,9 @@ function sentFootprint(footprint, origins, attempt) {
 }
 function footprintFromText(traces, origins) {
   const isApp = hostsFor(origins);
-  if (!isApp) return { paths: [], complete: false };
+  if (!isApp) return withRequests({ paths: [], complete: false }, [], false);
   const paths = /* @__PURE__ */ new Set();
+  let captured = traces.length > 0;
   const requests = [];
   let complete = true;
   let sawNetwork = false;
@@ -319,6 +321,7 @@ function footprintFromText(traces, origins) {
   for (const trace of traces) {
     if (!trace) {
       complete = false;
+      captured = false;
       continue;
     }
     try {
@@ -341,6 +344,7 @@ function footprintFromText(traces, origins) {
       }
     } catch {
       complete = false;
+      captured = false;
     }
   }
   const sorted = [...paths].sort();
@@ -348,7 +352,11 @@ function footprintFromText(traces, origins) {
     paths: sorted.slice(0, MAX_FOOTPRINT_PATHS),
     complete: complete && sawNetwork && sorted.length > 0 && sorted.length <= MAX_FOOTPRINT_PATHS
   };
+  return withRequests(footprint, requests, captured);
+}
+function withRequests(footprint, requests, captured) {
   Object.defineProperty(footprint, "requests", { value: requests, enumerable: false });
+  Object.defineProperty(footprint, "captured", { value: captured, enumerable: false });
   return footprint;
 }
 function keepsTrace(policy, attempt) {
@@ -661,6 +669,10 @@ function identityOf(test, rootDirAbs, rootDirRepo) {
 function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
+function physicalOf(footprint, result, repeated, hidden) {
+  if (result.status === "skipped" && result.duration === 0) return { requests: [], captured: true };
+  return { requests: footprint?.requests ?? [], captured: footprint?.captured === true && !repeated && !hidden };
+}
 var ATTACH_PLAN_DEADLINE_MS = 6e4;
 var ATTACH_FLUSH_DEADLINE_MS = 6e4;
 function attachDeadline(fallback) {
@@ -815,7 +827,8 @@ var PeepsCiReporter = class {
     const entry = this.entryFor(test);
     if (!entry && this.plan.evidence?.physical) {
       const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : void 0;
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: result.status === "skipped" && result.duration === 0 ? { paths: [], complete: true, requests: [] } : sentUnplanned ? { paths: sentUnplanned.paths, complete: sentUnplanned.complete, ...footprint?.requests ? { requests: footprint.requests } : {} } : null, file: testFileOf(test), line: test.location?.line };
+      const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line };
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 384, flag: "wx" });
       } catch (error2) {
@@ -827,7 +840,6 @@ var PeepsCiReporter = class {
       console.log(`[peeps] not planned, not reported: ${test.titlePath().join(" \u203A ")} (${result.status})`);
       return;
     }
-    const requests = footprint?.requests;
     const sent = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], {
       retry: result.retry,
       repeatEachIndex: test.repeatEachIndex,
@@ -835,8 +847,8 @@ var PeepsCiReporter = class {
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
     if (this.plan.evidence) {
-      const neverRan = result.status === "skipped" && result.duration === 0;
-      const har = neverRan ? { paths: [], complete: true, ...this.plan.evidence.physical ? { requests: [] } : {} } : sent ? { paths: sent.paths, complete: sent.complete, ...requests && this.plan.evidence.physical ? { requests } : {} } : null;
+      const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false) : null;
+      const har = physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null;
       const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har, file: testFileOf(test), line: test.location?.line };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
       try {
@@ -966,6 +978,7 @@ function htmlReportDir(config) {
   identityOf,
   isLastAttempt,
   narrowedOutcome,
+  physicalOf,
   planKey,
   testFileOf
 });

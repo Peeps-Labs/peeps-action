@@ -1699,7 +1699,10 @@ function attribute(input2) {
   const pageOf = (raw) => {
     let path25 = normalisePath(raw);
     if (base && (path25 === base || path25.startsWith(`${base}/`))) path25 = path25.slice(base.length) || "/";
-    if (path25.startsWith("/_next/image?url=")) return normalisePath(path25.slice("/_next/image?url=".length));
+    if (path25.startsWith("/_next/image?url=")) {
+      const inner = normalisePath(path25.slice("/_next/image?url=".length));
+      return inner.startsWith("/_next/image") ? null : pageOf(inner);
+    }
     if (path25 === "/_next/image" || path25.startsWith("/_next/static/") || input2.staticAssets.has(path25) || input2.publicFiles?.has(path25)) return "static";
     if (METADATA.test(path25) && !knownRoute(path25)) return "static";
     const data = NEXT_DATA.exec(path25);
@@ -1722,9 +1725,10 @@ function attribute(input2) {
       for (const request of attempt.requests) {
         ++spent;
         if (over()) break;
-        if (request.cached) continue;
-        const k = key(request.method, request.path);
-        seen.set(k, (seen.get(k) ?? 0) + 1);
+        if (!request.cached) {
+          const k = key(request.method, request.path);
+          seen.set(k, (seen.get(k) ?? 0) + 1);
+        }
         const page = pageOf(request.path);
         if (page === "static") continue;
         if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
@@ -1766,6 +1770,8 @@ function attributionInputOf(gathered) {
     routes: gathered.routes,
     staticAssets: gathered.staticAssets,
     buildId: gathered.buildId,
+    ...gathered.publicFiles ? { publicFiles: gathered.publicFiles } : {},
+    ...gathered.basePath ? { basePath: gathered.basePath } : {},
     invocations: gathered.invocations.map((invocation) => {
       const tests = new Set(invocation.tests);
       return {
@@ -1778,7 +1784,8 @@ function attributionInputOf(gathered) {
           bound: (record.unplanned ? void 0 : gathered.boundFor(record)) ?? { state: "all_routes", cause: "address" },
           requests: record.har?.requests ?? [],
           // No HAR, a partial one, or one with no physical requests read: the check can't pass on it.
-          complete: record.har !== null && record.har.complete !== false && record.har.requests !== void 0
+          // The physical capture's own flag (a whole trace, whatever paths it holds), not v2's "has paths" (review Fable B11).
+          complete: record.har !== null && record.har.requests !== void 0 && (record.har.captured ?? record.har.complete !== false) === true
         }))
       };
     })
@@ -3265,6 +3272,14 @@ async function executeAndReport(env, peeps, input2) {
   if (exitCode !== 0) process.exitCode = exitCode;
 }
 var MAX_RECEIPTS = 16;
+async function basePathOf(nextDir) {
+  try {
+    const manifest = JSON.parse(await (0, import_promises10.readFile)(import_node_path16.default.join(nextDir, "routes-manifest.json"), "utf8"));
+    return typeof manifest.basePath === "string" ? manifest.basePath : "";
+  } catch {
+    return "";
+  }
+}
 var BOUNDS_BUDGET_MS = 2e4;
 function unionBounds(results) {
   const out = /* @__PURE__ */ new Map();
@@ -3303,7 +3318,7 @@ async function boundsOf(env, specFiles, list) {
   if (!files) return null;
   const answer = await runBundled(import_node_path16.default.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
   if (!answer || answer === "timeout") return null;
-  return { byLocation: unionBounds(answer.results), routes: answer.routes };
+  return { byLocation: unionBounds(answer.results), routes: answer.routes, publicFiles: answer.publicFiles ?? [] };
 }
 async function recordEvidence(env, peeps, impact, scratch, collected, server) {
   const records = scratch.read("att-");
@@ -3326,7 +3341,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path16.default.relative(env.workspace, record.file).split(import_node_path16.default.sep).join("/")}:${record.line}`) : void 0;
       const deadline = Date.now() + 5e3;
       const result = attribute({
-        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId }),
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(import_node_path16.default.join(env.workingDirectory, ".next")) }),
         shouldStop: () => Date.now() > deadline
       });
       for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);

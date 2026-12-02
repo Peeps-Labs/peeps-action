@@ -121,6 +121,16 @@ export function planKey(id: { path: string; titlePath: string; pwProject: string
  * Attach mode's bounds. Planning and the last flushes are all Peeps adds to the customer's
  * run, and a Peeps that hangs (none of PeepsClient's calls time out) must not hold it open.
  */
+/**
+ * An attempt's physical requests and whether their capture is whole: every trace read in
+ * full, whatever paths it holds. A test Playwright skipped before it started (no fixture, no
+ * body: duration 0) made none. Repeats and hidden requests can't be told apart: never whole.
+ */
+export function physicalOf(footprint: { requests?: Array<{ path: string; method?: string; cached?: boolean }>; captured?: boolean } | undefined, result: { status: string; duration: number }, repeated: boolean, hidden: boolean): { requests: Array<{ path: string; method?: string; cached?: boolean }>; captured: boolean } {
+  if (result.status === "skipped" && result.duration === 0) return { requests: [], captured: true };
+  return { requests: footprint?.requests ?? [], captured: footprint?.captured === true && !repeated && !hidden };
+}
+
 export const ATTACH_PLAN_DEADLINE_MS = 60_000;
 export const ATTACH_FLUSH_DEADLINE_MS = 60_000;
 
@@ -300,7 +310,8 @@ export default class PeepsCiReporter implements Reporter {
     if (!entry && this.plan.evidence?.physical) {
       // An attempt Peeps never planned still ran against the app: attribution must see its requests (review sol 11).
       const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : undefined;
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: result.status === "skipped" && result.duration === 0 ? { paths: [], complete: true, requests: [] } : sentUnplanned ? { paths: sentUnplanned.paths, complete: sentUnplanned.complete, ...(footprint?.requests ? { requests: footprint.requests } : {}) } : null, file: testFileOf(test), line: test.location?.line };
+      const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line };
       try {
         writeFileSync(path.join(this.plan.evidence.dir, `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 0o600, flag: "wx" });
       } catch (error) {
@@ -314,7 +325,6 @@ export default class PeepsCiReporter implements Reporter {
       return;
     }
     // The physical requests stay local (A4's attribution): a test_end sends what it always sent.
-    const requests = footprint?.requests;
     const sent = footprint
       ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], {
           retry: result.retry,
@@ -325,8 +335,9 @@ export default class PeepsCiReporter implements Reporter {
       : undefined;
     if (this.plan.evidence) {
       // Skipped before it started (no fixture, no body ran): it made no request, so its HAR is whole and empty.
-      const neverRan = result.status === "skipped" && result.duration === 0;
-      const har = neverRan ? { paths: [], complete: true, ...(this.plan.evidence.physical ? { requests: [] } : {}) } : sent ? { paths: sent.paths, complete: sent.complete, ...(requests && this.plan.evidence.physical ? { requests } : {}) } : null;
+      // v2's footprint as today; the physical requests and their capture only when v3 asked (review Fable B11, B12).
+      const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false) : null;
+      const har = physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null;
       const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har, file: testFileOf(test), line: test.location?.line };
       const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
       try {

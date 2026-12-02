@@ -224,6 +224,46 @@ test("a test Playwright skipped before it started (no fixture, no body, duration
   await reporter.onEnd();
   const records = await Promise.all((await readdir(evidence)).filter((f) => f.startsWith("att-")).map(async (f) => JSON.parse(await readFile(path.join(evidence, f), "utf8"))));
   const byRetry = new Map(records.map((r) => [r.retry, r.har]));
-  assert.deepEqual(byRetry.get(0), { paths: [], complete: true, requests: [] });
-  assert.notEqual(byRetry.get(1)?.complete, true);
+  // The physical capture is whole and empty; v2's footprint fields stay what they are (review Fable B11, B12).
+  assert.deepEqual(byRetry.get(0), { paths: [], complete: false, requests: [], captured: true });
+  assert.notEqual(byRetry.get(1)?.captured, true);
+});
+
+test("Fable B12: at writer 2 (no physical evidence) a test skipped before it started keeps today's record exactly; physical evidence alone marks it captured", async (t) => {
+  const recordFor = async (physical: boolean) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "peeps-reporter-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const evidence = path.join(dir, "evidence");
+    const { mkdir, readdir, readFile } = await import("node:fs/promises");
+    await mkdir(evidence);
+    const plan: PlanFile = {
+      peepsUrl: "https://peeps.test",
+      rootDir: "e2e",
+      runs: [{ runId: "run-1", path: "e2e/shop.spec.ts", titlePath: "checkout works", pwProject: "chromium", credential: { exp: 1, sig: "s" } }],
+      footprints: { origins: [], hiddenRequests: [] },
+      evidence: { dir: evidence, ...(physical ? { physical: true } : {}) },
+    };
+    const planFile = path.join(dir, "plan.json");
+    await writeFile(planFile, JSON.stringify(plan));
+    process.env.PEEPS_PLAN_FILE = planFile;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch;
+    try {
+      const reporter = new PeepsCiReporter();
+      const rootDir = path.join(dir, "e2e");
+      reporter.onBegin({ rootDir } as FullConfig, {} as Suite);
+      const spec = { ...fakeTest(rootDir, 0), id: "skipped-2" } as unknown as TestCase;
+      reporter.onTestBegin(spec);
+      reporter.onTestEnd(spec, { ...fakeResult(0, "skipped"), duration: 0, attachments: [] } as unknown as TestResult);
+      await reporter.onEnd();
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.PEEPS_PLAN_FILE;
+    }
+    const [file] = (await readdir(evidence)).filter((f) => f.startsWith("att-"));
+    return JSON.parse(await readFile(path.join(evidence, file!), "utf8")).har;
+  };
+  // Today's footprint of an attempt with no trace: no paths, not complete.
+  assert.deepEqual(await recordFor(false), { paths: [], complete: false });
+  assert.deepEqual(await recordFor(true), { paths: [], complete: false, requests: [], captured: true });
 });
