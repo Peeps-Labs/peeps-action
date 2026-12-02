@@ -117,6 +117,8 @@ export function enrichNextDir(
           }
         },
         resolve: (from: string, spec: string) => resolver!.resolve(from, spec),
+        // Every creator of a store's key, wherever it is: a first-use registration is proven fresh only then.
+        files: () => listFiles!(),
       }
     : null;
   const states = tree ? routeStatesFor(closures, tree) : null;

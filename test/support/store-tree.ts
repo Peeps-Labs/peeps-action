@@ -10,6 +10,7 @@ export function sourceTree(files: Record<string, string>): SourceTree {
   const resolver = new Resolver(new Set(Object.keys(all)), (file) => all[file as keyof typeof all] ?? "");
   return {
     read: (file) => (file in all ? all[file as keyof typeof all]! : null),
+    files: () => Object.keys(all),
     resolve: (from, spec) => resolver.resolve(from, spec),
   };
 }

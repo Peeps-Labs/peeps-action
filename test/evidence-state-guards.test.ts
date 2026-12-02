@@ -294,3 +294,56 @@ test("fable #12: a walk that fails (a stack too deep) makes that route every sto
   assert.deepEqual(out["/d"]!.guards, EVERY);
   assert.deepEqual(out["/f"]!.stores, []);
 });
+
+// BUILD-PLAN §10 (membership vs value, sol Q-GUARD): a late first-use registration whose seed is
+// proven fresh, whose creators all agree, and whose handle is only read, is a membership write
+// and a value read (`registers`), not a late take.
+const lateRoute = (body: string, imports = `import { getOverride, getTimeline, overrideStore, setOverride } from "@/lib/variant-state";\nimport { draftStore, setDraft } from "@/lib/draft-store";\n`) => ({
+  "app/api/m/route.ts": `${imports}export async function POST(req: Request) {\n  const body = await req.json();\n  ${body}\n}\n`,
+});
+const lateOf = (files: Record<string, string>) => one(files, "app/api/m/route.ts")!.includes("late_store_take");
+
+test("membership: the resolveVariant pages, a fresh registration read after an await, no longer trip late_store_take", () => {
+  const page = `import { resolveVariant } from "@/lib/variant";\nexport default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {\n  const sp = await searchParams;\n  const v = await resolveVariant(sp, ["a", "b"]);\n  return <p>{v}</p>;\n}\n`;
+  assert.deepEqual(one({ "app/c/forms/signup/page.tsx": page }, "app/c/forms/signup/page.tsx"), NONE);
+  assert.equal(lateOf(lateRoute(`return Response.json({ v: getOverride() });`)), false);
+});
+
+test("membership: draftStore() below the await still trips: the late handle is written", () => {
+  assert.equal(lateOf(lateRoute(`setDraft(draftStore(), String(body));\n  return Response.json({});`)), true);
+  assert.equal(lateOf(lateRoute(`const s = overrideStore();\n  setOverride(s, "x");\n  return Response.json({});`)), true);
+});
+
+test("membership: a late handle written or handed to code Peeps can't read trips; one only serialised doesn't", () => {
+  assert.equal(lateOf(lateRoute(`getTimeline().push({ at: "now", variant: "x" });\n  return Response.json({});`)), true);
+  assert.equal(lateOf(lateRoute(`opaque(getTimeline());\n  return Response.json({});`, `import { getTimeline } from "@/lib/variant-state";\nimport { opaque } from "some-package";\n`)), true);
+  assert.equal(lateOf(lateRoute(`return Response.json({ t: getTimeline() });`)), false);
+});
+
+test("membership: an unproven seed trips: a call or a new in the initializer", () => {
+  const reg = `import { processState } from "@/lib/process-state";\n`;
+  assert.equal(lateOf(lateRoute(`return Response.json({ a: processState("clock", () => ({ at: Date.now() })).at });`, reg)), true);
+  assert.equal(lateOf(lateRoute(`return Response.json({ a: processState("seen", () => ({ m: new Map() })).m.size });`, reg)), true);
+  assert.equal(lateOf(lateRoute(`return Response.json({ a: processState("fresh", () => ({ n: 0, tags: [] })).n });`, reg)), false);
+});
+
+test("membership: creators that disagree on the seed trip: either may register first", () => {
+  const files = {
+    ...lateRoute(`return Response.json({ a: processState("pair", () => ({ n: 0 })).n });`, `import { processState } from "@/lib/process-state";\n`),
+    "lib/other.ts": `import { processState } from "./process-state";\nexport function other() { return processState("pair", () => ({ n: 1 })); }\n`,
+  };
+  assert.equal(lateOf(files), true);
+});
+
+test("membership: a callback that registers and only reads passes; one that writes trips", () => {
+  assert.equal(lateOf(lateRoute(`return Promise.resolve().then(() => Response.json({ v: getOverride() }));`)), false);
+  assert.equal(lateOf(lateRoute(`return Promise.resolve().then(() => { setDraft(draftStore(), "x"); return Response.json({}); });`)), true);
+});
+
+test("membership: a registration read after the await is `registers` on the store, and a test reads it without writing it", async () => {
+  const { storeReach, testEffects } = await import("../src/evidence/server/store-reach");
+  const files = { ...BENCH, ...lateRoute(`return Response.json({ v: getOverride() });`) };
+  const reached = storeReach([route("/m", "app/api/m/route.ts")], sourceTree(files));
+  assert.deepEqual(reached[0]!.stores, [{ id: "store:process:variant-override", access: "registers" }]);
+  assert.deepEqual(testEffects(reached, ["/m"]), { writes: [], reads: ["store:process:variant-override"] });
+});
