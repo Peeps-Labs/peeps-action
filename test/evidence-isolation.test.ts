@@ -361,3 +361,15 @@ test("attribution and isolation read one static predicate: what attribution call
   assert.equal(isBuildStatic("/base/_next/static/chunks/a.js", "/base"), true);
   for (const p of ["/_next/image", "/_next/static", "/_next/staticx/a.js", "/public/a.js", "/base/_next/static/a.js"]) assert.equal(isBuildStatic(p), false, p);
 });
+
+test("a window that ends at its last step recovers the attempt's own late requests (A12 replay #7–#10), and one whose step end would reach past the next attempt's begin keeps its slot end with teardown unproven", async () => {
+  const { windowsOf } = await import("../src/evidence/server/isolation");
+  const rec = (testId: string, start: number, slotEnd: number, end: number) => ({ testId, retry: 0, repeatEachIndex: 0, status: "passed", workerStartMs: start, workerEndMs: end, workerSlotEndMs: slotEnd, parallelIndex: 0 });
+  // a's own request at 205 lies past its slot end (200) but inside its step end (210).
+  const lines = [line(RESET, 101, 105), line("/c/x", 205, 207), line(RESET, 301, 305)];
+  assert.deepEqual(flags(attemptIsolation(windowsOf([rec("a", 100, 200, 210), rec("b", 300, 400, 400)]), log(lines), OPTS)), { "a#0": ALL, "b#0": ALL });
+  // Step end past b's begin: the slot end stands, teardown isn't proven, and the windows still don't overlap.
+  const clipped = flags(attemptIsolation(windowsOf([rec("a", 100, 200, 320), rec("b", 300, 400, 400)]), log(lines), OPTS));
+  assert.deepEqual(clipped["a#0"], ["reset_first", "work_drained", "non_overlapping"]);
+  assert.deepEqual(clipped["b#0"], ALL);
+});

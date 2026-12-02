@@ -31,6 +31,8 @@ export interface AttemptWindow {
   status: string;
   /** The worker slot that ran it (`TestResult.parallelIndex`); unknown proves nothing. */
   parallelIndex?: number;
+  /** Start + Playwright's duration, when `endMs` is the later step end: the end used if that one would reach the next attempt. */
+  slotEndMs?: number;
 }
 
 export interface IsolationOptions {
@@ -67,7 +69,16 @@ const ordered = (set: Set<IsolationFlag>): IsolationFlag[] => ISOLATION_FLAGS.fi
  */
 export function attemptIsolation(attempts: readonly AttemptWindow[], log: RequestLog, options: IsolationOptions): AttemptEvidence[] {
   // Only a skip before the attempt started (duration 0) ran nothing: one skipped part way ran its fixture, the reset included (A12 review).
-  const ran = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const sorted = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  // A window never ends after the next attempt's begin on its step end: its slot end stands, and its teardown is unproven (A12 replay).
+  const clipped = new Set<AttemptWindow>();
+  const ran = sorted.map((a, i) => {
+    const next = sorted[i + 1];
+    if (!next || a.endMs <= next.beginMs || a.slotEndMs === undefined || a.slotEndMs >= a.endMs || a.slotEndMs > next.beginMs) return a;
+    const kept = { ...a, endMs: a.slotEndMs };
+    clipped.add(kept);
+    return kept;
+  });
   const slots = new Set(ran.map((a) => a.parallelIndex));
   const oneSlot = slots.size <= 1 && !slots.has(undefined);
   const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
@@ -102,7 +113,7 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
     if (openingReset(own)) flags.add("reset_first");
     // The fixture closes what the test left open, and nothing started after the attempt ended and before the next reset.
     // A build static asset the browser loaded late runs no app code (A12 replay #6): left out, by attribution's own predicate.
-    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
+    if (options.teardownProven === true && !clipped.has(a) && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
     // Everything the attempt started had answered by the next reset, or wrote only into the store that reset dropped, in its process.
     const finished = (l: RequestLine) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
     const confined = (l: RequestLine) => nextReset !== undefined && l.pid === nextReset.pid && options.confined?.(l) === true;
@@ -143,11 +154,12 @@ export function isolationNeeded(run: { codecVersion: number; appGiven: boolean; 
  * and its `duration`): the runner hears of a test after its worker started it, and of its end
  * later still. A record without both has no window: no record, so no bit.
  */
-export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; workerStartMs?: number | null; workerEndMs?: number | null; parallelIndex?: number | null }>): AttemptWindow[] {
+export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; workerStartMs?: number | null; workerEndMs?: number | null; workerSlotEndMs?: number | null; parallelIndex?: number | null }>): AttemptWindow[] {
   const out: AttemptWindow[] = [];
   for (const r of records) {
     if (typeof r.workerStartMs !== "number" || typeof r.workerEndMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...(typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {}) });
+    const slot = typeof r.workerSlotEndMs === "number" && r.workerSlotEndMs < r.workerEndMs ? { slotEndMs: r.workerSlotEndMs } : {};
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...(typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {}), ...slot });
   }
   return out;
 }

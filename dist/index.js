@@ -3012,7 +3012,15 @@ async function recordServer(input2) {
 // src/evidence/server/isolation.ts
 var ordered = (set) => ISOLATION_FLAGS.filter((flag2) => set.has(flag2));
 function attemptIsolation(attempts, log, options) {
-  const ran = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const sorted = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const clipped = /* @__PURE__ */ new Set();
+  const ran = sorted.map((a, i) => {
+    const next = sorted[i + 1];
+    if (!next || a.endMs <= next.beginMs || a.slotEndMs === void 0 || a.slotEndMs >= a.endMs || a.slotEndMs > next.beginMs) return a;
+    const kept = { ...a, endMs: a.slotEndMs };
+    clipped.add(kept);
+    return kept;
+  });
   const slots = new Set(ran.map((a) => a.parallelIndex));
   const oneSlot = slots.size <= 1 && !slots.has(void 0);
   const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
@@ -3041,7 +3049,7 @@ function attemptIsolation(attempts, log, options) {
     const boundary = next ? nextReset ? nextReset.startMs : next.beginMs : Number.POSITIVE_INFINITY;
     const flags = /* @__PURE__ */ new Set(["non_overlapping"]);
     if (openingReset(own)) flags.add("reset_first");
-    if (options.teardownProven === true && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
+    if (options.teardownProven === true && !clipped.has(a) && !lines.some((l) => l.startMs >= a.endMs && l.startMs < boundary && !isBuildStatic(l.path, options.basePath))) flags.add("teardown_verified");
     const finished = (l) => l.status !== null && l.endMs !== null && l.endMs <= boundary;
     const confined = (l) => nextReset !== void 0 && l.pid === nextReset.pid && options.confined?.(l) === true;
     if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
@@ -3061,7 +3069,8 @@ function windowsOf(records) {
   const out = [];
   for (const r of records) {
     if (typeof r.workerStartMs !== "number" || typeof r.workerEndMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {} });
+    const slot = typeof r.workerSlotEndMs === "number" && r.workerSlotEndMs < r.workerEndMs ? { slotEndMs: r.workerSlotEndMs } : {};
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.workerStartMs, endMs: r.workerEndMs, status: r.status, ...typeof r.parallelIndex === "number" ? { parallelIndex: r.parallelIndex } : {}, ...slot });
   }
   return out;
 }

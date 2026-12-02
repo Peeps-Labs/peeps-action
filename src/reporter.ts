@@ -138,25 +138,36 @@ export function planKey(id: { path: string; titlePath: string; pwProject: string
  */
 
 /**
- * An attempt's window on its worker's clock (A11): its start before its fixtures, its end
- * (start plus duration), its status and the worker slot that ran it. Every attempt that ran
- * against the app has one, planned or not: an unplanned attempt between two planned ones
- * bounds their isolation (A12 review: sol 2).
+ * An attempt's window on its worker's clock (A11): its start before its fixtures, its end, its
+ * status and the worker slot that ran it. Every attempt that ran against the app has one,
+ * planned or not: an unplanned attempt between two planned ones bounds their isolation (A12
+ * review: sol 2). Playwright's `duration` is the time charged to its timeout slots, truncated,
+ * not wall time: fixture work in other slots falls outside it (A12 replay #7–#10). So the end is
+ * the later of start + duration and the last step's end (each step's own wall start and
+ * duration, on the same clock), never anything the worker didn't measure; the slot end is kept
+ * beside it, for an end that would reach the next attempt.
  */
-export function windowOf(test: Pick<TestCase, "repeatEachIndex">, result: Pick<TestResult, "status" | "startTime" | "duration" | "parallelIndex">) {
+export function windowOf(test: Pick<TestCase, "repeatEachIndex">, result: Pick<TestResult, "status" | "startTime" | "duration" | "parallelIndex"> & { steps?: TestResult["steps"] }) {
+  const start = result.startTime instanceof Date ? result.startTime.getTime() : null;
+  const slotEnd = start !== null && typeof result.duration === "number" ? start + result.duration : null;
+  let stepEnd = Number.NEGATIVE_INFINITY;
+  const walk = (steps: ReadonlyArray<{ startTime?: unknown; duration?: unknown; steps?: unknown }> | undefined) => {
+    for (const step of steps ?? []) {
+      if (step.startTime instanceof Date && typeof step.duration === "number" && step.duration >= 0) stepEnd = Math.max(stepEnd, step.startTime.getTime() + step.duration);
+      walk(step.steps as typeof steps);
+    }
+  };
+  walk(result.steps as never);
   return {
     repeatEachIndex: test.repeatEachIndex,
     status: result.status,
-    workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
-    workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+    workerStartMs: start,
+    workerEndMs: slotEnd === null ? null : Math.max(slotEnd, stepEnd),
+    workerSlotEndMs: slotEnd,
     parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
   };
 }
-/**
- * An attempt's physical requests and whether their capture is whole: every trace read in
- * full, whatever paths it holds. A test Playwright skipped before it started (no fixture, no
- * body: duration 0) made none. Repeats and hidden requests can't be told apart: never whole.
- */
+
 export function physicalOf(footprint: { requests?: Array<{ path: string; method?: string; cached?: boolean }>; captured?: boolean } | undefined, result: { status: string; duration: number }, repeated: boolean, hidden: boolean): { requests: Array<{ path: string; method?: string; cached?: boolean }>; captured: boolean } {
   if (result.status === "skipped" && result.duration === 0) return { requests: [], captured: true };
   return { requests: footprint?.requests ?? [], captured: footprint?.captured === true && !repeated && !hidden };

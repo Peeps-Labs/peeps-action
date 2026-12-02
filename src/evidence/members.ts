@@ -35,6 +35,8 @@ export interface AttemptRecord {
   workerStartMs?: number | null;
   /** Its end on the worker's clock, and the worker slot that ran it (A11's windows). */
   workerEndMs?: number | null;
+  /** Start + Playwright's duration when the end is a later step's end (`windowOf`). */
+  workerSlotEndMs?: number | null;
   parallelIndex?: number | null;
   /** An attempt Peeps never planned (run ""), recorded for attribution and isolation windows. */
   unplanned?: boolean;

@@ -707,11 +707,22 @@ function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
 function windowOf(test, result) {
+  const start = result.startTime instanceof Date ? result.startTime.getTime() : null;
+  const slotEnd = start !== null && typeof result.duration === "number" ? start + result.duration : null;
+  let stepEnd = Number.NEGATIVE_INFINITY;
+  const walk = (steps) => {
+    for (const step of steps ?? []) {
+      if (step.startTime instanceof Date && typeof step.duration === "number" && step.duration >= 0) stepEnd = Math.max(stepEnd, step.startTime.getTime() + step.duration);
+      walk(step.steps);
+    }
+  };
+  walk(result.steps);
   return {
     repeatEachIndex: test.repeatEachIndex,
     status: result.status,
-    workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
-    workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+    workerStartMs: start,
+    workerEndMs: slotEnd === null ? null : Math.max(slotEnd, stepEnd),
+    workerSlotEndMs: slotEnd,
     parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null
   };
 }

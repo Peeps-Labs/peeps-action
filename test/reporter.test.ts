@@ -483,3 +483,19 @@ test("one record per unplanned attempt on a physical recording: A4's physical re
   assert.deepEqual([record.runId, record.unplanned, record.status, record.parallelIndex, Math.round(record.workerEndMs - record.workerStartMs)], ["", true, "passed", 0, 12]);
   assert.ok(Array.isArray(record.har?.requests) && typeof record.har.captured === "boolean", JSON.stringify(record.har));
 });
+
+// Group C (A12 replay #7–#10): Playwright's duration is time charged to its timeout slots, not wall time, so start + duration can end before the fixture's own requests.
+test("an attempt's window ends at the later of start + duration and its last step's end, both on the worker's clock; the slot end is kept beside it", async () => {
+  const { windowOf } = await import("../src/reporter");
+  const start = new Date(1_000);
+  const step = (at: number, duration: number, steps: unknown[] = []) => ({ startTime: new Date(at), duration, steps });
+  // After Hooks (fixture teardown) ended at 1_090, past start + duration (1_044).
+  const result = { status: "passed", startTime: start, duration: 44.7, parallelIndex: 0, steps: [step(1_000, 30, [step(1_005, 40)]), step(1_040, 50)] };
+  const w = windowOf({ repeatEachIndex: 0 }, result as never);
+  assert.deepEqual([w.workerStartMs, w.workerEndMs, w.workerSlotEndMs], [1_000, 1_090, 1_044.7]);
+  // A child step ending last counts too; a step still open (duration -1) doesn't.
+  const nested = windowOf({ repeatEachIndex: 0 }, { ...result, steps: [step(1_000, 10, [step(1_020, 100)]), step(1_200, -1)] } as never);
+  assert.equal(nested.workerEndMs, 1_120);
+  // No steps: the slot end.
+  assert.equal(windowOf({ repeatEachIndex: 0 }, { ...result, steps: [] } as never).workerEndMs, 1_044.7);
+});
