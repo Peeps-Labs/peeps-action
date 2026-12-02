@@ -94,9 +94,8 @@ export function harnessInputOf(job: HarnessJob, enriched: Enrichment, read: (rep
       fixtures = "unreadable";
     }
   }
-  // Code that reads the environment whole or by a computed name can't be bound by names: unreadable, never narrowed.
-  const whole = enriched.wholeEnv.length > 0 || (sources?.dynamic.length ?? 0) > 0;
-  const env: HarnessInput["env"] = sources && !sources.unreadable && !whole ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
+  // A read of the environment whole or by a computed name names nothing: logged, it contributes nothing (BUILD-PLAN §2.1, §10).
+  const env: HarnessInput["env"] = sources && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
 }
 
@@ -188,8 +187,8 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       const result = c.admission.includes("middleware") || c.admission.includes("proxy") ? ` (${c.admission.join(", ")}: no closures)` : c.closureBudgetExceeded ? " (over budget: no closures)" : c.admission.length > 0 ? ` (admission: ${c.admission.join(", ")})` : "";
       log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
       if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
-      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: the environment can't be bound`);
-      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic[0]}: the environment can't be bound`);
+      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: those reads aren't bound`);
+      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic.length} file(s), such as ${enriched.harness.dynamic[0]}: those reads aren't bound`);
     }
   }
   // The leg is the job's own (`PrepareInput.leg`): one source for the binding and the harness.

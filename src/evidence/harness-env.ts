@@ -6,8 +6,10 @@ import ts from "typescript";
  * `process.env?.X`, `process.env["X"]`, `const { X } = process.env`, and `env.X` with `env` from
  * `node:process`. Comments, strings and `obj.process.env` name nothing. A read of the environment
  * whole or by a computed name (`parse(process.env)`, `{ ...process.env }`, a rest element,
- * `process.env[k]`) can't name a set: `dynamic`, which makes the environment component
- * unreadable rather than narrowed (review opus #4).
+ * `process.env[k]`) can't name a set: `dynamic`, logged by the job, contributing nothing
+ * (BUILD-PLAN §2.1 and §10). An index read over a constant list of names (`NAMES.filter((n) =>
+ * process.env[n])`, `for (const n of NAMES)`, `process.env[KEY]` with a `const` string) names
+ * that list.
  */
 export function envNamesIn(text: string, file = "source.tsx"): { names: string[]; dynamic: boolean } {
   let source: ts.SourceFile;
@@ -42,7 +44,11 @@ export function envNamesIn(text: string, file = "source.tsx"): { names: string[]
       if ((ts.isPropertyAccessExpression(parent)) && parent.expression === node) names.add(parent.name.text);
       else if (ts.isElementAccessExpression(parent) && parent.expression === node) {
         if (ts.isStringLiteralLike(parent.argumentExpression)) names.add(parent.argumentExpression.text);
-        else dynamic = true;
+        else {
+          const listed = constantNames(source, parent.argumentExpression);
+          if (listed) for (const name of listed) names.add(name);
+          else dynamic = true;
+        }
       } else if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isObjectBindingPattern(parent.name)) {
         for (const el of parent.name.elements) {
           if (el.dotDotDotToken) dynamic = true;
@@ -67,3 +73,91 @@ function isNameOnly(node: ts.Identifier): boolean {
   return ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p) || (ts.isPropertyAccessExpression(p) && p.name === node) || (ts.isPropertyAssignment(p) && p.name === node) || (ts.isVariableDeclaration(p) && p.name === node) || ts.isParameter(p) || ts.isBindingElement(p);
 }
 
+
+/** Array methods that read a list without changing it; their callback's first parameter is an element. */
+const ELEMENT_CALLBACK = new Set(["filter", "map", "some", "every", "forEach", "find", "findIndex", "flatMap"]);
+const READ_ONLY = new Set([...ELEMENT_CALLBACK, "includes", "indexOf", "join", "slice", "at"]);
+
+/**
+ * The names an index expression can only be, when they are a constant list: a `const` string,
+ * an element of a `const` array of string literals that is never changed, through a callback
+ * of a read-only array method or a `for…of`, never reassigned. Anything else: null.
+ */
+function constantNames(source: ts.SourceFile, expr: ts.Expression): string[] | null {
+  const e = unwrapExpr(expr);
+  if (ts.isStringLiteralLike(e)) return [e.text];
+  if (!ts.isIdentifier(e)) return null;
+  const name = e.text;
+  for (let node: ts.Node = e; node.parent; node = node.parent) {
+    const at = node.parent;
+    if (ts.isFunctionLike(at) && at.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) {
+      const first = at.parameters[0];
+      if (!first || !ts.isIdentifier(first.name) || first.name.text !== name || assigned(at, name)) return null;
+      const call = at.parent;
+      if (!(ts.isArrowFunction(at) || ts.isFunctionExpression(at)) || !ts.isCallExpression(call) || call.arguments[0] !== at) return null;
+      const callee = call.expression;
+      if (!ts.isPropertyAccessExpression(callee) || !ELEMENT_CALLBACK.has(callee.name.text)) return null;
+      return constantList(source, callee.expression);
+    }
+    if (ts.isForOfStatement(at) && ts.isVariableDeclarationList(at.initializer) && at.initializer.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) {
+      if (!(at.initializer.flags & ts.NodeFlags.Const) && assigned(at.statement, name)) return null;
+      return constantList(source, at.expression);
+    }
+  }
+  const declared = declarationsOf(source, name);
+  if (declared.length !== 1 || !declared[0]!.initializer) return null;
+  const init = unwrapExpr(declared[0]!.initializer);
+  return isConst(declared[0]!) && ts.isStringLiteralLike(init) ? [init.text] : null;
+}
+
+/** A `const` array of string literals, declared once in the file and only ever read. */
+function constantList(source: ts.SourceFile, expr: ts.Expression): string[] | null {
+  const e = unwrapExpr(expr);
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every(ts.isStringLiteralLike) ? e.elements.map((el) => (el as ts.StringLiteralLike).text) : null;
+  if (!ts.isIdentifier(e)) return null;
+  const declared = declarationsOf(source, e.text);
+  if (declared.length !== 1 || !isConst(declared[0]!) || !declared[0]!.initializer) return null;
+  const init = unwrapExpr(declared[0]!.initializer);
+  if (!ts.isArrayLiteralExpression(init) || !init.elements.every(ts.isStringLiteralLike)) return null;
+  let readOnly = true;
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === e.text && node !== declared[0]!.name) {
+      const p = node.parent;
+      const ok =
+        (ts.isPropertyAccessExpression(p) && p.expression === node && READ_ONLY.has(p.name.text) && ts.isCallExpression(p.parent) && p.parent.expression === p) ||
+        (ts.isForOfStatement(p) && p.expression === node) ||
+        (ts.isPropertyAccessExpression(p) && p.name === node);
+      if (!ok) readOnly = false;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return readOnly ? init.elements.map((el) => (el as ts.StringLiteralLike).text) : null;
+}
+
+const unwrapExpr = (n: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) ? unwrapExpr(n.expression) : n);
+
+function declarationsOf(source: ts.SourceFile, name: string): ts.VariableDeclaration[] {
+  const out: ts.VariableDeclaration[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) out.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
+
+const isConst = (d: ts.VariableDeclaration) => ts.isVariableDeclarationList(d.parent) && (d.parent.flags & ts.NodeFlags.Const) !== 0;
+
+/** The identifier is assigned, or updated, anywhere within the node. */
+function assigned(within: ts.Node, name: string): boolean {
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(node.left) && node.left.text === name) found = true;
+    if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && ts.isIdentifier(node.operand) && node.operand.text === name) found = true;
+    ts.forEachChild(node, visit);
+  };
+  visit(within);
+  return found;
+}
