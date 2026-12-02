@@ -52,7 +52,6 @@ import {
   bounded,
   legGate,
   namedLegCodec,
-  takeMatrixLeg,
   type matrixLegOf,
   testedTreeSha,
   boundedIsolation,
@@ -172,11 +171,12 @@ export async function runReport(
   env: RunnerEnv,
   peeps: PeepsClient,
   options: {
-    matrixLeg?: ReturnType<typeof matrixLegOf>;
+    /** The job's leg inputs, taken by main before anything spawns (`takeMatrixLeg`): required, so no caller reads an environment they're gone from. */
+    matrixLeg: ReturnType<typeof matrixLegOf>;
     /** Seams for the A13 wiring test: the negotiation and the fingerprint (`prepareImpact`). */
     negotiate?: typeof negotiateTargetedRuns;
     prepareImpact?: typeof prepareImpact;
-  } = {},
+  },
 ): Promise<void> {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
@@ -192,7 +192,7 @@ export async function runReport(
   const specFiles = specFilesOf(list).map((file) => path.relative(env.workspace, path.join(rootDirAbs, file)).split(path.sep).join("/"));
   const started = Date.now();
   // A13: which matrix entry this job is; one the action can't tell apart runs as version 2.
-  const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
+  const matrixLeg = options.matrixLeg;
   const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : undefined;
   if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
