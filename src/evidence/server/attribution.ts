@@ -71,7 +71,8 @@ const METADATA = /^\/(?:favicon\.ico|robots\.txt|sitemap(?:-\d+)?\.xml|manifest\
 export function normalisePath(path: string): string {
   const [bare, query] = path.split("?", 2) as [string, string | undefined];
   const p = bare.length > 1 ? bare.replace(/\/+$/, "") : bare;
-  if (p === "/_next/image" && query !== undefined) {
+  // At the end of the path, so a basePath's (`/base/_next/image`) keeps its url too (review Fable re-check B10-R).
+  if (p.endsWith("/_next/image") && query !== undefined) {
     const url = new URLSearchParams(query).get("url");
     return url && url.startsWith("/") && !url.startsWith("//") ? `${p}?url=${url}` : p;
   }

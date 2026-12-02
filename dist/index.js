@@ -535,17 +535,18 @@ async function isModule(file) {
     dir = parent;
   }
 }
-var RECORD_TRACES = `const recordTrace = (use) => {
+var recordTraces = (physical) => `const recordTrace = (use) => {
   const trace = use?.trace;
   const mode = (typeof trace === "string" ? trace : trace?.mode) ?? "off";
-  if (!["off", "retain-on-failure", "on-first-retry", "retry-with-trace", "on-all-retries", "retain-on-first-failure", "retain-on-failure-and-retries"].includes(mode))
+  const physical = ${physical ? "true" : "false"};
+  if (!physical && !["off", "retain-on-failure", "on-first-retry", "retry-with-trace", "on-all-retries", "retain-on-first-failure", "retain-on-failure-and-retries"].includes(mode))
     return { ...use, peepsCustomerTrace: mode };
   return {
     ...use,
     peepsCustomerTrace: mode,
     trace: mode === "off"
       ? { mode: "on", snapshots: true, screenshots: false, sources: false }
-      : { ...(typeof trace === "object" ? trace : {}), mode: "on" },
+      : { ...(typeof trace === "object" ? trace : {}), mode: "on", ...(physical ? { snapshots: true } : {}) },
   };
 };
 withEvidence.use = recordTrace(withEvidence.use);
@@ -629,7 +630,7 @@ const withEvidence = {
     video: config.use?.video === undefined ? defaultVideo : config.use.video,
   },
 };
-${options.ownsApp ? OWN_APP : ""}${options.collectFootprints ? RECORD_TRACES : ""}${options.coverage ? recordCoverage(options.coverage.worker, options.coverage.dir) : ""}`;
+${options.ownsApp ? OWN_APP : ""}${options.collectFootprints || options.physical ? recordTraces(options.physical === true) : ""}${options.coverage ? recordCoverage(options.coverage.worker, options.coverage.dir) : ""}`;
   const source = esm ? `import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 ${load}
@@ -1676,7 +1677,7 @@ var METADATA = /^\/(?:favicon\.ico|robots\.txt|sitemap(?:-\d+)?\.xml|manifest\.(
 function normalisePath(path25) {
   const [bare, query] = path25.split("?", 2);
   const p = bare.length > 1 ? bare.replace(/\/+$/, "") : bare;
-  if (p === "/_next/image" && query !== void 0) {
+  if (p.endsWith("/_next/image") && query !== void 0) {
     const url = new URLSearchParams(query).get("url");
     return url && url.startsWith("/") && !url.startsWith("//") ? `${p}?url=${url}` : p;
   }
@@ -3212,6 +3213,7 @@ async function executeAndReport(env, peeps, input2) {
   if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
   const evidence = input2.impact ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir, ...input2.impact?.bounds ? { physical: true } : {} };
+  const physical = plan.evidence?.physical === true;
   await (0, import_promises10.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   let exitCode;
   try {
@@ -3232,14 +3234,14 @@ async function executeAndReport(env, peeps, input2) {
         tracked: plan2.tracked,
         nextDir: plan2.nextDir,
         ...ambient ? { ambient: Promise.resolve(ambient) } : {},
-        runTests: (files, index) => runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path16.default.join(blobDir, `report-${index}.zip`) }),
+        runTests: (files, index) => runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path16.default.join(blobDir, `report-${index}.zip`) }, physical),
         attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null }))
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
     } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage);
+      exitCode = await runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, physical);
     }
     if (evidence && input2.impact) {
       await recordEvidence(env, peeps, input2.impact, evidence, { coverage: coverage !== void 0, har: input2.footprints?.record === true }, server).catch((error) => {
@@ -3403,7 +3405,7 @@ function v3PartsOf(records, attributed) {
   const { cause, run } = attributed.result.qualification;
   return { bounds, producers, isolation: /* @__PURE__ */ new Map(), effects: /* @__PURE__ */ new Map(), invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
 }
-async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation) {
+async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, physical = false) {
   const reporterPath = import_node_path16.default.join(__dirname, "reporter.js");
   const reporters = invocation ? invocation.files === null ? "list" : `${reporterPath},list${invocation.blobFile ? ",blob" : ""}` : `${reporterPath},list,html`;
   const args = ["playwright", "test", `--reporter=${reporters}`];
@@ -3412,6 +3414,7 @@ async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {},
     capture = await prepareCaptureConfig(env, {
       ...narrowed ? { defaultRetries: NARROWED_DEFAULT_RETRIES } : {},
       ...collectFootprints ? { collectFootprints } : {},
+      ...physical ? { physical } : {},
       ...coverage ? { coverage } : {},
       ...invocation ? { ownsApp: true } : {}
     });

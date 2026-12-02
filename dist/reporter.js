@@ -312,7 +312,7 @@ function footprintFromText(traces, origins) {
     const parsed = new URL(snapshot.request.url, origins.baseUrls.find((base) => hostnameOf(base)));
     if (!APP_PROTOCOLS.has(parsed.protocol) || !appHosts.has(parsed.host)) return;
     let p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    const image = p === "/_next/image" ? parsed.searchParams.get("url") : null;
+    const image = p.endsWith("/_next/image") ? parsed.searchParams.get("url") : null;
     if (image && image.startsWith("/") && !image.startsWith("//")) p = `${p}?url=${image}`;
     const method = (snapshot.request.method ?? "GET").toUpperCase();
     const cached = snapshot.response?._transferSize === 0;

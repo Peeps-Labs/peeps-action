@@ -370,3 +370,12 @@ test("Fable B10 wiring: the scanner names the app's public files, and the build'
   assert.equal(await basePathOf(dir), "/docs");
   assert.equal(await basePathOf(nodePath.join(dir, "missing")), "");
 });
+
+test("Fable re-check B10-R: next/image of an own route under a basePath is that route, on both sides (HAR capture and attribution)", async () => {
+  const { footprintFromText } = await import("../src/footprint/rules");
+  const fp = footprintFromText([{ network: [JSON.stringify({ type: "resource-snapshot", snapshot: { request: { url: "http://localhost:3000/base/_next/image?url=%2Fbase%2Fapi%2Fimg&w=64", method: "GET" }, response: { _transferSize: 10 } } })], actions: [] }], { baseUrls: ["http://localhost:3000"], origins: [] }) as { requests?: Array<{ path: string }> };
+  assert.deepEqual(fp.requests?.map((r) => r.path), ["/base/_next/image?url=/base/api/img"]);
+  const p = "/base/_next/image?url=%2Fbase%2Fapi%2Fimg&w=64";
+  const out = attribute({ routes: ["/a", "/api/img"], staticAssets: new Set<string>(), buildId: "B", basePath: "/base", invocations: [{ log: okLog([p]), attempts: [{ run: "r1", retry: 0, complete: true, bound: { state: "verified", routes: ["/a"] }, requests: [{ path: p }] }] }] } as never);
+  assert.deepEqual(out.qualification, { cause: "route_unexplained", run: "r1", route: "/api/img" });
+});

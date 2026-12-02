@@ -54,17 +54,24 @@ export async function isModule(file: string): Promise<boolean> {
  * the policy from \`peepsCustomerTrace\`, per project. A mode this doesn't know (from a
  * later Playwright) is left alone.
  */
-const RECORD_TRACES = `const recordTrace = (use) => {
+/**
+ * When v3 records each attempt's physical requests (`physical`), every trace keeps snapshots,
+ * whatever the customer's options say: without them the trace holds no request, and a whole,
+ * empty trace would pass the HAR check with nothing to check (review Fable re-check B11-R).
+ * Their kept traces then carry snapshots too.
+ */
+const recordTraces = (physical: boolean) => `const recordTrace = (use) => {
   const trace = use?.trace;
   const mode = (typeof trace === "string" ? trace : trace?.mode) ?? "off";
-  if (!["off", "retain-on-failure", "on-first-retry", "retry-with-trace", "on-all-retries", "retain-on-first-failure", "retain-on-failure-and-retries"].includes(mode))
+  const physical = ${physical ? "true" : "false"};
+  if (!physical && !["off", "retain-on-failure", "on-first-retry", "retry-with-trace", "on-all-retries", "retain-on-first-failure", "retain-on-failure-and-retries"].includes(mode))
     return { ...use, peepsCustomerTrace: mode };
   return {
     ...use,
     peepsCustomerTrace: mode,
     trace: mode === "off"
       ? { mode: "on", snapshots: true, screenshots: false, sources: false }
-      : { ...(typeof trace === "object" ? trace : {}), mode: "on" },
+      : { ...(typeof trace === "object" ? trace : {}), mode: "on", ...(physical ? { snapshots: true } : {}) },
   };
 };
 withEvidence.use = recordTrace(withEvidence.use);
@@ -125,7 +132,7 @@ const recordCoverage = (worker: string, dir: string) => `if (process.env.TEST_WO
 }
 `;
 
-export async function prepareCaptureConfig(env: RunnerEnv, options: { defaultRetries?: number; collectFootprints?: boolean; coverage?: { worker: string; dir: string }; ownsApp?: boolean } = {}): Promise<{
+export async function prepareCaptureConfig(env: RunnerEnv, options: { defaultRetries?: number; collectFootprints?: boolean; physical?: boolean; coverage?: { worker: string; dir: string }; ownsApp?: boolean } = {}): Promise<{
   configPath: string;
   cleanup: () => Promise<void>;
 }> {
@@ -174,7 +181,7 @@ const withEvidence = {
     video: config.use?.video === undefined ? defaultVideo : config.use.video,
   },
 };
-${options.ownsApp ? OWN_APP : ""}${options.collectFootprints ? RECORD_TRACES : ""}${options.coverage ? recordCoverage(options.coverage.worker, options.coverage.dir) : ""}`;
+${options.ownsApp ? OWN_APP : ""}${options.collectFootprints || options.physical ? recordTraces(options.physical === true) : ""}${options.coverage ? recordCoverage(options.coverage.worker, options.coverage.dir) : ""}`;
   // Await both raw CJS exports and the unwrapped value, matching Playwright's
   // async loader. Export a default envelope so its own unwrap cannot discard
   // an original config's unrelated `default` property.

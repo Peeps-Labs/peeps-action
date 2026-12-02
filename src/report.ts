@@ -355,6 +355,7 @@ export async function executeAndReport(
   if (input.footprints) plan.footprints = { origins: input.footprints.origins, hiddenRequests: input.footprints.hiddenRequests };
   const evidence = input.impact ? await openScratch(process.env.RUNNER_TEMP ?? tmpdir()).catch(() => null) : null;
   if (evidence) plan.evidence = { dir: evidence.dir, ...(input.impact?.bounds ? { physical: true } : {}) };
+  const physical = plan.evidence?.physical === true;
   await writeFile(planFile, JSON.stringify(plan), { mode: 0o600 });
 
   let exitCode: number;
@@ -380,14 +381,14 @@ export async function executeAndReport(
         nextDir: plan.nextDir,
         ...(ambient ? { ambient: Promise.resolve(ambient) } : {}),
         runTests: (files, index) =>
-          runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) }),
+          runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) }, physical),
         attempts: () => (evidence.read("att-") as AttemptRecord[]).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null })),
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
     } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
+      exitCode = await runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage, undefined, physical);
     }
     if (evidence && input.impact) {
       // Evidence never fails a run: whatever goes wrong reading or sending it, Playwright's
@@ -632,6 +633,8 @@ async function runPlaywright(
   coverage?: { worker: string; dir: string },
   /** One invocation of a server recording: its test files, or none for ambient; its report as a blob to merge. */
   invocation?: { files: string[] | null; blobFile: string | null },
+  /** v3 records each attempt's physical requests: every trace keeps snapshots (review Fable re-check B11-R). */
+  physical = false,
 ): Promise<number> {
   const reporterPath = path.join(__dirname, "reporter.js");
   // The ambient run reports no test, so it needs no plan: the list reporter alone.
@@ -642,6 +645,7 @@ async function runPlaywright(
     capture = await prepareCaptureConfig(env, {
       ...(narrowed ? { defaultRetries: NARROWED_DEFAULT_RETRIES } : {}),
       ...(collectFootprints ? { collectFootprints } : {}),
+      ...(physical ? { physical } : {}),
       ...(coverage ? { coverage } : {}),
       ...(invocation ? { ownsApp: true } : {}),
     });
