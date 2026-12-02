@@ -25,6 +25,8 @@ export interface PlaywrightList {
     configFile?: string;
     /** Resolved, as the `--list` (with `CI=1`) resolved it. */
     workers?: number;
+    /** Playwright's webServer: one object, an array of them, or null. */
+    webServer?: unknown;
     projects?: Array<{ name: string; dependencies?: string[]; teardown?: string; retries?: number; use?: { baseURL?: string; extraHTTPHeaders?: Record<string, string> } }>;
     globalSetup?: string | string[] | null;
     globalTeardown?: string | string[] | null;

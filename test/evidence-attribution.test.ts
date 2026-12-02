@@ -387,3 +387,28 @@ test("a record says which recording invocation ran it: a setup test counted in t
   const input = attributionInputOf({ invocations: [{ log, tests: ["x"], buildChanged: false, index: 1 }, { log, tests: ["x"], buildChanged: false, index: 2 }], records: [rec(1), rec(2)], boundFor: () => undefined, routes: [], staticAssets: new Set(), buildId: "" } as never);
   assert.deepEqual(input.invocations.map((i) => i.attempts.map((a) => a.requests[0]!.path)), [["/from-1"], ["/from-2"]]);
 });
+
+// All_routes precision (i): an all-routes attempt's own-host requests are checked against the
+// recorded routes as a verified bound's are against its bound; a miss refuses nothing, it says the
+// member didn't land, so Peeps keeps it every-store.
+test("each member says whether every own-host request of every attempt landed on a recorded route; static files land; a miss on an all-routes member refuses nothing", () => {
+  const all = { state: "all_routes" as const, cause: "script" as const };
+  const out = attribute(
+    input([
+      {
+        log: ok([line("/a"), line("/d/7"), line("/nowhere"), line("/c"), line("/c"), line("/_next/static/chunks/app.js")]),
+        attempts: [
+          att("r1", all, [{ path: "/a" }, { path: "/d/7" }, { path: "/_next/static/chunks/app.js" }]),
+          att("r2", all, [{ path: "/nowhere" }]),
+          { ...att("r2", all, [{ path: "/c" }]), retry: 1 },
+          att("r3", verified("/c"), [{ path: "/c" }]),
+        ],
+      },
+    ]),
+  );
+  assert.deepEqual(out.landed, { r1: true, r2: false, r3: true });
+  assert.deepEqual(out.qualification, { cause: null, run: null, route: null }, "an all-routes miss is no refusal");
+  // A verified member's request outside its bound still refuses, as before.
+  const outside = attribute(input([{ log: ok([line("/a")]), attempts: [att("r5", verified("/c"), [{ path: "/a" }])] }]));
+  assert.equal(outside.qualification.cause, "route_unexplained");
+});

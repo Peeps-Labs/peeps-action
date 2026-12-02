@@ -819,9 +819,9 @@ var RECORDING_CODEC_VERSION = 2;
 var CODEC_FORMAT_VERSION = 3;
 var LAYERS = ["browser", "server", "worker_thread", "worker_process", "build", "database"];
 var EVIDENCE_KINDS = ["code", "out", "css", "route", "table"];
-var FINGERPRINT_V3 = ["closureSets", "routes", "admission", "closureBudgetExceeded", "harness"];
+var FINGERPRINT_V3 = ["closureSets", "routes", "admission", "closureBudgetExceeded", "harness", "closedWorld"];
 var FOOTPRINTS_V3 = ["inventory", "contracts", "invocations", "qualification"];
-var MEMBER_V3 = ["bound", "isolation", "producers", "effects"];
+var MEMBER_V3 = ["bound", "isolation", "producers", "effects", "landedOnRecorded"];
 var MAGIC = [80, 81, 73, 82];
 var NO_LAYER = 255;
 var MAX_STRING_BYTES = 4096;
@@ -1026,6 +1026,7 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
           bytes.push(...Buffer.from(each.digest, "hex"));
         }
       }
+      u8(value.closedWorld ? 1 : 0);
     }
     return new Uint8Array(bytes);
   }
@@ -1080,6 +1081,7 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
       indexList(member.producers);
       indexList(member.effects.writes);
       indexList(member.effects.reads);
+      u8(member.landedOnRecorded ? 1 : 0);
     }
   }
   if (needs === 3) {
@@ -1471,6 +1473,42 @@ function unfactor(factored) {
 }
 var referencesOf = (factored) => factored.routes.reduce((n, r) => n + r.closure.length, 0);
 
+// src/evidence/closed-world.ts
+var MAX_DEPTH = 4;
+var SHELL = /[|&;<>()$`\\'"*?[\]{}~!#]/;
+var ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=[^\s]*$/;
+var STANDALONE = /^(?:\.\/)?(?:[\w@.-]+\/)*\.next\/standalone\/server\.js$/;
+function kindOf2(command, scripts, depth) {
+  if (depth > MAX_DEPTH) return null;
+  const parts = command.trim().split("&&").map((part) => part.trim());
+  if (parts.some((part) => part === "" || SHELL.test(part))) return null;
+  const kinds = parts.map((part) => simpleKind(part.split(/\s+/), scripts, depth));
+  if (kinds.slice(0, -1).some((kind) => kind !== "build")) return null;
+  return kinds[kinds.length - 1];
+}
+function simpleKind(words, scripts, depth) {
+  let rest = words;
+  while (rest.length > 0 && ENV_ASSIGNMENT.test(rest[0])) rest = rest.slice(1);
+  const [head, ...args] = rest;
+  if (head === void 0) return null;
+  if (head === "npx") {
+    const at = args.findIndex((word) => !word.startsWith("-"));
+    return at < 0 ? null : simpleKind(args.slice(at), scripts, depth);
+  }
+  if (head === "next") return args[0] === "start" || args[0] === "dev" ? "server" : args[0] === "build" ? "build" : null;
+  if (head === "node") return args.length >= 1 && STANDALONE.test(args[0]) && !args[0].split("/").includes("..") ? "server" : null;
+  let name;
+  if (head === "npm") name = args[0] === "start" ? "start" : args[0] === "run" || args[0] === "run-script" ? args[1] : void 0;
+  else if (head === "pnpm" || head === "yarn" || head === "bun") name = args[0] === "run" ? args[1] : head === "bun" ? void 0 : args[0];
+  if (name === void 0 || scripts === null) return null;
+  const script = Object.hasOwn(scripts, name) ? scripts[name] : void 0;
+  return typeof script === "string" ? kindOf2(script, scripts, depth + 1) : null;
+}
+function closedWorld(input2) {
+  if (input2.start === null || input2.admission.includes("middleware") || input2.admission.includes("proxy")) return false;
+  return kindOf2(input2.start, input2.scripts, 0) === "server";
+}
+
 // src/evidence/fingerprint/wire.ts
 function toWire(fingerprint) {
   return {
@@ -1533,7 +1571,15 @@ function fingerprintV3(fingerprint, key, input2) {
     stores: states[i].stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
     guards: [...states[i].guards]
   }));
-  return { closureSets: sets, routes, admission: [...input2.closures.admission], closureBudgetExceeded: input2.closures.closureBudgetExceeded, harness: input2.harness.map((h) => ({ ...h })) };
+  return {
+    closureSets: sets,
+    routes,
+    admission: [...input2.closures.admission],
+    closureBudgetExceeded: input2.closures.closureBudgetExceeded,
+    harness: input2.harness.map((h) => ({ ...h })),
+    // Middleware or a proxy runs before every route: never a closed world, whatever the caller says.
+    closedWorld: input2.closedWorld && !input2.closures.admission.includes("middleware") && !input2.closures.admission.includes("proxy")
+  };
 }
 function fingerprintRecording(fingerprint, key, v3) {
   const entities = [];
@@ -1569,7 +1615,8 @@ function footprintsV3(key, members, input2) {
       bound: bound.state === "verified" ? { state: "verified", routes: bound.routes.map(route) } : bound,
       isolation: isolation.map((a) => ({ ...a, flags: [...a.flags] })),
       producers: producers.map((f) => tokenOf(key, f)),
-      effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) }
+      effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) },
+      landedOnRecorded: input2.landed.get(member.run) === true
     });
   }
   return {
@@ -1708,6 +1755,16 @@ var say2 = (line) => console.log(`[peeps] ${line}`);
 function statesOf(routes) {
   return new Map((routes.states ?? []).map(({ route, stores, guards }) => [route, { stores, guards }]));
 }
+function packageScripts(appDir) {
+  try {
+    const scripts = JSON.parse((0, import_node_fs3.readFileSync)(import_node_path7.default.join(appDir, "package.json"), "utf8")).scripts;
+    if (scripts === void 0) return {};
+    if (typeof scripts !== "object" || scripts === null) return null;
+    return Object.fromEntries(Object.entries(scripts).filter((entry) => typeof entry[1] === "string"));
+  } catch {
+    return null;
+  }
+}
 async function prepareImpact(input2, log = say2) {
   const asked = input2.collect.filter((c) => c.fingerprint);
   if (asked.length === 0) return null;
@@ -1778,6 +1835,8 @@ async function prepareImpact(input2, log = say2) {
   const leg = input2.legParts ? legOf({ ...input2.legParts, harness: asked.map((collect) => ({ projectId: collect.projectId, digests: digests.get(collect.projectId) ?? null })) }) : null;
   const unnamed = leg === null && asked.some((c) => Math.min(c.codecVersion, writer) >= 3);
   if (unnamed) log("recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read)");
+  const world = closures !== null && closedWorld({ start: input2.harness ? input2.harness.appStart?.start ?? input2.harness.webServer ?? null : null, scripts: packageScripts(input2.appDir), admission: closures.admission });
+  if (closures) log(`route evidence: ${world ? "Next itself serves the app (a closed world)" : "not proven that Next itself serves the app, so no closed world"}`);
   const projects = [];
   for (const asks of asked) {
     const collect = unnamed ? { ...asks, codecVersion: Math.min(asks.codecVersion, 2) } : asks;
@@ -1786,7 +1845,7 @@ async function prepareImpact(input2, log = say2) {
     const codecVersion = Math.min(collect.codecVersion, writer);
     const states = input2.states ?? (enriched?.states ? () => statesOf(enriched) : void 0);
     if (closures && enriched && harness && states && codecVersion >= 3) {
-      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness, extraEntities: enriched.traceOnly });
+      const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: states(closures), harness, extraEntities: enriched.traceOnly, closedWorld: world });
       try {
         if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
         else if ((0, import_node_zlib2.gzipSync)(encodePayload(v3, codecVersion, writer)).length <= MAX_BLOB_BYTES) blob = v3;
@@ -1950,7 +2009,8 @@ function attribute(input2) {
     if (path26 === "/_next" || path26.startsWith("/_next/")) return null;
     return path26;
   };
-  const covers = (bound, page) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
+  const covers = (bound, page) => bound.state === "verified" ? bound.routes.some((route) => surfaceMeetsFetched(route, page)) : knownRoute(page) !== void 0;
+  const landed = {};
   const key = (method, path26) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path26)}`;
   const invocations = [];
   for (const invocation of input2.invocations) {
@@ -1961,7 +2021,11 @@ function attribute(input2) {
     if (invocation.log.state === "transport_uncounted") refuse("transport_uncounted");
     const seen = /* @__PURE__ */ new Map();
     for (const attempt of [...invocation.attempts].sort((a, b) => a.run < b.run ? -1 : a.run > b.run ? 1 : a.retry - b.retry)) {
-      if (!attempt.complete) refuse("exact_base_incomplete", attempt.run);
+      if (attempt.run !== "" && !(attempt.run in landed)) landed[attempt.run] = true;
+      if (!attempt.complete) {
+        refuse("exact_base_incomplete", attempt.run);
+        if (attempt.run !== "") landed[attempt.run] = false;
+      }
       for (const request of attempt.requests) {
         ++spent;
         if (over()) break;
@@ -1971,7 +2035,9 @@ function attribute(input2) {
         }
         const page = pageOf(request.path);
         if (page === "static") continue;
-        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
+        const covered = page !== null && covers(attempt.bound, page);
+        if (!covered && attempt.run !== "") landed[attempt.run] = false;
+        if (page === null || !covered && attempt.bound.state === "verified") refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
       }
     }
     const served2 = /* @__PURE__ */ new Map();
@@ -2002,7 +2068,8 @@ function attribute(input2) {
     invocations.push({ runs, excess: [...excess].sort(), servedUnexplained });
   }
   if (stopped) refuse("closure_over_budget");
-  return { qualification, invocations };
+  if (stopped) for (const run of Object.keys(landed)) landed[run] = false;
+  return { qualification, invocations, landed };
 }
 var LOST = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
 function attributionInputOf(gathered) {
@@ -3302,11 +3369,14 @@ function composeV3Parts(input2) {
     if (whole2) contracts = [...new Set(contract.map((r) => r.runId))].sort();
   }
   const { cause, run } = input2.attributed.result.qualification;
+  const verdicts = input2.attributed.result.landed ?? {};
+  const landed = new Map([...bounds.keys()].map((run2) => [run2, Object.hasOwn(verdicts, run2) && verdicts[run2] === true]));
   return {
     bounds,
     producers,
     isolation,
     effects,
+    landed,
     ...input2.inventory ? { inventory: input2.inventory } : {},
     ...contracts ? { contracts } : {},
     // Each invocation's runs of this batch only (another project's batch has its own footprints);
@@ -3549,12 +3619,18 @@ function listedTestsOf(list, rootDir) {
   for (const suite of list.suites) walk3(suite, [], true);
   return out;
 }
+function singleWebServer(webServer) {
+  if (typeof webServer !== "object" || webServer === null || Array.isArray(webServer)) return null;
+  const { command, cwd } = webServer;
+  return typeof command === "string" && cwd === void 0 ? command : null;
+}
 function harnessJobOf(env, list, rootDirAbs, specFiles) {
   const abs = (file) => import_node_path17.default.resolve(rootDirAbs, file);
   const projects = list.config.projects ?? [];
   const hooks = list.config.globalSetups && list.config.globalTeardowns ? [...list.config.globalSetups, ...list.config.globalTeardowns] : null;
   return {
     appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
+    webServer: singleWebServer(list.config.webServer),
     extraEnv: [],
     env: { ...process.env, CI: "1" },
     // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).

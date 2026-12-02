@@ -26,7 +26,7 @@ export interface ComposeInput {
   /** Every attempt record of the job: other projects' and unplanned ones too, whose windows bound this project's isolation. */
   jobRecords: AttemptRecord[];
   attributed: {
-    result: Pick<AttributionResult, "qualification" | "invocations">;
+    result: Pick<AttributionResult, "qualification" | "invocations"> & { landed?: AttributionResult["landed"] };
     locate: (record: { file?: string; line?: number }) => { bound: TestBound; producers: string[] } | undefined;
   };
   /** A7: the identities of the repository config's whole `--list`; null when it couldn't be read. */
@@ -171,11 +171,15 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
   }
 
   const { cause, run } = input.attributed.result.qualification;
+  // All_routes precision (i): attribution's verdict per member; one it never saw didn't land.
+  const verdicts = input.attributed.result.landed ?? {};
+  const landed = new Map([...bounds.keys()].map((run) => [run, Object.hasOwn(verdicts, run) && verdicts[run] === true]));
   return {
     bounds,
     producers,
     isolation,
     effects,
+    landed,
     ...(input.inventory ? { inventory: input.inventory } : {}),
     ...(contracts ? { contracts } : {}),
     // Each invocation's runs of this batch only (another project's batch has its own footprints);
