@@ -306,8 +306,8 @@ export class Producers {
       // `box.get(k) ?? []`: the value is the store or a fresh one.
       if (ts.isBinaryExpression(parent) && (parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || parent.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return use(parent, depth, alias);
       if (ts.isConditionalExpression(parent) && parent.condition !== node) return use(parent, depth, alias);
-      // Tested, compared, negated, interpolated: read.
-      if ((ts.isConditionalExpression(parent) && parent.condition === node) || ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isPrefixUnaryExpression(parent) || ts.isTemplateSpan(parent) || ts.isTypeOfExpression(parent) || (ts.isBinaryExpression(parent) && !isAssignment(parent))) return;
+      // Tested, compared, negated, interpolated, rendered: read.
+      if (ts.isJsxExpression(parent) || ts.isJsxSpreadAttribute(parent) || (ts.isElementAccessExpression(parent) && parent.argumentExpression === node) || (ts.isConditionalExpression(parent) && parent.condition === node) || ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isPrefixUnaryExpression(parent) || ts.isTemplateSpan(parent) || ts.isTypeOfExpression(parent) || (ts.isBinaryExpression(parent) && !isAssignment(parent))) return;
       if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name)) {
         for (const ref of references(scopeOfDeclaration(parent), parent.name.text, parent.name)) use(ref, depth + 1, alias);
         return;
@@ -357,9 +357,13 @@ export class Producers {
         return;
       }
       // Into a response body or another literal: read there (a limit: a module that mutates what it receives in a literal isn't seen).
+      // Spread into an array (`[...box.values()]`): a copy of its elements, followed as the store (review Fable re-check B7).
+      if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) return use(parent.parent, depth + 1, alias);
       if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isArrayLiteralExpression(parent)) return;
       if (ts.isCallExpression(parent) && parent.arguments.includes(node)) {
         const callee = parent.expression;
+        // `Array.from(box.values())`, `Object.values(store)`, `Object.entries(store)`: copies of its elements, followed as the store.
+        if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && ((callee.expression.text === "Array" && callee.name.text === "from") || (callee.expression.text === "Object" && (callee.name.text === "values" || callee.name.text === "entries"))) && parent.arguments[0] === node) return use(parent, depth + 1, alias);
         if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (PURE_RECEIVERS.has(callee.expression.text) || (callee.expression.text === "Object" && OBJECT_READS.has(callee.name.text)))) return;
         // Handed to a method that only reads or copies its arguments (`A.concat(B)`): read there.
         if (ts.isPropertyAccessExpression(callee) && (COPIES.has(callee.name.text) || STORE_READS.has(callee.name.text))) return;
