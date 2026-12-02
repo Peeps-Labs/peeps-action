@@ -766,7 +766,7 @@ var ACTION_VERSION = "1.17.0";
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
 var STORE_ACCESS = ["reader", "writer", "handle", "registers"];
 var GUARD_FLAGS = ["shared_state", "late_store_take", "background_work"];
-var ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted", "route_unplaced"];
+var ADMISSION_FLAGS = ["middleware", "proxy", "tracing_config", "manifests_unreadable", "routing_config", "transport_uncounted", "route_unplaced", "closure_over_budget"];
 var HARNESS_COMPONENTS = ["app_start", "environment", "fixtures", "project", "matrix", "workers", "retries"];
 var QUALIFICATION_CAUSES = [
   "harness_unbound",
@@ -1550,7 +1550,7 @@ async function prepareImpact(input2, log = say2) {
     if (closures && enriched && harnessInput && input2.states && codecVersion >= 3) {
       const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: input2.states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
       try {
-        if (!("routes" in v3)) log(closures.closureBudgetExceeded ? "route evidence: over the closure budget, so this fingerprint goes up as version 1" : "route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
+        if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
         else if ((0, import_node_zlib2.gzipSync)(encodePayload(v3, codecVersion, writer)).length <= MAX_BLOB_BYTES) blob = v3;
         else log("route evidence: the version 3 fingerprint is over the upload cap, so it goes up as version 1");
       } catch (error) {

@@ -208,7 +208,7 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       const v3 = fingerprintRecording(fingerprint, collect.key, { closures, states: input.states(closures), harness: harnessDigests(collect.key, harnessInput), extraEntities: enriched.traceOnly });
       // Version 3 never costs the upload: one it can't encode, or past the size cap, goes up as version 1 (review opus #7).
       try {
-        if (!("routes" in v3)) log(closures.closureBudgetExceeded ? "route evidence: over the closure budget, so this fingerprint goes up as version 1" : "route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
+        if (!("routes" in v3)) log("route evidence: a route has no closure or state, so this fingerprint goes up as version 1");
         else if (gzipSync(encodePayload(v3, codecVersion, writer)).length <= MAX_BLOB_BYTES) blob = v3;
         else log("route evidence: the version 3 fingerprint is over the upload cap, so it goes up as version 1");
       } catch (error) {

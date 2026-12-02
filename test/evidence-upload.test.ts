@@ -255,12 +255,15 @@ test("closures factor into sets: ids every route shares are one set, each route 
   assert.ok(sets.every((set) => set.length > 0));
 });
 
-test("with no admission refusal, a route: entity the closures miss (a build over its budget) keeps the fingerprint at version 1 (S1 N2)", async () => {
+test("with no admission refusal, a route: entity the closures miss keeps the fingerprint at version 1; a build over its budget says so as admission bit 7 (S1 N2, BUILD-PLAN §10)", async () => {
   const { fingerprintRecording: compose } = await import("../src/evidence/recording");
   const routeEntities = [...fingerprint.entities.keys()].filter((id) => id.startsWith("route:"));
   assert.ok(routeEntities.length > 0);
-  const over = compose(fingerprint, key, { closures: { routes: [], admission: [], closureBudgetExceeded: true, unplaced: [] }, states: new Map(), harness: [] });
-  assert.equal("routes" in over, false);
+  const missing = compose(fingerprint, key, { closures: { routes: [], admission: [], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [] });
+  assert.equal("routes" in missing, false);
+  const over = compose(fingerprint, key, { closures: { routes: [], admission: ["closure_over_budget"], closureBudgetExceeded: true, unplaced: [] }, states: new Map(), harness: [] });
+  assert.ok(over.kind === "fingerprint" && over.routes?.length === 0 && over.closureBudgetExceeded === true);
+  assert.equal(encodePayload(over, 3, 3)[4], 3);
   // An admission bit lifts it: a proxy's fingerprint carries no records, and is version 3.
   const proxy = compose(fingerprint, key, { closures: { routes: [], admission: ["proxy"], closureBudgetExceeded: false, unplaced: [] }, states: new Map(), harness: [] });
   assert.deepEqual(proxy.kind === "fingerprint" && proxy.routes, []);
