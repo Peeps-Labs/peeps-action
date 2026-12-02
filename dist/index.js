@@ -819,9 +819,13 @@ function byIndexes(a, b) {
 var KEYED_TEST = /^test:[0-9a-f]{32}$/;
 var KEYED_STORE = /^store:[0-9a-f]{32}$/;
 var kindOf = (id) => id.slice(0, id.indexOf(":") + 1);
+var kindOnly = (id) => kindOf(id) !== "" && id === kindOf(id);
 function checkV3(value) {
   const every = (ids, ok, what) => {
-    for (const id of ids) if (!ok(id)) fail(`${what}: ${id.slice(0, 80)}`);
+    for (const id of ids) {
+      if (kindOnly(id)) fail(`${what}: ${id} is only its kind`);
+      if (!ok(id)) fail(`${what}: ${id.slice(0, 80)}`);
+    }
   };
   if (value.kind === "fingerprint") {
     const entities = new Set(value.entities.map((entity) => entity.id));
@@ -834,7 +838,9 @@ function checkV3(value) {
       every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
       every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
       every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
+      if (route.flags.includes("unplaced")) fail("the unplaced route flag is reserved: an unplaced route has no record");
     }
+    if (value.admission.length === 0) every(value.entities.map((entity) => entity.id).filter((id) => kindOf(id) === "route:"), (id) => routeIds.has(id), "route: entity with no route record");
     return;
   }
   every(value.inventory, (id) => KEYED_TEST.test(id), "inventory not a keyed test: id");
@@ -845,7 +851,7 @@ function checkV3(value) {
   }
   for (const invocation of value.invocations) every(invocation.excess, (id) => kindOf(id) === "route:", "excess not route:");
   const file = value.qualification.file;
-  if (file !== null && kindOf(file) !== "file:") fail(`qualification file not file: ${file.slice(0, 80)}`);
+  if (file !== null) every([file], (id) => kindOf(id) === "file:", "qualification file not file:");
 }
 function versionOf(value) {
   if (value.kind === "fingerprint") return carries(value, FINGERPRINT_V3, "fingerprint") ? 3 : 1;
@@ -1259,8 +1265,9 @@ function layerOf(plain) {
 function fingerprintV3(fingerprint, key, input2) {
   const states = input2.closures.routes.map((route) => input2.states.get(route.id));
   if (states.some((state) => state === void 0)) return null;
-  const keyed = (ids) => ids.map((id) => tokenOf(key, id));
   const records = new Set(input2.closures.routes.map((route) => route.id));
+  if (input2.closures.admission.length === 0 && [...fingerprint.entities.keys()].some((id) => id.startsWith("route:") && !records.has(id))) return null;
+  const keyed = (ids) => ids.map((id) => tokenOf(key, id));
   const named2 = /* @__PURE__ */ new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`)]);
   const { sets, byRoute } = closureSetsOf(input2.closures.routes.map((route) => keyed(route.closure.filter((id) => named2.has(id)))));
   const routes = input2.closures.routes.map((route, i) => ({
@@ -2051,7 +2058,7 @@ function requestLog(started, logs) {
   let inFlight = 0;
   let overflow = false;
   let uncounted = false;
-  let missing = false;
+  let missing = started.length === 0;
   for (const pid of started) {
     const log = logs.get(pid);
     if (!rawLog(log)) {
