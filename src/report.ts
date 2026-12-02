@@ -51,7 +51,8 @@ import {
   announceSetsOf,
   bounded,
   capForLeg,
-  matrixLegOf,
+  takeMatrixLeg,
+  type matrixLegOf,
   testedTreeSha,
   boundedIsolation,
   completionFields,
@@ -166,7 +167,7 @@ export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: s
   };
 }
 
-export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
+export async function runReport(env: RunnerEnv, peeps: PeepsClient, options: { matrixLeg?: ReturnType<typeof matrixLegOf> } = {}): Promise<void> {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
@@ -181,7 +182,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
   const specFiles = specFilesOf(list).map((file) => path.relative(env.workspace, path.join(rootDirAbs, file)).split(path.sep).join("/"));
   const started = Date.now();
   // A13: which matrix entry this job is; one the action can't tell apart runs as version 2.
-  const matrixLeg = matrixLegOf(process.env);
+  const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
   if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
   const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : undefined;

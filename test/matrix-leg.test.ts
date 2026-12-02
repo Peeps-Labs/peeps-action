@@ -106,3 +106,20 @@ test("the called-workflow check compares owner/repo/path, case-folded, ignoring 
     assert.match(matrixLegOf({ GITHUB_WORKFLOW_REF: run, "INPUT_LEG-WORKFLOW-REF": ref }).ambiguous ?? "", /called workflow/, ref);
   }
 });
+
+// Review round 1 (sol B1, Opus N5): the raw matrix and key reach no child process.
+test("takeMatrixLeg reads the leg inputs and removes them from the environment, so the app, the tests and agent tools never inherit them", async () => {
+  const { takeMatrixLeg } = await import("../src/three-sets");
+  const vars = env({ "INPUT_LEG-MATRIX": '{"browser":"chromium"}', "INPUT_LEG-JOB-TOTAL": "2", "INPUT_LEG-KEY": "secret-ish", OTHER: "kept" }) as NodeJS.ProcessEnv;
+  const expected = matrixLegOf({ ...vars });
+  assert.deepEqual(takeMatrixLeg(vars), expected);
+  assert.deepEqual(Object.keys(vars).filter((k) => k.startsWith("INPUT_LEG-")), []);
+  assert.equal(vars.OTHER, "kept");
+});
+
+test("main takes the leg inputs first thing, beside the github token, before anything can spawn", () => {
+  const main = readFileSync(path.join(__dirname, "..", "src", "main.ts"), "utf8");
+  const token = main.indexOf("takeGithubToken(process.env)");
+  const leg = main.indexOf("takeMatrixLeg(process.env)");
+  assert.ok(token > 0 && leg > 0 && leg - token < 400, "taken together, at the top of main");
+});

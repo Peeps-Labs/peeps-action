@@ -318,7 +318,9 @@ export function legOf(input: LegInput): string | null {
  * defaults (`leg-matrix: ${{ toJSON(matrix) }}`, `leg-job-total: ${{ strategy.job-total }}`,
  * `leg-workflow-ref: ${{ job.workflow_ref }}`); a customer's `leg-key` joins them, and settles the
  * ambiguity below, but never replaces the job's own matrix.
- * Hashed here, so no matrix value leaves the job. The entry's own values, not its index: a re-run
+ * Only a hash of them goes to Peeps (a plain SHA-256: values with little entropy could be guessed
+ * from it), and the inputs are taken out of the environment before anything spawns
+ * (`takeMatrixLeg`). The entry's own values, not its index: a re-run
  * is the same leg, and an entry added to the matrix moves no other.
  *
  * Ambiguous, so version 3 is refused for the job (`capForLeg`), never a leg the server would guess:
@@ -354,6 +356,20 @@ export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): 
   if (!ref) return { parts, ambiguous: "a job whose workflow file the runner didn't name (GitHub Enterprise Server, or an older runner), so a called workflow can't be told apart; give it a leg-key" };
   if (fileOf(ref) !== fileOf(runRef)) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
   return { parts, ambiguous: null };
+}
+
+/** The action.yml inputs `matrixLegOf` reads. */
+export const LEG_INPUTS = ["INPUT_LEG-MATRIX", "INPUT_LEG-JOB-TOTAL", "INPUT_LEG-WORKFLOW-REF", "INPUT_LEG-KEY"] as const;
+
+/**
+ * `matrixLegOf`, then the inputs removed from `env`, as the github token is (`preview.ts`): the
+ * app, the tests and agent tools copy the action's environment, and the matrix's values or a
+ * customer's key need go no further. Call it before anything spawns.
+ */
+export function takeMatrixLeg(env: NodeJS.ProcessEnv): ReturnType<typeof matrixLegOf> {
+  const leg = matrixLegOf(env);
+  for (const name of LEG_INPUTS) delete env[name];
+  return leg;
 }
 
 /** A job whose leg is ambiguous runs as version 2: every project's codec capped, so no leg, no sets and no v3 recording go up. */

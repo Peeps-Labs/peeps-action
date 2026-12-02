@@ -1385,6 +1385,12 @@ function matrixLegOf(env) {
   if (fileOf(ref) !== fileOf(runRef)) return { parts, ambiguous: "a job in a called workflow, whose caller may be a matrix; give it a leg-key" };
   return { parts, ambiguous: null };
 }
+var LEG_INPUTS = ["INPUT_LEG-MATRIX", "INPUT_LEG-JOB-TOTAL", "INPUT_LEG-WORKFLOW-REF", "INPUT_LEG-KEY"];
+function takeMatrixLeg(env) {
+  const leg = matrixLegOf(env);
+  for (const name of LEG_INPUTS) delete env[name];
+  return leg;
+}
 function capForLeg(negotiated, ambiguous) {
   if (!ambiguous || !negotiated.collect) return negotiated;
   return { ...negotiated, collect: negotiated.collect.map((c) => ({ ...c, codecVersion: Math.min(c.codecVersion, 2) })) };
@@ -3533,7 +3539,7 @@ function harnessJobOf(env, list, rootDirAbs, specFiles) {
     matrix: { leg: process.env.GITHUB_JOB ?? "", values: null }
   };
 }
-async function runReport(env, peeps) {
+async function runReport(env, peeps, options = {}) {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
@@ -3544,7 +3550,7 @@ async function runReport(env, peeps) {
   const files = await specFilePayload(env, list);
   const specFiles = specFilesOf(list).map((file) => import_node_path17.default.relative(env.workspace, import_node_path17.default.join(rootDirAbs, file)).split(import_node_path17.default.sep).join("/"));
   const started = Date.now();
-  const matrixLeg = matrixLegOf(process.env);
+  const matrixLeg = options.matrixLeg ?? takeMatrixLeg(process.env);
   if (matrixLeg.ambiguous) console.log(`[peeps] not recording for verified selection: this job's leg can't be told apart (${matrixLeg.ambiguous})`);
   const negotiated = capForLeg(await negotiateTargetedRuns(env, peeps), matrixLeg.ambiguous);
   const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
@@ -7927,6 +7933,7 @@ function onDefaultBranch(env) {
 }
 async function main() {
   const githubToken = takeGithubToken(process.env);
+  const matrixLeg = takeMatrixLeg(process.env);
   const requested = resolveMode(process.env).trim();
   const attach = (process.env["INPUT_MODE"] ?? process.env.PEEPS_MODE ?? "").trim();
   if (attach === "attach-start" || attach === "attach-finish") {
@@ -7991,7 +7998,7 @@ async function main() {
           (error) => console.log(`[peeps] inventory skipped: ${String(error)}`)
         );
       }
-      await runReport(env, peeps);
+      await runReport(env, peeps, { matrixLeg });
       return;
     case "run":
       await runDispatched(env, peeps);
