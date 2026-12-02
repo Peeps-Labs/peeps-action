@@ -30,6 +30,11 @@ import { IMMUTABLE, immutableEvidence, madeClass, sharedBindings } from "./guard
 export interface SourceTree {
   /** A repository-relative file's text, or null when it isn't there. */
   read(file: string): string | null;
+  /**
+   * Every code file of the repository, when known: a first-use registration is proven fresh
+   * only when every creator of its key agrees on the seed, wherever it is. Absent, none is.
+   */
+  files?(): readonly string[];
   /** A specifier as the app resolves it from `from`: a repository file, or null for a package. */
   resolve(from: string, spec: string): string | null;
   /**
@@ -127,7 +132,12 @@ type Seed = Map<string, "container" | "primitive">;
  * namespace it loaded at run time (`import()`, `require()`), the repository's or a package's.
  */
 type Val =
-  | { kind: "store"; store: string; seed: Seed | null; path: string[] }
+  /**
+   * `fresh`: from a first-use registration whose seed is proven fresh (BUILD-PLAN §10,
+   * membership vs value); `late`: taken after an await, or where it may run later. Writing
+   * or handing out a late fresh one is a late take; reading it is not.
+   */
+  | { kind: "store"; store: string; seed: Seed | null; path: string[]; fresh?: true; late?: true }
   | { kind: "param"; index: number; path: string[] }
   | { kind: "module"; file: string; path: string[] }
   | { kind: "pkg"; spec: string; path: string[] }
@@ -136,7 +146,11 @@ type Val =
 
 /** What the state guards (A10) need from a call, beside its stores. */
 export interface GuardFacts {
-  /** It takes a store, itself or through a call. */
+  /**
+   * It takes a store, itself or through a call, whose take is late if it comes after an await:
+   * a mutable take, or a registration not proven fresh. A proven-fresh registration only read
+   * is a membership write and a value read (BUILD-PLAN §10), and no take.
+   */
   acquires: boolean;
   /** It takes a store after an `await`, or where it may run later (a callback). */
   late: boolean;
@@ -359,6 +373,52 @@ function seedOf(create: ts.Expression | undefined, module: Module): Seed | null 
   return seed;
 }
 
+/**
+ * A registration's seed, canonical, when it is proven deterministic, side-effect-free and fresh
+ * (BUILD-PLAN §10): a function whose body is an object literal of literals all the way down
+ * (primitives, `null`, `undefined`, a module string constant, nested array and object
+ * literals). Null for anything else: a call, a `new`, a spread, a computed name, a closure.
+ */
+export function freshSeed(create: ts.Expression | undefined, strings: ReadonlyMap<string, string>): string | null {
+  if (!create) return null;
+  const fn = unwrap(create);
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return null;
+  let body: ts.Expression | undefined;
+  if (ts.isBlock(fn.body)) {
+    if (fn.body.statements.length !== 1 || !ts.isReturnStatement(fn.body.statements[0]!)) return null;
+    body = fn.body.statements[0]!.expression;
+  } else body = fn.body;
+  const literal = (node: ts.Expression): unknown => {
+    const value = unwrap(node);
+    if (ts.isStringLiteralLike(value)) return { s: value.text };
+    if (ts.isNumericLiteral(value)) return { n: value.text };
+    if (ts.isPrefixUnaryExpression(value) && value.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(value.operand)) return { n: `-${value.operand.text}` };
+    if (value.kind === ts.SyntaxKind.NullKeyword) return { k: "null" };
+    if (value.kind === ts.SyntaxKind.TrueKeyword) return { k: "true" };
+    if (value.kind === ts.SyntaxKind.FalseKeyword) return { k: "false" };
+    if (ts.isIdentifier(value) && value.text === "undefined") return { k: "undefined" };
+    if (ts.isIdentifier(value) && strings.has(value.text)) return { s: strings.get(value.text) };
+    if (ts.isArrayLiteralExpression(value)) {
+      const items = value.elements.map((e) => (ts.isSpreadElement(e) || ts.isOmittedExpression(e) ? undefined : literal(e)));
+      return items.every((i) => i !== undefined) ? { a: items } : undefined;
+    }
+    if (ts.isObjectLiteralExpression(value)) {
+      const fields: Array<[string, unknown]> = [];
+      for (const property of value.properties) {
+        if (!ts.isPropertyAssignment(property) || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) return undefined;
+        const field = literal(property.initializer);
+        if (field === undefined) return undefined;
+        fields.push([property.name.text, field]);
+      }
+      return { o: fields.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) };
+    }
+    return undefined;
+  };
+  if (!body || !ts.isObjectLiteralExpression(unwrap(body))) return null;
+  const canonical = literal(body);
+  return canonical === undefined ? null : JSON.stringify(canonical);
+}
+
 /** The app's code as a program: modules parsed on first use, function summaries memoised. */
 export class StoreProgram {
   private modules = new Map<string, Module | null>();
@@ -376,6 +436,73 @@ export class StoreProgram {
     options: { maxWalks?: number } = {},
   ) {
     this.maxWalks = options.maxWalks ?? MAX_WALKS;
+  }
+
+  /** Each registry acquire function's creators, by key: their seeds, or null when one isn't provable. */
+  private creators = new Map<string, Map<string, Set<string | null>> | null>();
+
+  /**
+   * Whether every creator of `key` through the registry's acquire function `name`, anywhere in
+   * the repository, registers the same proven-fresh `seed`. A use of the function Peeps can't
+   * read as a call with a literal key (a computed key, the function handed on, a namespace or
+   * re-export of the registry) proves no key.
+   */
+  seedsAgree(registry: Module, name: string, key: string, seed: string): boolean {
+    const id = `${registry.file}\u0000${name}`;
+    if (!this.creators.has(id)) this.creators.set(id, this.findCreators(registry, name));
+    const seeds = this.creators.get(id)?.get(key);
+    return seeds !== undefined && seeds.size === 1 && seeds.has(seed);
+  }
+
+  private findCreators(registry: Module, name: string): Map<string, Set<string | null>> | null {
+    const files = this.tree.files?.();
+    if (!files) return null;
+    const index = registry.registry?.acquire.get(name);
+    if (index === undefined) return null;
+    const byKey = new Map<string, Set<string | null>>();
+    for (const file of files) {
+      if (!CODE_FILE.test(file)) continue;
+      const text = this.tree.read(file);
+      if (text === null || (file !== registry.file && !text.includes(name))) continue;
+      const module = this.module(file);
+      if (!module) return null;
+      const locals = new Set<string>();
+      if (file === registry.file) locals.add(name);
+      for (const [local, binding] of module.imports) {
+        if (binding.target !== registry.file) continue;
+        if (binding.imported === "*") return null;
+        if (binding.imported === name) locals.add(local);
+      }
+      for (const exported of module.exports.values()) if ("spec" in exported && exported.imported === name) return null;
+      if (locals.size === 0) continue;
+      let unreadable = false;
+      // The parser keeps no parent links: carry each node's own.
+      const visit = (node: ts.Node, parent: ts.Node | undefined): void => {
+        if (unreadable) return;
+        if (ts.isIdentifier(node) && locals.has(node.text) && parent) {
+          const declares = (ts.isFunctionDeclaration(parent) || ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) && parent.name === node;
+          if (declares) return;
+          if (!(ts.isCallExpression(parent) && parent.expression === node)) {
+            unreadable = true;
+            return;
+          }
+          const arg = parent.arguments[index] && unwrap(parent.arguments[index]!);
+          const key = arg && ts.isStringLiteralLike(arg) ? arg.text : arg && ts.isIdentifier(arg) ? module.strings.get(arg.text) : undefined;
+          if (key === undefined) {
+            unreadable = true;
+            return;
+          }
+          const create = parent.arguments.find((a) => ts.isArrowFunction(unwrap(a)) || ts.isFunctionExpression(unwrap(a)));
+          const seeds = byKey.get(key) ?? new Set();
+          seeds.add(freshSeed(create, module.strings));
+          byKey.set(key, seeds);
+        }
+        ts.forEachChild(node, (child) => visit(child, node));
+      };
+      visit(module.source, undefined);
+      if (unreadable) return null;
+    }
+    return byKey;
   }
 
   /** An unresolved specifier names the repository's own code. */
@@ -1051,11 +1178,23 @@ class FunctionWalk {
       // A fresh literal that holds the value is what changes; and a binding whose leaves are all literals can't change below its top.
       if (val.path[val.path.length - 1] === IN_LITERAL) continue;
       if (val.kind === "binding" && val.leaves && val.path.length > 0) continue;
-      if (val.kind === "store") add(this.effects, val.store, ACCESS.writer);
-      else if (val.kind === "param") this.writesParams.add(val.index);
+      if (val.kind === "store") {
+        add(this.effects, val.store, ACCESS.writer);
+        this.takes(val);
+      } else if (val.kind === "param") this.writesParams.add(val.index);
       // Module state outlives the reset, wherever the write is made from.
       else if (val.kind === "binding") this.guards.shared = true;
     }
+  }
+
+  /**
+   * A fresh registration's handle written or handed out: that is a take after all, late if it
+   * was taken late, and one a caller after an await takes late.
+   */
+  private takes(val: Extract<Val, { kind: "store" }>): void {
+    if (!val.fresh) return;
+    this.guards.acquires = true;
+    if (val.late) this.guards.late = true;
   }
 
   /** Code Peeps can't follow: it may touch any store, and do anything a guard looks for. */
@@ -1067,7 +1206,10 @@ class FunctionWalk {
   private escape(vals: Val[]): void {
     for (const val of vals) {
       if (val.kind === "store") {
-        if (mutable(val)) add(this.effects, val.store, ACCESS.handle);
+        if (mutable(val)) {
+          add(this.effects, val.store, ACCESS.handle);
+          this.takes(val);
+        }
       } else if (val.kind === "param") this.escapesParams.add(val.index);
       // Module state handed to code Peeps can't read may be changed there.
       else if (val.kind === "binding" && val.mutable && !(val.leaves && val.path.length > 0)) this.guards.shared = true;
@@ -1430,10 +1572,15 @@ class FunctionWalk {
     if (registry?.acquire.has(name)) {
       const store = named(registry.acquire.get(name)!);
       add(this.effects, store, ACCESS.registers);
+      const create = nodes.find((n) => ts.isArrowFunction(unwrap(n)) || ts.isFunctionExpression(unwrap(n)));
+      const val = { kind: "store" as const, store, seed: seedOf(create, this.module), path: [] };
+      // A proven-fresh registration is a membership write and a value read: it takes nothing
+      // until its handle is written or handed out (BUILD-PLAN §10, membership vs value).
+      const seed = store === ALL_PROCESS ? null : freshSeed(create, this.module.strings);
+      if (seed !== null && this.program.seedsAgree(module, name, store.slice("store:process:".length), seed)) return [{ ...val, fresh: true, ...(this.awaited ? { late: true as const } : {}) }];
       this.guards.acquires = true;
       if (this.awaited) this.guards.late = true;
-      const create = nodes.find((n) => ts.isArrowFunction(unwrap(n)) || ts.isFunctionExpression(unwrap(n)));
-      return [{ kind: "store", store, seed: seedOf(create, this.module), path: [] }];
+      return [val];
     }
     if (registry?.read.has(name)) {
       const store = named(registry.read.get(name)!);
@@ -1462,7 +1609,8 @@ class FunctionWalk {
       if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) for (const call of calls) this.walkFunction(fn, false, call.map(argsOf));
       else for (const call of calls) this.apply(this.callee(fn), call.map(argsOf), []);
     }
-    return uniq(argsOf(summary.returns));
+    // A fresh registration a callee hands back is taken here: late when this is.
+    return uniq(argsOf(summary.returns).map((val) => (val.kind === "store" && val.fresh && this.awaited ? { ...val, late: true as const } : val)));
   }
 
   /** A package binding used other than by a call to it: the db client or fs handed on. */
@@ -1669,7 +1817,8 @@ export function callStores(tree: SourceTree, file: string, name: string): { stor
 /**
  * A test's effects from the routes it reaches, its fixtures', hooks' and teardown's included
  * (A5 says which), and the stores its own code touches directly (a fixture writing a file).
- * Writer, handle and registration are writes. Every store it touches is also a read: a write
+ * Writer and handle are writes; a registration only read is a read (its membership write is
+ * the route record's `registers`). Every store it touches is also a read: a write
  * can depend on what was there (Dispatch Board advances the counter it read). A route not in
  * the table is unbounded.
  */
@@ -1684,9 +1833,11 @@ export function testEffects(routes: readonly RouteStores[], reached: readonly st
       reads.add(ALL_STORES);
       continue;
     }
+    // A registration only read writes membership, not the value: it is a read here, and the
+    // route record keeps `registers` for Peeps to tell membership apart (BUILD-PLAN §10).
     for (const { id: store, access } of stores) {
       reads.add(store);
-      if (access !== ACCESS.reader) writes.add(store);
+      if (access !== ACCESS.reader && access !== ACCESS.registers) writes.add(store);
     }
   }
   return { writes: [...writes].sort(), reads: [...reads].sort() };
