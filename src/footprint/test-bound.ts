@@ -108,7 +108,6 @@ const SAFE_METHODS = new Set([
   "map", "forEach", "some", "every", "find", "findIndex", "filter", "reduce", "flatMap", "sort", "concat", "indexOf", "includes", "join", "slice", "toString",
   "valueOf", "keys", "values", "entries", "push", "at", "trim", "trimStart", "trimEnd", "split", "replace", "replaceAll", "match", "matchAll", "search",
   "startsWith", "endsWith", "toLowerCase", "toUpperCase", "substring", "padStart", "padEnd", "charAt", "localeCompare", "normalize", "toFixed", "getTime",
-  "has", "get", "size", "add",
 ]);
 /** `fn.call(…)`/`.apply`/`.bind`: the method they invoke decides. */
 const INVOKERS = new Set(["call", "apply", "bind"]);
@@ -233,6 +232,14 @@ function importsOf(source: ts.SourceFile): Map<string, [string, string]> {
 const LINK_ATTRS = new Set(["href", "formAction"]);
 const SRC_TAGS = new Set(["img", "Image", "iframe", "script", "Script", "source", "video", "audio", "embed", "track"]);
 
+/** An object literal that is a response's headers: a `headers:` value, `writeHead`'s, `new Headers(…)`'s. */
+function isHeadersObject(o: ts.ObjectLiteralExpression): boolean {
+  const p = o.parent;
+  if (ts.isPropertyAssignment(p) && /^headers$/i.test(p.name.getText())) return true;
+  if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && p.expression.name.text === "writeHead") return true;
+  return ts.isNewExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === "Headers";
+}
+
 export function appEdges(file: string, text: string, producers?: Producers): AppEdges {
   const source = parse(file, text);
   const none: AppEdges = { links: [], requests: [], redirects: [], unresolvedLinks: true, unresolvedRequests: true, unresolvedRedirects: true };
@@ -253,10 +260,20 @@ export function appEdges(file: string, text: string, producers?: Producers): App
     if (/^next\/router$/.test(from) && exported === "default") routers.add(local);
   }
   // A router under any name: `const nav = useRouter()`.
+  // A router method taken out of it: `const { push } = useRouter()` (review Fable B5).
+  const routerMethods = new Set<string>();
   const findRouters = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(node.initializer) && ts.isIdentifier(node.initializer.expression)) {
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer) && ts.isIdentifier(node.initializer.expression)) {
       const hook = node.initializer.expression.text;
-      if (hook === "useRouter" || named(hook, /^next\/(?:navigation|router)$/, "useRouter")) routers.add(node.name.text);
+      if (hook === "useRouter" || named(hook, /^next\/(?:navigation|router)$/, "useRouter")) {
+        if (ts.isIdentifier(node.name)) routers.add(node.name.text);
+        else if (ts.isObjectBindingPattern(node.name)) {
+          for (const el of node.name.elements) {
+            const method = (el.propertyName ?? el.name).getText(source);
+            if (ts.isIdentifier(el.name) && (method === "push" || method === "replace" || method === "prefetch")) routerMethods.add(el.name.text);
+          }
+        }
+      }
     }
     ts.forEachChild(node, findRouters);
   };
@@ -313,6 +330,8 @@ export function appEdges(file: string, text: string, producers?: Producers): App
     // `{ redirect: { destination } }` from getServerSideProps, and next.config-style objects.
     if (ts.isPropertyAssignment(node) && node.name.getText(source) === "destination" && ts.isObjectLiteralExpression(node.parent) && ts.isPropertyAssignment(node.parent.parent) && node.parent.parent.name.getText(source) === "redirect") add("redirects", node.initializer);
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === "EventSource" || node.expression.text === "WebSocket")) add("requests", node.arguments?.[0]);
+    // A `Location` header in a headers object (an object value is a document describing one, as in OpenAPI's, not a header): `new Response(null, { headers: { Location } })`, `res.writeHead(302, { Location })`, `new Headers({ … })`.
+    if (ts.isPropertyAssignment(node) && /^location$/i.test(node.name.getText(source).replace(/^["'`]|["'`]$/g, "")) && ts.isObjectLiteralExpression(node.parent) && isHeadersObject(node.parent) && !ts.isObjectLiteralExpression(unwrap(node.initializer))) add("redirects", node.initializer);
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
@@ -322,6 +341,9 @@ export function appEdges(file: string, text: string, producers?: Producers): App
       // The Pages Router API's `res.redirect(url)` or `res.redirect(status, url)`.
       else if (ts.isPropertyAccessExpression(callee) && name === "redirect" && ts.isIdentifier(callee.expression)) add("redirects", node.arguments[node.arguments.length - 1]);
       else if (ts.isPropertyAccessExpression(callee) && (routers.has(object) || /router$/i.test(object)) && (name === "push" || name === "replace" || name === "prefetch")) add("links", node.arguments[0]);
+      else if (ts.isIdentifier(callee) && routerMethods.has(name)) add("links", node.arguments[0]);
+      // A raw `Location` header set by name: `res.setHeader("Location", …)`, `headers.set("location", …)` (review Fable B4).
+      else if (ts.isPropertyAccessExpression(callee) && ["setHeader", "set", "append", "header"].includes(name) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) && /^location$/i.test(node.arguments[0].text)) add("redirects", node.arguments[1]);
       else if (ts.isPropertyAccessExpression(callee) && (name === "assign" || name === "replace") && isLocation(callee.expression)) add("links", node.arguments[0]);
       else if (ts.isPropertyAccessExpression(callee) && name === "open" && /^(?:window|globalThis|self)$/.test(object)) add("links", node.arguments[0]);
       else if (ts.isPropertyAccessExpression(callee) && name === "sendBeacon") add("requests", node.arguments[0]);
@@ -473,6 +495,8 @@ interface Collected {
   hostFollowed: boolean;
   /** It sends a forwarded or host header (an object key or a header set, anywhere it runs). */
   forwarded: boolean;
+  /** A fixture's body hands a request client to its `use` (review Fable B2). */
+  usesRequester?: boolean;
 }
 
 /** What the scan shares: the repository, parsed modules, their mutations and envs. */
@@ -485,6 +509,8 @@ interface Context {
   parsed: Map<string, ts.SourceFile | null>;
   mutations: Map<ts.Node, Map<string, Mutation>>;
   modules: Map<string, Env>;
+  /** The spec's fixtures that are request clients: `api: async ({ playwright }, use) => use(await playwright.request.newContext())`. */
+  requesterFixtures: Set<string>;
 }
 
 interface Mutation {
@@ -980,27 +1006,52 @@ function isRequester(node: ts.Expression, env: Env): boolean {
 }
 
 /** The binding a declaration's value gives: a Playwright object it derives from, or its value. */
+/** `playwright.request.newContext()`, `request.newContext()`, or a client itself: a request client. */
+function requesterOf(init: ts.Expression, env: Env): boolean {
+  return (
+    isRequester(init, env) ||
+    (ts.isCallExpression(init) && ts.isPropertyAccessExpression(init.expression) && init.expression.name.text === "newContext" && (isRequester(init.expression.expression, env) || /(?:^|\.)request$/.test(init.expression.expression.getText())))
+  );
+}
+
+/**
+ * A value that is a Playwright object where it's written: in `env`, or in the fixture-like
+ * function it sits in (`test.beforeAll(async ({ browser }) => { page = await browser.newPage(); })`).
+ */
+function pwAt(expr: ts.Expression, env: Env): { requester: boolean; env: Env } | null {
+  const e = unwrap(expr);
+  if (isPw(e, env)) return { requester: requesterOf(e, env), env };
+  for (let n: ts.Node | undefined = expr.parent; n; n = n.parent) {
+    if (!ts.isFunctionLike(n)) continue;
+    const first = n.parameters[0];
+    if (!first || !ts.isObjectBindingPattern(first.name)) continue;
+    const inner = bindFixtureParams(n as ts.FunctionLikeDeclaration, env);
+    if (isPw(e, inner)) return { requester: requesterOf(e, inner), env: inner };
+  }
+  return null;
+}
+
 function bindingOf(ctx: Context, d: ts.VariableDeclaration, env: Env): Binding | null {
   const init = d.initializer ? unwrap(d.initializer) : undefined;
-  if (init && isPw(init, env)) {
-    // `playwright.request.newContext()`, `request.newContext()`: a client; anything else from one, a Playwright object.
-    const requester =
-      isRequester(init, env) ||
-      (ts.isCallExpression(init) && ts.isPropertyAccessExpression(init.expression) && init.expression.name.text === "newContext" && (isRequester(init.expression.expression, env) || /(?:^|\.)request$/.test(init.expression.expression.getText())));
-    return { kind: "pw", requester, from: init, env };
+  if (init && isPw(init, env)) return { kind: "pw", requester: requesterOf(init, env), from: init, env };
+  const b = declared(ctx, d, env);
+  // A `let` a hook assigns a Playwright object to stays one (`let page; beforeAll(… page = await browser.newPage())`, review Fable B1).
+  if (b?.kind === "each") {
+    const pw = b.exprs.map((e) => pwAt(e, env)).filter((x): x is NonNullable<typeof x> => x !== null);
+    if (pw.length > 0) return { kind: "pw", requester: pw.some((x) => x.requester), from: b.exprs[b.exprs.length - 1]!, env: pw[0]!.env };
   }
-  return declared(ctx, d, env);
+  return b;
 }
 
 /** Binds a fixture function's first parameter: `{ page, request, baseURL }`; its `use` sends nothing. */
-function bindFixtureParams(fn: ts.FunctionLikeDeclaration, env: Env, fixture = false): Env {
+function bindFixtureParams(fn: ts.FunctionLikeDeclaration, env: Env, fixture = false, requesters: ReadonlySet<string> = new Set()): Env {
   const out: Env = { names: new Map(), parent: env };
   const [first, second] = fn.parameters;
   if (first && ts.isObjectBindingPattern(first.name)) {
     for (const el of first.name.elements) {
       if (!ts.isIdentifier(el.name)) continue;
       const key = (el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName : el.name).text;
-      out.names.set(el.name.text, key === "baseURL" ? { kind: "origin" } : VALUE_FIXTURES.has(key) ? { kind: "unknown" } : { kind: "pw", requester: key === "request" });
+      out.names.set(el.name.text, key === "baseURL" ? { kind: "origin" } : VALUE_FIXTURES.has(key) ? { kind: "unknown" } : { kind: "pw", requester: key === "request" || requesters.has(key) });
     }
   }
   if (fixture && second && ts.isIdentifier(second.name)) out.names.set(second.name.text, { kind: "inert" });
@@ -1139,7 +1190,8 @@ function collect(ctx: Context, body: ts.Node, env: Env, into: Collected, depth =
     collect(ctx, fn.body, bound, into, depth + 1);
   };
   /** A call the scanner can't follow, handed a Playwright object, could send anything (review A5-1). */
-  const handsPw = (args: readonly ts.Expression[] | undefined) => (args ?? []).some((a) => !ts.isCallExpression(unwrap(a)) && !ts.isArrowFunction(a) && !ts.isFunctionExpression(a) && isPw(a, local));
+  // A Playwright object made by a call counts too (`mystery(await browser.newPage())`, review Fable B3); data read from one doesn't.
+  const handsPw = (args: readonly ts.Expression[] | undefined) => (args ?? []).some((a) => !ts.isArrowFunction(a) && !ts.isFunctionExpression(a) && isPw(a, local));
   const visit = (node: ts.Node): void => {
     if (ts.isVariableDeclaration(node) && !(ts.isVariableDeclarationList(node.parent) && ts.isForOfStatement(node.parent.parent))) bindDeclaration(ctx, node, local);
     // A loop inside the test: each element of a const list, or of a response's array field.
@@ -1190,7 +1242,10 @@ function collect(ctx: Context, body: ts.Node, env: Env, into: Collected, depth =
           const found = exported(ctx, helper.file, helper.name);
           if (found) follow(found.fn, found.env, node.arguments);
           else if (handsPw(node.arguments)) into.causes.add("address");
-        } else if (helper?.kind !== "inert" && !SAFE_FUNCTIONS.has(name) && handsPw(node.arguments)) into.causes.add("address");
+        } else if (helper?.kind === "inert") {
+          // A fixture's `use(client)`: tests that take it take a request client.
+          if (node.arguments[0] && requesterOf(unwrap(node.arguments[0]), local)) into.usesRequester = true;
+        } else if (!SAFE_FUNCTIONS.has(name) && handsPw(node.arguments)) into.causes.add("address");
       } else if (rootBinding?.kind === "pw" && ts.isPropertyAccessExpression(callee)) {
         // A method on a Playwright object: positively recognised, or unknown (review A5-1).
         if (!SAFE_METHODS.has(INVOKERS.has(name) ? invokedName(callee.expression, local) : name)) into.causes.add("address");
@@ -1251,16 +1306,18 @@ function fixturesIn(ctx: Context, arg: ts.Expression, env: Env, into: Collected)
   }
   for (const p of o.properties) {
     let value: ts.Expression | undefined = ts.isPropertyAssignment(p) ? unwrap(p.initializer) : undefined;
-    if (ts.isMethodDeclaration(p)) {
-      collect(ctx, p.body!, bindFixtureParams(p, env, true), into);
-      continue;
+    const own = emptyCollected();
+    if (ts.isMethodDeclaration(p)) collect(ctx, p.body!, bindFixtureParams(p, env, true, ctx.requesterFixtures), own);
+    else {
+      if (value && ts.isArrayLiteralExpression(value)) value = value.elements[0] ? unwrap(value.elements[0]) : undefined;
+      if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) collect(ctx, value.body, bindFixtureParams(value, env, true, ctx.requesterFixtures), own);
+      else if (value && ts.isIdentifier(value)) {
+        const cb = callbackOf([value], env);
+        if (cb) collect(ctx, cb.fn.body!, bindFixtureParams(cb.fn, cb.env, true, ctx.requesterFixtures), own);
+      }
     }
-    if (value && ts.isArrayLiteralExpression(value)) value = value.elements[0] ? unwrap(value.elements[0]) : undefined;
-    if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) collect(ctx, value.body, bindFixtureParams(value, env, true), into);
-    else if (value && ts.isIdentifier(value)) {
-      const cb = callbackOf([value], env);
-      if (cb) collect(ctx, cb.fn.body!, bindFixtureParams(cb.fn, cb.env, true), into);
-    }
+    if (own.usesRequester && p.name) ctx.requesterFixtures.add(p.name.getText().replace(/^["'`]|["'`]$/g, ""));
+    merge(into, own);
   }
 }
 
@@ -1358,7 +1415,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
     },
   };
   const files = new Set(input.files);
-  const ctx: Context = { tracer, files, read: input.read, resolver: new Resolver(files, input.read), parsed: new Map(), mutations: new Map(), modules: new Map() };
+  const ctx: Context = { tracer, files, read: input.read, resolver: new Resolver(files, input.read), parsed: new Map(), mutations: new Map(), modules: new Map(), requesterFixtures: new Set() };
   const results: TestBoundResult[] = [];
   // Files a document can open without a route: `public/`.
   const publicPaths = new Set<string>();
@@ -1425,6 +1482,8 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
   for (const spec of input.specs) {
     const source = sourceOf(ctx, spec);
     if (!source) continue;
+    // Each spec's own fixtures decide which names are request clients.
+    ctx.requesterFixtures = new Set();
     const fixtures = fixtureSeeds(ctx, spec, source);
     merge(fixtures, shared);
     // `test` is whatever the spec imports under that name, or makes from one with `.extend`.
@@ -1527,7 +1586,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
         if (ts.isPropertyAccessExpression(callee) && HOOKS.has(callee.name.text) && ts.isIdentifier(callee.expression) && testNames.has(callee.expression.text)) {
           // Inline or a named callback (review A5-10).
           const cb = callbackOf(node.arguments, scope.env);
-          if (cb?.fn.body) collect(ctx, cb.fn.body, bindFixtureParams(cb.fn, cb.env), scope.hooks);
+          if (cb?.fn.body) collect(ctx, cb.fn.body, bindFixtureParams(cb.fn, cb.env, false, ctx.requesterFixtures), scope.hooks);
           return;
         }
         const call = testCall(node, testNames);
@@ -1535,7 +1594,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
           const collected = emptyCollected();
           merge(collected, fixtures);
           merge(collected, hooksOf(scope));
-          collect(ctx, call.fn.body, bindFixtureParams(call.fn, scope.env), collected);
+          collect(ctx, call.fn.body, bindFixtureParams(call.fn, scope.env, false, ctx.requesterFixtures), collected);
           const title = ts.isStringLiteralLike(call.title) ? call.title.text : call.title.getText(source).slice(1, -1);
           results.push({ file: spec, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, title, bound: boundOf(collected), producers: [...collected.producers].sort() });
           return;
