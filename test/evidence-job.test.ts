@@ -249,3 +249,26 @@ test("suite paths through a symlinked workspace are read repository-relative, as
   const under = (file: string) => (rel ? `${rel}/${file}` : file);
   assert.deepEqual(suite, { config: under("playwright.config.ts"), specs: [under("e2e/a.spec.ts")], globalSetups: [under("setup.ts")] });
 });
+
+// Review (sol 12): the recording's upload label is the announce's leg at version 3, shard included,
+// so two shards of one job keep their own exact bases; writer 2 keeps GITHUB_JOB.
+test("at version 3 the fingerprint goes up under the hashed leg, shard included, and the announce gets the same; writer 2 keeps the job's name", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const legParts = (current: number) => ({ job: "e2e", platform: "linux", arch: "x64", node: "22.1.0", shard: { current, total: 2 } });
+  const labels: string[] = [];
+  const legs: Array<string | null | undefined> = [];
+  for (const [writer, current] of [[3, 1], [3, 2], [2, 1]] as const) {
+    const sink = transport();
+    const impact = await prepare(
+      { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness: HARNESS, states: everyState, writer, legParts: legParts(current) },
+      () => {},
+    );
+    labels.push(new URLSearchParams(sink.sent[0]!.path.split("?")[1] ?? "").get("leg") ?? "");
+    legs.push(impact?.leg);
+  }
+  assert.match(labels[0]!, /^[0-9a-f]{64}$/);
+  assert.notEqual(labels[0], labels[1], "two shards, two legs");
+  assert.equal(labels[2], "e2e", "writer 2 keeps the job's name");
+  assert.equal(legs[0], labels[0], "the announce's leg is the upload's");
+});

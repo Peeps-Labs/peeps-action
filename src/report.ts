@@ -46,8 +46,6 @@ import {
   completionFields,
   filterOf,
   inventoryOf,
-  legHarnessOf,
-  legOf,
   mergeSets,
   withinWireCap,
   type IsolationEntry,
@@ -200,11 +198,13 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
           repository: await localRepository(env.workspace),
           transport: peepsTransport(env.peepsUrl, () => peeps.token()),
           harness: harnessJobOf(env, list, rootDirAbs, specFiles),
+          legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard },
         })
       : null;
     fingerprinted();
-    // The leg Peeps groups this job's attempts by: from every recorded project's harness digests, or none.
-    const leg = legOf({ job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list.config.shard, harness: legHarnessOf(negotiated.collect ?? [], impact?.projects ?? null) });
+    // The leg Peeps groups this job's attempts by, and the recording's upload label at version 3:
+    // from every project's harness digests, taken before any upload, or none (review sol 12).
+    const leg = impact?.leg ?? null;
     if (codecVersion >= 3 && !leg) console.log("[peeps] not sending the leg: the harness digests weren't read for every project, so Peeps infers it");
     const announce = {
       sha: env.sha,

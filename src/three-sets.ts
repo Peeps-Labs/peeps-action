@@ -304,18 +304,6 @@ export function legOf(input: LegInput): string | null {
   return createHash("sha256").update(JSON.stringify(["leg", 1, input.job, input.platform, input.arch, major, digests, ...shard])).digest("hex");
 }
 
-/**
- * The leg's harness: every project Peeps asked to record, with the digests its prepared
- * fingerprint read. One whose upload got no receipt isn't prepared, so it reads as unread:
- * a leg over fewer projects would differ from an attempt whose uploads all went up.
- */
-export function legHarnessOf(
-  asked: ReadonlyArray<{ projectId: string }>,
-  prepared: ReadonlyArray<{ projectId: string; harness: HarnessDigest[] | null }> | null,
-): LegInput["harness"] {
-  if (!prepared) return null;
-  return asked.map(({ projectId }) => ({ projectId, digests: prepared.find((p) => p.projectId === projectId)?.harness ?? null }));
-}
 
 /**
  * The announce's three-sets fields (A7): the inventory from the whole list (the repository
