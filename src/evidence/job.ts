@@ -99,6 +99,16 @@ export function harnessInputOf(job: HarnessJob, enriched: Enrichment, read: (rep
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
 }
 
+/** A path with its symlinks resolved, through its nearest existing ancestor when it is absent. */
+function realOf(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    const parent = path.dirname(file);
+    return parent === file ? file : path.join(realOf(parent), path.basename(file));
+  }
+}
+
 /** Umami's took 15–18 s in spike 2. */
 const FINGERPRINT_BUDGET_MS = 90_000;
 
@@ -175,7 +185,8 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       const repoRoot = realpathSync((await input.repository.git("rev-parse", "--show-toplevel")).trim());
       repoRootAbs = repoRoot;
       // Every suite path relative to the repository's root, as the scanner reads the tree.
-      const rel = (file: string) => path.relative(repoRoot, file).split(path.sep).join("/");
+      // Realpath'd as the root is: a workspace under a symlink (`/var` → `/private/var`) still reads in the repository (review Fable A2 #6).
+      const rel = (file: string) => path.relative(repoRoot, realOf(file)).split(path.sep).join("/");
       const suite = input.harness ? { config: input.harness.suite.config === null ? null : rel(input.harness.suite.config), specs: input.harness.suite.specs.map(rel), globalSetups: input.harness.suite.globalSetups.map(rel) } : undefined;
       enriched = await (input.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...(suite ? { suite } : {}) });
     } catch {

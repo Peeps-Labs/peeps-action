@@ -180,3 +180,23 @@ test("a constant list imported from another module names its entries; one that m
   assert.deepEqual(got.envNames, ["MAILOSAUR_API_KEY", "POSTMARK_API_TOKEN"]);
   assert.deepEqual(got.dynamic, ["tests/other.ts"]);
 });
+
+test("a spec, config or global setup missing from the repository listing makes the suite unreadable, never an empty fixtures list (Fable A2 #6)", () => {
+  const { harnessSources } = require("../src/evidence/harness-sources") as typeof import("../src/evidence/harness-sources");
+  const repo = new Map<string, string>([
+    ["playwright.config.ts", "export default {};"],
+    ["tests/a.spec.ts", `import { test } from "@playwright/test";`],
+    ["untracked.config.ts", "export default {};"],
+  ]);
+  const read = (file: string) => {
+    const text = repo.get(file);
+    if (text === undefined) throw new Error(`no ${file}`);
+    return text;
+  };
+  const files = ["playwright.config.ts", "tests/a.spec.ts"];
+  const ok = harnessSources({ files, read, config: "playwright.config.ts", specs: ["tests/a.spec.ts"], globalSetups: [] });
+  assert.deepEqual([ok.unreadable, ok.fixtures], [false, []]);
+  assert.equal(harnessSources({ files, read, config: "playwright.config.ts", specs: ["../outside/a.spec.ts"], globalSetups: [] }).unreadable, true, "a spec outside the listing");
+  assert.equal(harnessSources({ files, read, config: "untracked.config.ts", specs: [], globalSetups: [] }).unreadable, true, "a config outside the listing");
+  assert.equal(harnessSources({ files, read, config: "playwright.config.ts", specs: [], globalSetups: ["setup.ts"] }).unreadable, true, "a global setup that can't be read");
+});

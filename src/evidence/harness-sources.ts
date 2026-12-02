@@ -66,6 +66,8 @@ export function harnessSources(input: HarnessSourcesInput): HarnessSources {
     if (!input.specs.includes(file) && EXTENDS.test(source)) fixtures.add(file);
     for (const next of imports(file, source)) walkSpec(next);
   };
+  // A spec or config the listing lacks (a path outside the repository, an untracked file) binds nothing it can name: unreadable (review Fable A2 #6).
+  for (const file of [...input.specs, ...(input.config === null ? [] : [input.config]), ...input.globalSetups]) if (!files.has(file)) unreadable = true;
   for (const spec of input.specs) walkSpec(spec);
   for (const setup of input.globalSetups) fixtures.add(setup);
 
