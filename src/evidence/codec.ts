@@ -164,11 +164,16 @@ function byIndexes(a: readonly number[], b: readonly number[]): number {
 const KEYED_TEST = /^test:[0-9a-f]{32}$/;
 const KEYED_STORE = /^store:[0-9a-f]{32}$/;
 const kindOf = (id: string) => id.slice(0, id.indexOf(":") + 1);
+/** `route:` or `file:` with nothing after it: a kind, not an id. */
+const kindOnly = (id: string) => kindOf(id) !== "" && id === kindOf(id);
 
 /** Version 3's kinds and references, as Peeps' `checkV3` reads them. */
 function checkV3(value: RecordingBlob): void {
   const every = (ids: readonly string[], ok: (id: string) => boolean, what: string) => {
-    for (const id of ids) if (!ok(id)) fail(`${what}: ${id.slice(0, 80)}`);
+    for (const id of ids) {
+      if (kindOnly(id)) fail(`${what}: ${id} is only its kind`);
+      if (!ok(id)) fail(`${what}: ${id.slice(0, 80)}`);
+    }
   };
   if (value.kind === "fingerprint") {
     const entities = new Set(value.entities.map((entity) => entity.id));
@@ -181,7 +186,11 @@ function checkV3(value: RecordingBlob): void {
       every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
       every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
       every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
+      // An unplaced route has no record: the flag is reserved, `route_unplaced` admission says it.
+      if (route.flags.includes("unplaced")) fail("the unplaced route flag is reserved: an unplaced route has no record");
     }
+    // With no admission refusal, every `route:` entity has a record.
+    if (value.admission!.length === 0) every(value.entities.map((entity) => entity.id).filter((id) => kindOf(id) === "route:"), (id) => routeIds.has(id), "route: entity with no route record");
     return;
   }
   every(value.inventory!, (id) => KEYED_TEST.test(id), "inventory not a keyed test: id");
@@ -192,7 +201,7 @@ function checkV3(value: RecordingBlob): void {
   }
   for (const invocation of value.invocations!) every(invocation.excess, (id) => kindOf(id) === "route:", "excess not route:");
   const file = value.qualification!.file;
-  if (file !== null && kindOf(file) !== "file:") fail(`qualification file not file: ${file.slice(0, 80)}`);
+  if (file !== null) every([file], (id) => kindOf(id) === "file:", "qualification file not file:");
 }
 
 /**

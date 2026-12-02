@@ -83,7 +83,7 @@ const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "..
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const PINNED = {
-  "recording-codec.golden.json": "af23f1f30a95d7b87ce09efa45484429f5bcb3f0e0f7ec74e1b4a775667b8acf",
+  "recording-codec.golden.json": "75e4c3d59ab5bd20ade776e3f2ec2915602faa44d83a8f7214ffb28eb6e3d716",
   "impact-ids.vectors.json": "69fe402d5f2b8e77ccc5fb79d02c98891c2730bd03ed58ae6aecaf455fb5ed15",
 };
 
