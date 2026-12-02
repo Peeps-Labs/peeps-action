@@ -216,8 +216,8 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
       files,
       ...announceFieldsOf(negotiated),
       ...setsFields,
-      // The leg goes only with the inventory, as `announceSetsOf` says.
-      ...(setsFields.inventory && leg ? { leg } : {}),
+      // The leg whenever there is one: the fingerprint went up under it, so the exact base finds it (Fable N11).
+      ...(codecVersion >= 3 && leg ? { leg } : {}),
       // The tested tree, for S3b (review sol 15).
       ...(treeSha ? { treeSha } : {}),
     };
@@ -225,7 +225,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // Past Peeps' wire cap, the three sets' fields go, never the announce: they go together, as `announceSetsOf` says.
     let saidTooLarge = false;
     const sized = <T extends object>(body: T) => {
-      const fit = withinWireCap(body, [["inventory", "filter", "leg"]]);
+      const fit = withinWireCap(body, [["inventory", "filter"]]);
       if (fit.dropped.length > 0 && !saidTooLarge) console.log("[peeps] not sending the test inventory: the announce would be past what Peeps takes in one request");
       saidTooLarge ||= fit.dropped.length > 0;
       return fit.body;
@@ -505,7 +505,7 @@ export async function executeAndReport(
         return identity ? [{ ...identity, retry: a.retry, flags: [...a.flags] }] : [];
       });
       const whole = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? (resetIsTotal(isolating.states, facts.resetPath) ? "" : ", not proven a total reset") : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
       // An app the action couldn't own runs everything (`notOwned`).
       exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? undefined : input.selection, input.extraEnv, narrowed, input.footprints?.record === true, coverage);

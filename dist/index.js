@@ -2798,13 +2798,13 @@ function routeMeetsPath(route, path26) {
 function resetIsTotal(states, resetPath) {
   if (!states || resetPath === null) return false;
   const serving = states.filter((state) => routeMeetsPath(state.route, resetPath));
-  return serving.length > 0 && serving.every((state) => state.stores.some((store) => store.id === "store:process:*" && store.access === "writer"));
+  return serving.length > 0 && serving.every((state) => state.totalReset === true);
 }
 function confinedBy(states) {
   if (!states) return () => false;
   return (line) => {
     const serving = states.filter((state) => routeMeetsPath(state.route, line.path));
-    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:")));
+    return serving.length > 0 && serving.every((state) => state.guards.length === 0 && !state.lateRegistration && state.stores.every((store) => store.id.startsWith("store:process:") && store.id !== "store:process:*"));
   };
 }
 
@@ -3119,15 +3119,15 @@ async function runReport(env, peeps) {
       files,
       ...announceFieldsOf(negotiated),
       ...setsFields,
-      // The leg goes only with the inventory, as `announceSetsOf` says.
-      ...setsFields.inventory && leg ? { leg } : {},
+      // The leg whenever there is one: the fingerprint went up under it, so the exact base finds it (Fable N11).
+      ...codecVersion >= 3 && leg ? { leg } : {},
       // The tested tree, for S3b (review sol 15).
       ...treeSha ? { treeSha } : {}
     };
     let reach = computed;
     let saidTooLarge = false;
     const sized = (body) => {
-      const fit = withinWireCap(body, [["inventory", "filter", "leg"]]);
+      const fit = withinWireCap(body, [["inventory", "filter"]]);
       if (fit.dropped.length > 0 && !saidTooLarge) console.log("[peeps] not sending the test inventory: the announce would be past what Peeps takes in one request");
       saidTooLarge ||= fit.dropped.length > 0;
       return fit.body;
@@ -3317,7 +3317,7 @@ async function executeAndReport(env, peeps, input2) {
         return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
       });
       const whole2 = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole2} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? resetIsTotal(isolating.states, facts.resetPath) ? "" : ", not proven a total reset" : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
     } else {
       exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? void 0 : input2.selection, input2.extraEnv, narrowed, input2.footprints?.record === true, coverage);
     }
