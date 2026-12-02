@@ -3059,6 +3059,7 @@ function composeV3Parts(input2) {
       if (!invocation.log) continue;
       const tests = new Set(invocation.tests);
       const windows = windowsOf(planned.filter((r) => tests.has(r.testId)));
+      for (const r of planned) if (tests.has(r.testId) && r.status === "skipped" && !isolation.has(r.runId)) isolation.set(r.runId, []);
       for (const attempt of attemptIsolation(windows, invocation.log, { ...input2.isolation, confined: confinedBy(input2.states) })) {
         const run2 = runOf.get(attempt.testId);
         if (!run2) continue;
@@ -3082,7 +3083,8 @@ function composeV3Parts(input2) {
     effects,
     ...input2.inventory ? { inventory: input2.inventory } : {},
     ...contracts ? { contracts } : {},
-    invocations: input2.attributed.result.invocations,
+    // The ambient invocation ran no test: no runs to name (the codec refuses one), and its verdict is already the qualification's.
+    invocations: input2.attributed.result.invocations.filter((i) => i.runs.length > 0),
     qualification: { cause, run, file: null }
   };
 }

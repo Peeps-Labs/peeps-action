@@ -99,3 +99,21 @@ test("end to end: the upload a v3 recording sends is version 3 with all four par
     assert.ok(decoded.kind === "footprints" && decoded.inventory === undefined && decoded.members.every((m) => m.effects === undefined), JSON.stringify(Object.keys(missing)));
   }
 });
+
+test("a member whose only attempt Playwright skipped ran nothing: its isolation is the empty list, read from a log, not a part missing (A12 acceptance: lab.spec.ts:443)", () => {
+  const base = input();
+  const records = base.records.map((r) => (r.runId === "r2" ? { ...r, status: "skipped", beginMs: 130, workerStartMs: 130, endMs: 130 } : r));
+  const parts = composeV3Parts({ ...base, records });
+  assert.deepEqual(parts.isolation.get("r2"), []);
+  assert.ok("inventory" in compose(parts));
+  // With no log for its invocation, nothing is read: still missing.
+  const noLog = composeV3Parts({ ...base, records, invocations: [{ log: null, tests: ["t1", "t2"] }] });
+  assert.equal(noLog.isolation.has("r2"), false);
+});
+
+test("the ambient invocation (no runs) isn't written: the codec refuses an invocation with no runs; what it served is in the verdict already (A12 acceptance)", () => {
+  const base = input();
+  const parts = composeV3Parts({ ...base, attributed: { ...base.attributed, result: { ...base.attributed.result, invocations: [{ runs: [], excess: [], servedUnexplained: false }, ...base.attributed.result.invocations] } } });
+  assert.deepEqual(parts.invocations, base.attributed.result.invocations);
+  assert.equal(encodePayload(compose(parts), 3, 3)[4], 3);
+});

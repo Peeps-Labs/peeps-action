@@ -75,6 +75,8 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
       if (!invocation.log) continue;
       const tests = new Set(invocation.tests);
       const windows = windowsOf(planned.filter((r) => tests.has(r.testId)));
+      // An attempt Playwright skipped ran nothing: it has no bits to read, and its member, if that is all it ran, the empty list.
+      for (const r of planned) if (tests.has(r.testId) && r.status === "skipped" && !isolation.has(r.runId)) isolation.set(r.runId, []);
       for (const attempt of attemptIsolation(windows, invocation.log, { ...input.isolation, confined: confinedBy(input.states) })) {
         const run = runOf.get(attempt.testId);
         if (!run) continue;
@@ -102,7 +104,8 @@ export function composeV3Parts(input: ComposeInput): FootprintsV3Input {
     effects,
     ...(input.inventory ? { inventory: input.inventory } : {}),
     ...(contracts ? { contracts } : {}),
-    invocations: input.attributed.result.invocations,
+    // The ambient invocation ran no test: no runs to name (the codec refuses one), and its verdict is already the qualification's.
+    invocations: input.attributed.result.invocations.filter((i) => i.runs.length > 0),
     qualification: { cause, run, file: null },
   };
 }
