@@ -168,6 +168,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     work?.();
   };
   const byTest = new Map<string, ServerFootprint>();
+  const invocations: NonNullable<ServerEvidence["invocations"]> = [];
   const counts = () => {
     const out = new Map<string, { count: number; file: string | null }>();
     for (const { testId, file } of input.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });
@@ -198,13 +199,17 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     timing(label, run.timings);
     const after = counts();
     // The run that rewrote a built file may have served what it wrote, as may every later one.
-    if (settleBuild(input.buildDir ?? ambientRun.build)) tainted = true;
+    const rewrote = settleBuild(input.buildDir ?? ambientRun.build);
+    if (rewrote) tainted = true;
     const servedTainted = tainted;
+    const invocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: servedTainted };
+    invocations.push(invocation);
     const read = run.read ?? (() => run.coverage!);
     flush();
     deferred = () => {
       const coverage = read();
       served(label, coverage);
+      invocation.log = coverage.requests ?? null;
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say(`${label}: server evidence partial (${own.reasons.join(", ")})`);
@@ -213,9 +218,10 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
         // Each attempt is recorded once (the reporter never overwrites one), so a test that ran in the
         // wrong invocation is caught where it first ran, and stays unknown.
         byTest.set(id, file !== null && files.includes(file) && !byTest.has(id) ? own : elsewhere);
+        invocation.tests.push(id);
       }
     };
   }
   flush();
-  return { exitCode, server: { ambient: ambient!, byTest } };
+  return { exitCode, server: { ambient: ambient!, byTest, invocations } };
 }

@@ -219,3 +219,37 @@ test("each run logs what the app served from its request log, and says when the 
     "ambient: the app took requests Peeps can't count, such as HTTP/2",
   );
 });
+
+test("each spec invocation's request log, the tests it ran and whether it changed the build go to attribution (A4)", async () => {
+  const ids: Array<{ testId: string; file: string | null }> = [];
+  const settled = [{ created: [], changed: [] }, { created: [], changed: [] }, { created: [], changed: ["server/app/old.html"] }];
+  let call = 0;
+  const log = (path: string) => ({ state: "ok" as const, lines: [{ pid: 1, seq: 0, method: "GET", path, forwarded: null, status: 200, startMs: 1, endMs: 2 }], probes: 0, inFlight: 0, overflow: false });
+  const result = await recordServer({
+    perRun: 1,
+    app,
+    specs: ["/s/a.spec.ts", "/s/b.spec.ts"],
+    preload: "/p",
+    coverageDir: "/c",
+    scripts: fingerprint.scripts,
+    nextDir: NEXT,
+    runTests: async (files) => {
+      const spec = files?.[0] ?? null;
+      if (spec) ids.push({ testId: spec.slice(3, 4), file: spec });
+      return 0;
+    },
+    attempts: () => [...ids],
+    invoke: async (_a, o, tests) => {
+      const exitCode = await tests();
+      return { exitCode, coverage: { ...ran("Badge"), requests: log(o.kind === "ambient" ? "/ready" : `/${ids[ids.length - 1]?.testId}`) } };
+    },
+    buildDir: { snapshot: () => undefined, settle: () => settled[call++]! },
+  });
+  assert.deepEqual(
+    result.server.invocations!.map((i) => ({ tests: i.tests, paths: i.log?.lines.map((l) => l.path), buildChanged: i.buildChanged })),
+    [
+      { tests: ["a"], paths: ["/a"], buildChanged: false },
+      { tests: ["b"], paths: ["/b"], buildChanged: true },
+    ],
+  );
+});

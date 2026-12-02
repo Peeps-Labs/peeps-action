@@ -2441,6 +2441,7 @@ async function recordServer(input2) {
     work?.();
   };
   const byTest = /* @__PURE__ */ new Map();
+  const invocations = [];
   const counts = () => {
     const out = /* @__PURE__ */ new Map();
     for (const { testId, file } of input2.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });
@@ -2468,24 +2469,29 @@ async function recordServer(input2) {
     const label = files.map((file) => import_node_path14.default.basename(file)).join(", ");
     timing(label, run.timings);
     const after = counts();
-    if (settleBuild(input2.buildDir ?? ambientRun.build)) tainted = true;
+    const rewrote = settleBuild(input2.buildDir ?? ambientRun.build);
+    if (rewrote) tainted = true;
     const servedTainted = tainted;
+    const invocation = { log: null, tests: [], buildChanged: servedTainted };
+    invocations.push(invocation);
     const read = run.read ?? (() => run.coverage);
     flush();
     deferred = () => {
       const coverage = read();
       served(label, coverage);
+      invocation.log = coverage.requests ?? null;
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say4(`${label}: server evidence partial (${own.reasons.join(", ")})`);
       for (const [id, { count, file }] of after) {
         if (count === (before.get(id)?.count ?? 0)) continue;
         byTest.set(id, file !== null && files.includes(file) && !byTest.has(id) ? own : elsewhere);
+        invocation.tests.push(id);
       }
     };
   }
   flush();
-  return { exitCode, server: { ambient, byTest } };
+  return { exitCode, server: { ambient, byTest, invocations } };
 }
 
 // src/reach/index.ts
