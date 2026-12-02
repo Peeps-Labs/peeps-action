@@ -30,7 +30,7 @@ export type RouteWhy = Partial<Record<GuardFlag | "store:*", string>>;
  * action alone, its why trace and whether it may register a key after an await (A11's drained
  * bit reads it).
  */
-export type ActionRouteState = { route: string } & RouteState & { why?: RouteWhy; lateRegistration?: true; totalReset?: true };
+export type ActionRouteState = { route: string } & RouteState & { why?: RouteWhy; lateRegistration?: true; totalReset?: true; /** Why a reset it calls isn't total (S4b review): action-only, for the logs. */ notTotal?: string };
 
 /** A route walk Peeps couldn't finish (a stack too deep, a deadline): every store, every guard. */
 export function worstRouteState(route: string, reason: string): ActionRouteState {
@@ -58,7 +58,8 @@ export function routeStateOf(program: StoreProgram, route: StoreReachRoute): Act
   const lateRegistration = reached.guards.lateRegister || reached.unreadable;
   // Not uploaded: whether it drops every registry slot; a route Peeps couldn't read proves no reset.
   const totalReset = reached.guards.totalReset && !reached.unreadable;
-  return { route: route.route, stores: reached.stores, guards, ...(Object.keys(why).length > 0 ? { why } : {}), ...(lateRegistration ? { lateRegistration: true as const } : {}), ...(totalReset ? { totalReset: true as const } : {}) };
+  const notTotal = totalReset ? undefined : reached.unreadable && facts.reset === undefined ? undefined : facts.reset;
+  return { route: route.route, stores: reached.stores, guards, ...(Object.keys(why).length > 0 ? { why } : {}), ...(lateRegistration ? { lateRegistration: true as const } : {}), ...(totalReset ? { totalReset: true as const } : {}), ...(notTotal ? { notTotal } : {}) };
 }
 
 /** Each route's state: its stores (A9) and its guards (A10, in vocabulary order), from one walk. */
