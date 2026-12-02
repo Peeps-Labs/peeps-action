@@ -161,7 +161,18 @@ export async function buildInventoryRequest(env: RunnerEnv, list: PlaywrightList
   // the repository root, so it can match the tree at this commit.
   const rootDir = path.relative(env.workspace, rootDirAbs).split(path.sep).join("/") || ".";
   const files = await specFilePayload(env, list);
-  return { sha: env.sha, rootDir, list, files };
+  return { sha: env.sha, rootDir, list: withoutHarness(list), files };
+}
+
+/**
+ * The list as the inventory has always sent it: the harness fields A2 reads from the --list
+ * (each project's `use`, every global setup and teardown) are the job's own, never uploaded
+ * (review sol 17 on A7: today's bytes at writer 2).
+ */
+function withoutHarness(list: PlaywrightList): PlaywrightList {
+  const { globalSetups: _setups, globalTeardowns: _teardowns, ...config } = list.config;
+  const projects = config.projects?.map(({ use: _use, ...project }) => project);
+  return { ...list, config: { ...config, ...(projects ? { projects } : {}) } };
 }
 
 export async function runInventory(env: RunnerEnv, peeps: PeepsClient): Promise<void> {

@@ -296,7 +296,12 @@ async function buildInventoryRequest(env, list) {
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
   const rootDir = import_node_path3.default.relative(env.workspace, rootDirAbs).split(import_node_path3.default.sep).join("/") || ".";
   const files = await specFilePayload(env, list);
-  return { sha: env.sha, rootDir, list, files };
+  return { sha: env.sha, rootDir, list: withoutHarness(list), files };
+}
+function withoutHarness(list) {
+  const { globalSetups: _setups, globalTeardowns: _teardowns, ...config } = list.config;
+  const projects = config.projects?.map(({ use: _use, ...project }) => project);
+  return { ...list, config: { ...config, ...projects ? { projects } : {} } };
 }
 async function runInventory(env, peeps) {
   const list = await listTests(env);
@@ -1423,9 +1428,16 @@ function harnessInputOf(job, enriched, read) {
       fixtures = "unreadable";
     }
   }
-  const whole = enriched.wholeEnv.length > 0 || (sources?.dynamic.length ?? 0) > 0;
-  const env = sources && !sources.unreadable && !whole ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
+  const env = sources && !sources.unreadable ? { names: harnessEnvNames(job.extraEnv, [...sources.envNames, ...enriched.envNames]), values: job.env } : "unreadable";
   return { appStart: job.appStart, env, fixtures, projects: job.projects, matrix: job.matrix, workers: job.workers, retries: job.retries };
+}
+function realOf(file) {
+  try {
+    return (0, import_node_fs3.realpathSync)(file);
+  } catch {
+    const parent = import_node_path7.default.dirname(file);
+    return parent === file ? file : import_node_path7.default.join(realOf(parent), import_node_path7.default.basename(file));
+  }
 }
 var FINGERPRINT_BUDGET_MS = 9e4;
 var ENRICH_BUDGET_MS = 6e4;
@@ -1487,7 +1499,7 @@ async function prepareImpact(input2, log = say2) {
     try {
       const repoRoot = (0, import_node_fs3.realpathSync)((await input2.repository.git("rev-parse", "--show-toplevel")).trim());
       repoRootAbs = repoRoot;
-      const rel = (file) => import_node_path7.default.relative(repoRoot, file).split(import_node_path7.default.sep).join("/");
+      const rel = (file) => import_node_path7.default.relative(repoRoot, realOf(file)).split(import_node_path7.default.sep).join("/");
       const suite = input2.harness ? { config: input2.harness.suite.config === null ? null : rel(input2.harness.suite.config), specs: input2.harness.suite.specs.map(rel), globalSetups: input2.harness.suite.globalSetups.map(rel) } : void 0;
       enriched = await (input2.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...suite ? { suite } : {} });
     } catch {
@@ -1499,8 +1511,8 @@ async function prepareImpact(input2, log = say2) {
       const result = c.admission.includes("middleware") || c.admission.includes("proxy") ? ` (${c.admission.join(", ")}: no closures)` : c.closureBudgetExceeded ? " (over budget: no closures)" : c.admission.length > 0 ? ` (admission: ${c.admission.join(", ")})` : "";
       log(`route evidence: ${c.routes.length} route(s), ${c.sets.length} closure set(s), ${referencesOf(c)} reference(s), ${enriched.ms} ms${result}`);
       if (c.unplaced.length > 0) log(`${c.unplaced.length} route(s) Peeps can't place, such as ${c.unplaced[0]}`);
-      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: the environment can't be bound`);
-      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic[0]}: the environment can't be bound`);
+      if (enriched.wholeEnv.length > 0) log(`the app's server code reads the environment whole or by a computed name in ${enriched.wholeEnv.length} file(s), such as ${enriched.wholeEnv[0]}: those reads aren't bound`);
+      if (enriched.harness?.dynamic.length) log(`the suite's config reads the environment whole or by a computed name in ${enriched.harness.dynamic.length} file(s), such as ${enriched.harness.dynamic[0]}: those reads aren't bound`);
     }
   }
   const harnessInput = input2.harness && enriched ? { ...harnessInputOf(input2.harness, enriched, (file) => (0, import_node_fs3.readFileSync)(import_node_path7.default.join(repoRootAbs, ...file.split("/")), "utf8")), matrix: { ...input2.harness.matrix, leg: input2.leg } } : null;
