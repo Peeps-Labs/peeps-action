@@ -479,7 +479,12 @@ test("the committed dist/reach.js answers kind enrich as the job drives it: fing
   const inProcess = enrichNextDir(next, "", fromWire(JSON.parse(JSON.stringify(toWire(fromWire(wire))))), repo);
   // Timings differ run to run, whatever parts the enrichment carries (A11 adds route states and their `statesMs`).
   const untimed = (e: object) => ({ ...e, ms: 0, ...("statesMs" in e ? { statesMs: 0 } : {}) });
-  assert.deepEqual(untimed(answer), JSON.parse(JSON.stringify(untimed(inProcess))));
+  // The scanner's process lists the repository, so it reads each route's state (A9, A10); this
+  // in-process call lists nothing, so it reads none. The rest is the same.
+  const { states, statesMs: _statesMs, ...rest } = answer as typeof answer & { states?: unknown; statesMs?: unknown };
+  assert.ok(Array.isArray(states), "the scanner reads route states");
+  const { states: _none, statesMs: _noMs, ...local } = inProcess as typeof inProcess & { states?: unknown; statesMs?: unknown };
+  assert.deepEqual(untimed(rest), JSON.parse(JSON.stringify(untimed(local))));
   assert.ok(answer.closures.routes.length >= 3);
 });
 
