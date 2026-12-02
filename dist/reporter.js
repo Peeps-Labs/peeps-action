@@ -815,7 +815,7 @@ var PeepsCiReporter = class {
     const entry = this.entryFor(test);
     if (!entry && this.plan.evidence?.physical) {
       const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : void 0;
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: sentUnplanned ? { paths: sentUnplanned.paths, complete: sentUnplanned.complete, ...footprint?.requests ? { requests: footprint.requests } : {} } : null, file: testFileOf(test), line: test.location?.line };
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: result.status === "skipped" && result.duration === 0 ? { paths: [], complete: true, requests: [] } : sentUnplanned ? { paths: sentUnplanned.paths, complete: sentUnplanned.complete, ...footprint?.requests ? { requests: footprint.requests } : {} } : null, file: testFileOf(test), line: test.location?.line };
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 384, flag: "wx" });
       } catch (error2) {
@@ -835,7 +835,9 @@ var PeepsCiReporter = class {
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
     if (this.plan.evidence) {
-      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har: sent ? { paths: sent.paths, complete: sent.complete, ...requests && this.plan.evidence.physical ? { requests } : {} } : null, file: testFileOf(test), line: test.location?.line };
+      const neverRan = result.status === "skipped" && result.duration === 0;
+      const har = neverRan ? { paths: [], complete: true, ...this.plan.evidence.physical ? { requests: [] } : {} } : sent ? { paths: sent.paths, complete: sent.complete, ...requests && this.plan.evidence.physical ? { requests } : {} } : null;
+      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har, file: testFileOf(test), line: test.location?.line };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });

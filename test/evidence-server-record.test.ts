@@ -254,3 +254,23 @@ test("each spec invocation's request log, the tests it ran and whether it change
     ],
   );
 });
+
+test("every recording invocation marks its readiness probes, so the request log leaves them out of what the app served (A4 acceptance: /api/health was excess in every invocation)", async () => {
+  const kinds: Array<[string, boolean | undefined]> = [];
+  await recordServer({
+    perRun: 1,
+    app,
+    specs: ["/work/app/tests/a.spec.ts"],
+    preload: "/dist/evidence-preload.js",
+    coverageDir: "/tmp/cov",
+    scripts: fingerprint.scripts,
+    nextDir: NEXT,
+    runTests: async () => 0,
+    attempts: () => [],
+    invoke: async (_app, options, tests) => {
+      kinds.push([options.kind, options.probe]);
+      return { exitCode: await tests(), coverage: ran("LoginForm") };
+    },
+  });
+  assert.deepEqual(kinds, [["ambient", true], ["spec", true]]);
+});
