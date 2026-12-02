@@ -46,6 +46,11 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
   const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
   const usable = options.workers === 1 && log.state === "ok" && options.resetPath !== null;
   if (!usable) return ran.map(({ testId, retry, repeatEachIndex }) => ({ testId, retry, repeatEachIndex, flags: [] }));
+  // One worker runs one attempt at a time: an end the runner stamped late stops where the next attempt began.
+  ran.forEach((a, i) => {
+    const next = ran[i + 1];
+    if (next && a.endMs > next.beginMs) ran[i] = { ...a, endMs: next.beginMs };
+  });
   const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
   const inWindow = (a: AttemptWindow) => lines.filter((l) => l.startMs >= a.beginMs && l.startMs <= a.endMs);
   const isReset = (l: RequestLine | undefined) => l !== undefined && l.method === "POST" && l.path === options.resetPath && l.status === 200;
@@ -83,12 +88,18 @@ export function isolationNeeded(run: { codecVersion: number; appGiven: boolean; 
   return run.codecVersion >= 3 && run.appGiven && run.targeted && !run.ranFullSuite;
 }
 
-/** The reporter's attempt records as windows. One without a begin time has no window: no record, so no bit. */
-export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; beginMs?: number | null; endMs?: number }>): AttemptWindow[] {
+/**
+ * The reporter's attempt records as windows. The runner hears of a test after its worker has
+ * started it, and has sent its first requests: the window begins at the worker's own start
+ * (`TestResult.startTime`) when the record has it. One without a begin time has no window: no
+ * record, so no bit.
+ */
+export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number; repeatEachIndex?: number; status?: string; workerStartMs?: number | null; beginMs?: number | null; endMs?: number }>): AttemptWindow[] {
   const out: AttemptWindow[] = [];
   for (const r of records) {
-    if (typeof r.beginMs !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.beginMs, endMs: r.endMs, status: r.status });
+    const begin = typeof r.workerStartMs === "number" ? r.workerStartMs : r.beginMs;
+    if (typeof begin !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: begin, endMs: r.endMs, status: r.status });
   }
   return out;
 }

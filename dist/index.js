@@ -2459,6 +2459,10 @@ function attemptIsolation(attempts, log, options) {
   const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
   const usable = options.workers === 1 && log.state === "ok" && options.resetPath !== null;
   if (!usable) return ran.map(({ testId, retry, repeatEachIndex }) => ({ testId, retry, repeatEachIndex, flags: [] }));
+  ran.forEach((a, i) => {
+    const next = ran[i + 1];
+    if (next && a.endMs > next.beginMs) ran[i] = { ...a, endMs: next.beginMs };
+  });
   const lines = [...log.lines].sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
   const inWindow = (a) => lines.filter((l) => l.startMs >= a.beginMs && l.startMs <= a.endMs);
   const isReset = (l) => l !== void 0 && l.method === "POST" && l.path === options.resetPath && l.status === 200;
@@ -2488,8 +2492,9 @@ function isolationNeeded(run) {
 function windowsOf(records) {
   const out = [];
   for (const r of records) {
-    if (typeof r.beginMs !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
-    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: r.beginMs, endMs: r.endMs, status: r.status });
+    const begin = typeof r.workerStartMs === "number" ? r.workerStartMs : r.beginMs;
+    if (typeof begin !== "number" || typeof r.endMs !== "number" || typeof r.status !== "string") continue;
+    out.push({ testId: r.testId, retry: r.retry, repeatEachIndex: r.repeatEachIndex ?? 0, beginMs: begin, endMs: r.endMs, status: r.status });
   }
   return out;
 }

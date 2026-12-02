@@ -815,6 +815,8 @@ var PeepsCiReporter = class {
         repeatEachIndex: test.repeatEachIndex,
         status: result.status,
         beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
+        // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
+        workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
         endMs: now
       };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;

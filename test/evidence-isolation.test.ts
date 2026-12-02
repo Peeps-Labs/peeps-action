@@ -86,10 +86,11 @@ test("the last attempt: a request still in flight when the log was written isn't
   assert.deepEqual(out[0]!.flags, ["reset_first", "teardown_verified", "non_overlapping"]);
 });
 
-test("overlapping attempts: neither is non-overlapping", () => {
+test("one worker runs one attempt at a time: windows that seem to overlap are a late end, clamped, so each attempt stays non-overlapping", () => {
+  // The bit's evidence is the one worker (FINAL §3.3 point 2) and each attempt's worker start; with more workers every bit is clear.
   const out = flags(attemptIsolation([attempt("a", 100, 300), attempt("b", 200, 400)], log([line(RESET, 101, 102), line(RESET, 201, 202)]), { resetPath: RESET, workers: 1 }));
-  assert.equal(out["a#0"]!.includes("non_overlapping"), false);
-  assert.equal(out["b#0"]!.includes("non_overlapping"), false);
+  assert.equal(out["a#0"]!.includes("non_overlapping"), true);
+  assert.equal(out["b#0"]!.includes("non_overlapping"), true);
 });
 
 test("a missing server log clears every bit", () => {
@@ -149,4 +150,17 @@ test("first by each process's own order: in one millisecond, one process's seque
   assert.equal(attemptIsolation([attempt("a", 100, 200)], log(reversed), { resetPath: RESET, workers: 1 })[0]!.flags.includes("reset_first"), false);
   const twoProcesses = [line(RESET, 101, 105, 200, { pid: 7, seq: 1 }), line("/c/x", 101, 103, 200, { pid: 8, seq: 1 })];
   assert.equal(attemptIsolation([attempt("a", 100, 200)], log(twoProcesses), { resetPath: RESET, workers: 1 })[0]!.flags.includes("reset_first"), false);
+});
+
+test("the runner hears of a test late: the attempt begins when its worker started it, and a lagging end stops where the next attempt began", async () => {
+  const { windowsOf } = await import("../src/evidence/server/isolation");
+  // The bench, measured: the second test's reset reached the app 2 ms before the runner stamped that test's begin.
+  const records = [
+    { testId: "a", runId: "r", retry: 0, passed: true, har: null, repeatEachIndex: 0, status: "passed", workerStartMs: 100, beginMs: 102, endMs: 254 },
+    { testId: "b", runId: "r", retry: 0, passed: true, har: null, repeatEachIndex: 0, status: "passed", workerStartMs: 250, beginMs: 259, endMs: 400 },
+  ];
+  const windows = windowsOf(records);
+  assert.deepEqual(windows.map((w) => [w.beginMs, w.endMs]), [[100, 254], [250, 400]]);
+  const lines = [line(RESET, 101, 102), line("/c/x", 200, 248), line(RESET, 257, 258), line("/c/y", 300, 350)];
+  assert.deepEqual(flags(attemptIsolation(windows, log(lines), { resetPath: RESET, workers: 1 })), { "a#0": ALL, "b#0": ALL });
 });

@@ -29,6 +29,7 @@ export interface AttemptRecord {
   repeatEachIndex?: number;
   status?: string;
   beginMs?: number | null;
+  workerStartMs?: number | null;
   endMs?: number;
 }
 
