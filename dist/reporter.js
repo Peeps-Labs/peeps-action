@@ -285,6 +285,7 @@ function footprintFromText(traces, origins) {
   const isApp = hostsFor(origins);
   if (!isApp) return { paths: [], complete: false };
   const paths = /* @__PURE__ */ new Set();
+  const requests = [];
   let complete = true;
   let sawNetwork = false;
   const add = (url) => {
@@ -295,6 +296,12 @@ function footprintFromText(traces, origins) {
       if (path4.length > MAX_PATH_LENGTH) complete = false;
       else paths.add(path4);
     }
+  };
+  const physical = (url, cached) => {
+    const parsed = new URL(url, origins.baseUrls.find((base) => hostnameOf(base)));
+    if (!APP_PROTOCOLS.has(parsed.protocol) || !isApp(parsed.hostname)) return;
+    const p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    requests.push(cached ? { path: p, cached: true } : { path: p });
   };
   for (const trace of traces) {
     if (!trace) {
@@ -309,6 +316,7 @@ function footprintFromText(traces, origins) {
           if (event.type !== "resource-snapshot" || !event.snapshot?.request?.url) continue;
           sawNetwork = true;
           add(event.snapshot.request.url);
+          physical(event.snapshot.request.url, event.snapshot._fromCache === true);
         }
       }
       for (const text of trace.actions) {
@@ -323,10 +331,12 @@ function footprintFromText(traces, origins) {
     }
   }
   const sorted = [...paths].sort();
-  return {
+  const footprint = {
     paths: sorted.slice(0, MAX_FOOTPRINT_PATHS),
     complete: complete && sawNetwork && sorted.length > 0 && sorted.length <= MAX_FOOTPRINT_PATHS
   };
+  Object.defineProperty(footprint, "requests", { value: requests, enumerable: false });
+  return footprint;
 }
 function keepsTrace(policy, attempt) {
   const failed = attempt.status !== attempt.expectedStatus;
@@ -795,6 +805,7 @@ var PeepsCiReporter = class {
       console.log(`[peeps] not planned, not reported: ${test.titlePath().join(" \u203A ")} (${result.status})`);
       return;
     }
+    const requests = footprint?.requests;
     const sent = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], {
       retry: result.retry,
       repeatEachIndex: test.repeatEachIndex,
@@ -802,7 +813,7 @@ var PeepsCiReporter = class {
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
     if (this.plan.evidence) {
-      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har: sent ? { paths: sent.paths, complete: sent.complete } : null, file: testFileOf(test) };
+      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har: sent ? { paths: sent.paths, complete: sent.complete, ...requests ? { requests } : {} } : null, file: testFileOf(test) };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });

@@ -22,7 +22,7 @@ export interface AttemptRecord {
   retry: number;
   passed: boolean;
   /** The HAR footprint, when the reporter recorded one. */
-  har: { paths: string[]; complete: boolean } | null;
+  har: { paths: string[]; complete: boolean; requests?: Array<{ path: string; cached?: boolean }> } | null;
   /** The test's file, absolute: which invocation of a server recording should have run it. */
   file?: string;
 }

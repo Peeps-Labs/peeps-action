@@ -8,6 +8,12 @@
 export interface Footprint {
   paths: string[];
   complete: boolean;
+  /**
+   * PQA-3201 A4: one per physical own-host request in the HAR, its path without the query and
+   * unfolded, repeats kept, for the attribution check. Local evidence only: never sent with a
+   * `test_end` (take it off before `sentFootprint`).
+   */
+  requests?: Array<{ path: string; cached?: boolean }>;
 }
 
 export interface FootprintOrigins {
@@ -174,6 +180,7 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
   const isApp = hostsFor(origins);
   if (!isApp) return { paths: [], complete: false };
   const paths = new Set<string>();
+  const requests: Array<{ path: string; cached?: boolean }> = [];
   let complete = true;
   let sawNetwork = false;
   const add = (url: string) => {
@@ -186,6 +193,13 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
       if (path.length > MAX_PATH_LENGTH) complete = false;
       else paths.add(path);
     }
+  };
+  // A physical request, as the app's request log counts them.
+  const physical = (url: string, cached: boolean) => {
+    const parsed = new URL(url, origins.baseUrls.find((base) => hostnameOf(base)));
+    if (!APP_PROTOCOLS.has(parsed.protocol) || !isApp(parsed.hostname)) return;
+    const p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    requests.push(cached ? { path: p, cached: true } : { path: p });
   };
   for (const trace of traces) {
     if (!trace) {
@@ -203,6 +217,7 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
           if (event.type !== "resource-snapshot" || !event.snapshot?.request?.url) continue;
           sawNetwork = true;
           add(event.snapshot.request.url);
+          physical(event.snapshot.request.url, (event.snapshot as { _fromCache?: unknown })._fromCache === true);
         }
       }
       for (const text of trace.actions) {
@@ -217,10 +232,14 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
     }
   }
   const sorted = [...paths].sort();
-  return {
+  const footprint: Footprint = {
     paths: sorted.slice(0, MAX_FOOTPRINT_PATHS),
     complete: complete && sawNetwork && sorted.length > 0 && sorted.length <= MAX_FOOTPRINT_PATHS,
   };
+  // Not enumerable: a spread, `JSON.stringify` and every comparison see the footprint as it was,
+  // so nothing Peeps is sent changes. The reporter reads it by name for its local record.
+  Object.defineProperty(footprint, "requests", { value: requests, enumerable: false });
+  return footprint;
 }
 
 /**

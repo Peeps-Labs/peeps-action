@@ -445,3 +445,25 @@ test("each policy keeps exactly the attempts Playwright would have kept", () => 
   assert.equal(keepsTrace(undefined, attempt("passed", 0)), true, "the wrapper didn't apply: nothing of ours to delete");
   assert.equal(keepsTrace("retain-on-failure", { status: "failed", retry: 0, expectedStatus: "failed" }), false, "a test.fail() that failed went as expected");
 });
+
+test("the HAR's physical requests: one per own-host entry, repeats kept, the query dropped, a tRPC batch one request; the paths are what they were (PQA-3201 A4)", async (t) => {
+  const file = await traceFile(t, {
+    "0-trace.network": {
+      text: network(
+        ["https://app.example.com/a?x=1"],
+        ["https://app.example.com/a"],
+        ["https://app.example.com/api/trpc/a.list,b.get?batch=1"],
+        ["https://app.example.com/_next/static/chunks/app.js"],
+        ["https://cdn.other.com/lib.js"],
+      ),
+    },
+    "0-trace.trace": { text: '{"type":"before","method":"goto","params":{"url":"https://app.example.com/a"}}' },
+  });
+  const footprint = footprintFromTrace([file], app);
+  assert.deepEqual(footprint.requests, [{ path: "/a" }, { path: "/a" }, { path: "/api/trpc/a.list,b.get" }, { path: "/_next/static/chunks/app.js" }]);
+  // The paths, and what a test_end sends, are as before: the requests never leave.
+  assert.deepEqual(footprint, { paths: ["/a", "/api/trpc/a.list", "/api/trpc/b.get"], complete: true });
+  const sent = sentFootprint(footprint, [], { retry: 0, repeatEachIndex: 0, repeatEach: 1, hiddenRequests: false });
+  assert.equal("requests" in sent, false);
+  assert.equal(JSON.stringify(footprint).includes("requests"), false);
+});
