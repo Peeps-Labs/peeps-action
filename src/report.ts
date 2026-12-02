@@ -760,7 +760,7 @@ export async function recordEvidence(
               inventory: impact.v3?.inventory ?? null,
               contractFiles: contracts?.contracts ?? null,
               invocations: server?.invocations ?? [],
-              isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
+              isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, resetBlind: contracts.resetBlind, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
               states: impact.v3?.states ?? null,
               routes: attributed.bounds.routes,
               direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null,
