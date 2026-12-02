@@ -10,7 +10,7 @@
  * not bound, and it is walked only to find the fixtures it imports.
  */
 import { Resolver } from "../reach/text-graph";
-import { envNamesIn } from "./harness";
+import { envNamesIn } from "./harness-env";
 
 export interface HarnessSourcesInput {
   /** Tracked files, repo-relative. */
