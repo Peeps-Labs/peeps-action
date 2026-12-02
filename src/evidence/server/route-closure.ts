@@ -55,11 +55,16 @@ export interface RouteBuildInput extends BuildInput {
 export const CLOSURE_BUDGET = 2_000_000;
 
 /**
- * Next's own entries, not the app's routes: the Pages wrappers every page renders through,
- * and the error pages any request can end on. A change to one is in no route's closure, so it
- * runs everything, as an ambient change does.
+ * Next's own entries, not the app's routes: the Pages wrappers every page renders through. A
+ * change to one is in no route's closure, so it runs everything, as an ambient change does.
  */
-const NEXT_OWN = new Set(["/_app", "/_document", "/_error", "/_not-found/page", "/_global-error/page"]);
+const NEXT_OWN = new Set(["/_app", "/_document"]);
+/**
+ * The handlers any request can end on (all_routes precision, ii): Next's not-found and
+ * global-error pages and the Pages error page. Each is a route record, by its own path, so its
+ * stores are read; a change to one reaches it like any route's.
+ */
+const HANDLERS: Record<string, string> = { "/_not-found/page": "/_not-found", "/_global-error/page": "/_global-error", "/_error": "/_error" };
 /** A Pages Router `404`/`500`: Next's own when static (`.html`); one with data fetching (`.js`) is the app's page (review Fable A2 #3). */
 const ERROR_PAGES = new Set(["/404", "/500"]);
 
@@ -118,6 +123,11 @@ function entries(input: BuildInput, unreadable: () => void): Entry[] {
         continue;
       }
       if (NEXT_OWN.has(key) || (ERROR_PAGES.has(key) && file.endsWith(".html"))) continue;
+      // Next's own handler written as HTML (a static error page) runs no code of the app's.
+      if (Object.hasOwn(HANDLERS, key)) {
+        if (!file.endsWith(".html")) out.push({ id: `route:${HANDLERS[key]}`, pattern: HANDLERS[key]!, file: `server/${file}`, key, router });
+        continue;
+      }
       // A Pages Router page Next made static is `pages/about.html`: its URL key places it (review sol P2-8, opus #2).
       const pattern = router === "pages" && file.endsWith(".html") ? patternOf(`pages${key === "/" ? "/index" : key}.js`) : patternOf(file);
       out.push({ id: pattern ? `route:${pattern}` : `out:server/${file}`, pattern, file: `server/${file}`, key, router });
