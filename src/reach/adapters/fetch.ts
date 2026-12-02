@@ -44,10 +44,17 @@ interface Marks {
  * counts too (an extra edge only widens); one with an unread address is left out unless `x`
  * is a known client, as the reach leaves a binding it can't prove is one.
  */
-export function requestsIn(file: string, text: string, importedClients: ReadonlySet<string> = new Set()): { paths: string[]; opaque: boolean } {
+export function requestsIn(
+  file: string,
+  text: string,
+  importedClients: ReadonlySet<string> = new Set(),
+  /** `navigation: false` reads the code's own requests only (a test's bound follows links and redirects by its own rules, A5). */
+  options: { navigation?: boolean } = {},
+): { paths: string[]; opaque: boolean } {
+  const navigation = options.navigation !== false;
   const paths = new Set<string>();
   let opaque = false;
-  if (!MENTIONS_REQUEST.test(text) && !MENTIONS_NAVIGATION.test(text)) return { paths: [], opaque };
+  if (!MENTIONS_REQUEST.test(text) && !(navigation && MENTIONS_NAVIGATION.test(text))) return { paths: [], opaque };
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : undefined);
   // A client a factory makes here (`const api = axios.create(…)`), or one imported that another module made.
   const clients = new Set(importedClients);
@@ -86,13 +93,15 @@ export function requestsIn(file: string, text: string, importedClients: Readonly
         else if (client) opaque = true;
       }
       const callee = node.expression;
-      if (ts.isIdentifier(callee) && NAVIGATING_CALLS.has(callee.text)) navigate(node.arguments[0]);
+      if (!navigation) {
+        // The code's own requests only.
+      } else if (ts.isIdentifier(callee) && NAVIGATING_CALLS.has(callee.text)) navigate(node.arguments[0]);
       else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
         if (callee.name.text === "redirect" && REDIRECTING_RESPONSES.has(callee.expression.text)) navigate(node.arguments[0]);
         else if (ROUTER_METHODS.has(callee.name.text) && routers.has(callee.expression.text)) navigate(node.arguments[0]);
       }
     }
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+    if (navigation && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
       const attribute = ts.isIdentifier(node.tagName) ? NAVIGATING_ATTRIBUTES[node.tagName.text] : undefined;
       for (const prop of attribute ? node.attributes.properties : []) {
         if (!ts.isJsxAttribute(prop) || !ts.isIdentifier(prop.name) || prop.name.text !== attribute) continue;
