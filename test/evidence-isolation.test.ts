@@ -165,15 +165,14 @@ test("the runner hears of a test late: the attempt begins when its worker starte
   assert.deepEqual(flags(attemptIsolation(windows, log(lines), { resetPath: RESET, workers: 1 })), { "a#0": ALL, "b#0": ALL });
 });
 
-test("Next's route patterns meet a request's path: a segment, a catch-all, an optional catch-all, groups and slots left out", async () => {
+test("a route id meets a request's path as A2 writes it: `:id` one segment, `*` one or more, `**` none or more", async () => {
   const { routeMeetsPath } = await import("../src/evidence/server/isolation");
   assert.equal(routeMeetsPath("route:/c/cleanup/shared-draft/save", "/c/cleanup/shared-draft/save"), true);
-  assert.equal(routeMeetsPath("route:/lab/device/[id]", "/lab/device/7"), true);
-  assert.equal(routeMeetsPath("route:/lab/device/[id]", "/lab/device/7/release"), false);
-  assert.equal(routeMeetsPath("route:/c/[...slug]", "/c/timing/fleet-status"), true);
-  assert.equal(routeMeetsPath("route:/c/[...slug]", "/c"), false);
-  assert.equal(routeMeetsPath("route:/docs/[[...slug]]", "/docs"), true);
-  assert.equal(routeMeetsPath("route:/(shop)/cart", "/cart"), true);
+  assert.equal(routeMeetsPath("route:/d/todo/task/:id", "/d/todo/task/7"), true);
+  assert.equal(routeMeetsPath("route:/d/todo/task/:id", "/d/todo/task/7/rename"), false);
+  assert.equal(routeMeetsPath("route:/c/*", "/c/timing/fleet-status"), true);
+  assert.equal(routeMeetsPath("route:/c/*", "/c"), false);
+  assert.equal(routeMeetsPath("route:/docs/**", "/docs"), true);
   assert.equal(routeMeetsPath("route:/a%20b", "/a b"), true);
 });
 
@@ -183,7 +182,7 @@ test("late work is confined when every route the request can reach writes only p
     { route: "route:/c/cleanup/shared-draft/save", stores: [{ id: "store:process:draft", access: "writer" as const }], guards: [] },
     { route: "route:/api/orders", stores: [{ id: "store:db", access: "writer" as const }], guards: [] },
     { route: "route:/api/late", stores: [{ id: "store:process:x", access: "writer" as const }], guards: ["late_store_take" as const] },
-    { route: "route:/api/[name]", stores: [{ id: "store:process:y", access: "writer" as const }], guards: [] },
+    { route: "route:/api/:name", stores: [{ id: "store:process:y", access: "writer" as const }], guards: [] },
     { route: "route:/api/held", stores: [], guards: [] },
   ];
   const confined = confinedBy(states);

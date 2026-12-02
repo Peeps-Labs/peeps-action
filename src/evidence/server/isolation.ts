@@ -15,6 +15,7 @@
  */
 import { ISOLATION_FLAGS, type AttemptIsolation, type IsolationFlag, type RouteState } from "./bound-types";
 import type { RequestLine, RequestLog } from "./request-log";
+import { surfaceMeetsPath } from "../../reach/match";
 
 /** One attempt as the reporter saw it. */
 export interface AttemptWindow {
@@ -104,39 +105,12 @@ export function windowsOf(records: ReadonlyArray<{ testId: string; retry: number
   return out;
 }
 
-const segmentsOf = (path: string): string[] => path.split("/").filter((segment) => segment !== "");
-const decoded = (segment: string): string => {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-};
-
 /**
- * Whether a Next route (`route:/lab/device/[id]`) can serve a request's path: `[x]` one
- * segment, `[...x]` one or more, `[[...x]]` none or more; route groups `(x)` and slots `@x`
- * aren't in the path.
+ * Whether a route (`route:/d/todo/task/:id`, as A2 writes its id) can serve a request's path: the
+ * same matcher A2 uses for its consumer edges (`:id` one segment, `*` one or more, `**` none or more).
  */
 export function routeMeetsPath(route: string, path: string): boolean {
-  const want = segmentsOf(route.replace(/^route:/, "")).filter((segment) => !/^\(.*\)$/.test(segment) && !segment.startsWith("@"));
-  const have = segmentsOf(path).map(decoded);
-  const meet = (i: number, j: number): boolean => {
-    if (i === want.length) return j === have.length;
-    const segment = want[i]!;
-    if (/^\[\[\.\.\..+\]\]$/.test(segment)) {
-      for (let k = j; k <= have.length; k++) if (meet(i + 1, k)) return true;
-      return false;
-    }
-    if (/^\[\.\.\..+\]$/.test(segment)) {
-      for (let k = j + 1; k <= have.length; k++) if (meet(i + 1, k)) return true;
-      return false;
-    }
-    if (j >= have.length) return false;
-    if (/^\[.+\]$/.test(segment)) return meet(i + 1, j + 1);
-    return decoded(segment) === have[j] && meet(i + 1, j + 1);
-  };
-  return meet(0, 0);
+  return surfaceMeetsPath(route.replace(/^route:/, ""), path);
 }
 
 /**

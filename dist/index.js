@@ -2460,6 +2460,33 @@ async function recordServer(input2) {
   return { exitCode, server: { ambient, byTest } };
 }
 
+// src/reach/match.ts
+function surfaceMeetsPath(surface, path26) {
+  const want = segments(surface);
+  const have = segments(path26);
+  for (let i = 0; i < want.length; i++) {
+    const segment = want[i];
+    if (segment === "**") return true;
+    if (segment === "*") return i < have.length;
+    if (i >= have.length) return false;
+    if (segment.startsWith(":") || have[i] === ":id") continue;
+    const wanted = readable(segment);
+    const had = readable(have[i]);
+    if (wanted !== null && had !== null && wanted !== had) return false;
+  }
+  return want.length === have.length;
+}
+function segments(path26) {
+  return path26.split("/").map((segment) => segment.split(";")[0]).filter((segment) => segment !== "");
+}
+function readable(segment) {
+  try {
+    return decodeURIComponent(segment).toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 // src/evidence/server/isolation.ts
 var ordered = (set) => ISOLATION_FLAGS.filter((flag2) => set.has(flag2));
 function attemptIsolation(attempts, log, options) {
@@ -2505,33 +2532,8 @@ function windowsOf(records) {
   }
   return out;
 }
-var segmentsOf2 = (path26) => path26.split("/").filter((segment) => segment !== "");
-var decoded = (segment) => {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-};
 function routeMeetsPath(route, path26) {
-  const want = segmentsOf2(route.replace(/^route:/, "")).filter((segment) => !/^\(.*\)$/.test(segment) && !segment.startsWith("@"));
-  const have = segmentsOf2(path26).map(decoded);
-  const meet = (i, j) => {
-    if (i === want.length) return j === have.length;
-    const segment = want[i];
-    if (/^\[\[\.\.\..+\]\]$/.test(segment)) {
-      for (let k = j; k <= have.length; k++) if (meet(i + 1, k)) return true;
-      return false;
-    }
-    if (/^\[\.\.\..+\]$/.test(segment)) {
-      for (let k = j + 1; k <= have.length; k++) if (meet(i + 1, k)) return true;
-      return false;
-    }
-    if (j >= have.length) return false;
-    if (/^\[.+\]$/.test(segment)) return meet(i + 1, j + 1);
-    return decoded(segment) === have[j] && meet(i + 1, j + 1);
-  };
-  return meet(0, 0);
+  return surfaceMeetsPath(route.replace(/^route:/, ""), path26);
 }
 function confinedBy(states) {
   if (!states) return () => false;
@@ -2807,8 +2809,8 @@ function readCollect(project) {
   return { projectId, coverage: coverage === true, fingerprint: fingerprint === true, tables: tables === true, key: parsed, keyVersion, codecVersion: codecVersionOf(codecVersions) };
 }
 function codecVersionOf(offered) {
-  const readable = Array.isArray(offered) ? offered.filter((v) => Number.isInteger(v) && v >= 1 && v <= RECORDING_CODEC_VERSION) : [];
-  return readable.length > 0 ? Math.max(...readable) : 1;
+  const readable2 = Array.isArray(offered) ? offered.filter((v) => Number.isInteger(v) && v >= 1 && v <= RECORDING_CODEC_VERSION) : [];
+  return readable2.length > 0 ? Math.max(...readable2) : 1;
 }
 var addMask = (line) => console.log(line);
 function announceFieldsOf(negotiated) {
