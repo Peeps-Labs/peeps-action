@@ -316,7 +316,8 @@ export function legOf(input: LegInput): string | null {
  * harness are the same for every entry of a matrix, so two entries would share a leg and one's
  * retry would supersede the other's batch. The runner evaluates action.yml's hidden input
  * defaults (`leg-matrix: ${{ toJSON(matrix) }}`, `leg-job-total: ${{ strategy.job-total }}`,
- * `leg-workflow-ref: ${{ job.workflow_ref }}`); a customer's `leg-key` wins over all of them.
+ * `leg-workflow-ref: ${{ job.workflow_ref }}`); a customer's `leg-key` joins them, and settles the
+ * ambiguity below, but never replaces the job's own matrix.
  * Hashed here, so no matrix value leaves the job. The entry's own values, not its index: a re-run
  * is the same leg, and an entry added to the matrix moves no other.
  *
@@ -329,8 +330,6 @@ export function legOf(input: LegInput): string | null {
 export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): { parts: { matrix?: string; key?: string }; ambiguous: string | null } {
   const read = (name: string) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
   const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-  const key = read("leg-key");
-  if (key) return { parts: { key: hash(key) }, ambiguous: null };
   // The entry's values, canonical (keys sorted): the runner's text of them, its key order or spacing, moves no leg.
   const matrixText = read("leg-matrix");
   let matrixValue: unknown = null;
@@ -340,7 +339,10 @@ export function matrixLegOf(env: Readonly<Record<string, string | undefined>>): 
     return { parts: {}, ambiguous: "a matrix the action couldn't read; give it a leg-key" };
   }
   const isEmpty = matrixValue === null || (typeof matrixValue === "object" && !Array.isArray(matrixValue) && Object.keys(matrixValue).length === 0);
-  const parts = isEmpty ? {} : { matrix: hash(canonical(matrixValue)) };
+  // A customer's leg-key adds a distinction and never removes one: the job's own matrix stays a part beside it (A13 review).
+  const key = read("leg-key");
+  const parts: { matrix?: string; key?: string } = { ...(isEmpty ? {} : { matrix: hash(canonical(matrixValue)) }), ...(key ? { key: hash(key) } : {}) };
+  if (key) return { parts, ambiguous: null };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
   const ref = read("leg-workflow-ref");

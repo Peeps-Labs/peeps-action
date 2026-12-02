@@ -1364,8 +1364,6 @@ function legOf(input2) {
 function matrixLegOf(env) {
   const read = (name) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
   const hash = (value) => (0, import_node_crypto4.createHash)("sha256").update(value).digest("hex");
-  const key = read("leg-key");
-  if (key) return { parts: { key: hash(key) }, ambiguous: null };
   const matrixText = read("leg-matrix");
   let matrixValue = null;
   try {
@@ -1374,7 +1372,9 @@ function matrixLegOf(env) {
     return { parts: {}, ambiguous: "a matrix the action couldn't read; give it a leg-key" };
   }
   const isEmpty = matrixValue === null || typeof matrixValue === "object" && !Array.isArray(matrixValue) && Object.keys(matrixValue).length === 0;
-  const parts = isEmpty ? {} : { matrix: hash(canonical(matrixValue)) };
+  const key = read("leg-key");
+  const parts = { ...isEmpty ? {} : { matrix: hash(canonical(matrixValue)) }, ...key ? { key: hash(key) } : {} };
+  if (key) return { parts, ambiguous: null };
   const total = Number(read("leg-job-total"));
   if (!parts.matrix && Number.isFinite(total) && total > 1) return { parts, ambiguous: "a matrix job whose matrix didn't reach the action; give it a leg-key" };
   const ref = read("leg-workflow-ref");

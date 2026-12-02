@@ -79,3 +79,15 @@ test("the matrix is hashed in canonical form: reordered keys, nested or not, and
   for (const none of ["{}", " { } ", "  null  ", "null\n", ""]) assert.deepEqual(matrixLegOf(env({ "INPUT_LEG-MATRIX": none, "INPUT_LEG-JOB-TOTAL": "1" })), { parts: {}, ambiguous: null }, JSON.stringify(none));
   assert.match(leg("{not json").ambiguous ?? "", /matrix/);
 });
+
+// Review round 1 (Opus B1, sol B4): a key adds a distinction, never removes one.
+test("leg-key adds to the matrix part: a key plus two matrix entries is two legs, and a constant key on a plain matrix job keeps its entries apart", () => {
+  const leg = (key: string, matrix: string) => legOf({ ...base, ...matrixLegOf(env({ "INPUT_LEG-KEY": key, "INPUT_LEG-MATRIX": matrix, "INPUT_LEG-JOB-TOTAL": "2" })).parts });
+  const caller = '{"env":"staging"}';
+  assert.notEqual(leg(caller, '{"browser":"chromium"}'), leg(caller, '{"browser":"firefox"}'));
+  assert.notEqual(leg("e2e", '{"browser":"chromium"}'), leg("e2e", '{"browser":"firefox"}'));
+  // The key still separates callers whose own matrix is the same.
+  assert.notEqual(leg('{"env":"staging"}', '{"browser":"chromium"}'), leg('{"env":"prod"}', '{"browser":"chromium"}'));
+  // A matrix the action can't read stays ambiguous, key or not: the key can't tell its entries apart.
+  assert.match(matrixLegOf(env({ "INPUT_LEG-KEY": "e2e", "INPUT_LEG-MATRIX": "{oops" })).ambiguous ?? "", /matrix/);
+});
