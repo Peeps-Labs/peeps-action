@@ -53,6 +53,7 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
   const uncounted = new Set();
   let inFlight = 0;
   let overflow = false;
+  let missed = false;
   let seq = 0;
   const LOGGED = Symbol("peeps.logged");
   const nonce = (() => {
@@ -133,7 +134,7 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
       else if (event === "session" || event === "stream") uncounted.add("http2");
     } catch {
       // A request the log may have missed: the log is refused, as one over its cap is.
-      overflow = true;
+      missed = true;
     }
     return emit.call(this, event, ...args);
   };
@@ -141,7 +142,7 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
     try {
       const file = path.join(dir, `log-${process.pid}.json`);
       const tmp = `${file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ complete: true, overflow, uncounted: [...uncounted], inFlight, lines }));
+      fs.writeFileSync(tmp, JSON.stringify({ complete: true, overflow, missed, uncounted: [...uncounted], inFlight, lines }));
       fs.renameSync(tmp, file);
     } catch {
       // No log: this process's requests read lost, which is safe.

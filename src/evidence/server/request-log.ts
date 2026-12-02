@@ -7,7 +7,8 @@
  * evidence (A4) is what later relies on it. It is trusted only whole:
  * - no registered process at all (the app ran without the preload), a registered process
  *   that left no log (SIGKILL ends it before any JavaScript runs), a log
- *   that doesn't parse, and a log over its cap are `request_log_lost`;
+ *   that doesn't parse, a log that may have missed a request (its logging failed), and a log
+ *   over its cap are `request_log_lost`;
  * - a process that took requests over a transport the preload can't count line by line
  *   (HTTP/2) is `transport_uncounted`.
  */
@@ -71,6 +72,8 @@ interface RawLine {
 interface RawLog {
   complete: true;
   overflow: boolean;
+  /** Logging a request failed: the log may have missed it. */
+  missed?: boolean;
   uncounted: string[];
   inFlight: number;
   lines: RawLine[];
@@ -101,6 +104,7 @@ function rawLog(v: unknown): v is RawLog {
   return (
     l.complete === true &&
     typeof l.overflow === "boolean" &&
+    (l.missed === undefined || typeof l.missed === "boolean") &&
     Array.isArray(l.uncounted) &&
     l.uncounted.every((u) => typeof u === "string") &&
     isNum(l.inFlight) &&
@@ -131,6 +135,7 @@ export function requestLog(started: readonly number[], logs: ReadonlyMap<number,
       continue;
     }
     overflow ||= log.overflow;
+    missing ||= log.missed === true;
     uncounted ||= log.uncounted.length > 0;
     inFlight += log.inFlight;
     for (const { probe, ...line } of log.lines) {
