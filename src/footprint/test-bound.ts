@@ -208,6 +208,8 @@ function appPaths(node: ts.Expression | undefined): string[] | null {
 
 function pathsOfAddress(address: string): string[] | null {
   const proven = address.replace(PROVEN_ORIGIN, "");
+  // A scheme and host that isn't a proven origin (`https://${host}${prefix}`) can carry a path (review Fable B6).
+  if (/^(?:[a-zA-Z][\w+.-]*:|\$\{x\}:?)?\/\//.test(proven)) return null;
   const bare = proven.replace(/^(?:\$\{x\})+(?=\/)/, "");
   const one = fetchedPath(bare === "" ? "/" : bare)?.path ?? null;
   if (one === null) return null;
@@ -877,7 +879,12 @@ function fieldOf(r: Read, ctx: Context, of: Values, name: string, depth: number)
  */
 function seedPath(text: string, proven = false): string | null {
   let head = text.replace(new RegExp(`^${ORIGIN}+`), "");
-  if (proven) head = head.replace(PROVEN_ORIGIN, "");
+  // A scheme and host must be a proven origin, never `https://${host}${prefix}` (review Fable B6).
+  if (proven || /^[a-zA-Z][\w+.-]*:\/\//.test(head)) {
+    const stripped = head.replace(PROVEN_ORIGIN, "");
+    if (/^(?:[a-zA-Z][\w+.-]*:|\$\{x\}:?)?\/\//.test(stripped)) return null;
+    head = stripped;
+  }
   if (head.includes(ORIGIN) || head.includes(UNREAD)) return null;
   const noQuery = (head === "" ? "/" : head).split(/[?#]/)[0]!;
   // Text that isn't an absolute path or URL: a leading value that isn't a proven origin.

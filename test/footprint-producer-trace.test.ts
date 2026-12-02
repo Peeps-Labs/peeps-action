@@ -406,3 +406,60 @@ test("A6-2: a wrapper over a keyed registry is the store's identity only while n
   const shared = { ...base, "app/api/w2/route.ts": 'import { processState } from "../../../lib/state";\nexport async function POST(req) { processState("q", () => new Map()).set("k", { link: req.anything }); return Response.json({}); }\n' };
   assert.equal(causeOf(run(shared).get("follow")), "response");
 });
+
+// ---------------------------------------------------------------------------
+// Fable's final review (review-a3456-fable.md B6, B7): every probe is a test.
+// ---------------------------------------------------------------------------
+
+test("Fable B6: a proven origin's host is one value or a literal: `https://${host}${prefix}/x` can carry a path prefix (response); a literal host with a computed port stays proven", () => {
+  const got = run({
+    "app/x/page.tsx": "export default function P() { return null; }\n",
+    "app/api/pref/route.ts": 'export async function GET(req) { const host = req.headers.get("x-real-host") ?? "h"; return Response.json({ link: `https://${host}${req.basePathComputed}/x` }); }\n',
+    "app/api/port/route.ts": 'export async function GET() { return Response.json({ link: `http://127.0.0.1:${process.env.PORT}/x` }); }\n',
+    "bench-tests/o.spec.ts": spec(`test("host then prefix", async ({ page, request }) => { const { link } = await (await request.get("/api/pref")).json(); await page.goto(link); });
+test("literal host, computed port", async ({ page, request }) => { const { link } = await (await request.get("/api/port")).json(); await page.goto(link); });`),
+  });
+  assert.equal(causeOf(got.get("host then prefix")), "response");
+  assert.ok(verified(got.get("literal host, computed port")).includes("/x"));
+});
+
+test("Fable B7: a write through an element read from a store (Object.assign, a found element, a for-of value, a forEach parameter) is an unknown writer", () => {
+  const store = {
+    "app/c/[id]/page.tsx": "export default function P() { return null; }\n",
+    "lib/box.ts": "export const box = new Map();\nexport function put(k, link) { box.set(k, { link }); }\n",
+    "app/api/read/route.ts": 'import { box } from "../../../lib/box";\nexport async function GET() { return Response.json({ link: box.get("k").link }); }\n',
+    "app/api/w1/route.ts": 'import { put } from "../../../lib/box";\nexport async function POST() { put("k", "/c/a"); return Response.json({}); }\n',
+  };
+  const follow = spec(`test("follow", async ({ page, request }) => { const { link } = await (await request.get("/api/read")).json(); await page.goto(link); });`);
+  assert.ok(verified(run({ ...store, "bench-tests/g.spec.ts": follow }).get("follow")).includes("/c/:id"));
+  const arrayStore = {
+    ...store,
+    "lib/box.ts": "export const box = [];\nexport function put(k, link) { box.push({ k, link }); }\n",
+    "app/api/read/route.ts": 'import { box } from "../../../lib/box";\nexport async function GET() { return Response.json({ link: box.find((m) => m.k === "k").link }); }\n',
+  };
+  const cases: Record<string, Record<string, string>> = {
+    "Object.assign": { ...store, "app/api/w2/route.ts": 'import { box } from "../../../lib/box";\nexport async function POST(req) { Object.assign(box.get("k"), { link: req.anything }); return Response.json({}); }\n' },
+    "found element": { ...arrayStore, "app/api/w2/route.ts": 'import { box } from "../../../lib/box";\nexport async function POST(req) { const m = box.find((x) => x.k === "k"); m.link = req.anything; return Response.json({}); }\n' },
+    "for-of value": { ...store, "app/api/w2/route.ts": 'import { box } from "../../../lib/box";\nexport async function POST(req) { for (const [k, v] of box) v.link = req.anything; return Response.json({}); }\n' },
+    "forEach parameter": { ...arrayStore, "app/api/w2/route.ts": 'import { box } from "../../../lib/box";\nexport async function POST(req) { box.forEach((m) => { m.link = req.anything; }); return Response.json({}); }\n' },
+  };
+  for (const [name, tree] of Object.entries(cases)) assert.equal(causeOf(run({ ...tree, "bench-tests/g.spec.ts": follow }).get("follow")), "response", name);
+});
+
+test("Fable B7: a test file handing a module list's element to its own assertions isn't a writer the app sees (the bench manifest sweep)", () => {
+  const got = run({
+    "harness/app-history.test.mjs": 'import { CHALLENGES } from "../lib/manifest";\nfor (const c of CHALLENGES) assert.ok(c, "x");\n',
+    "bench-tests/sweep2.spec.ts": spec(`test("sweep", async ({ request }) => { const { challenges } = await (await request.get("/api/bench/manifest")).json(); for (const c of challenges) await request.get(\`/c/\${c.id}\`); });`),
+  });
+  assert.deepEqual(verified(got.get("sweep")), ["/api/bench/manifest", "/c/auth/sign-in", "/c/selectors/order-approval", "/c/timing/fleet-status"]);
+});
+
+test("Fable B7: an element pushed into another collection here (byFamily's m.get(k).push(c)) is followed there; a write through that collection is unknown", () => {
+  const base = {
+    "lib/manifest.ts": 'export const CHALLENGES = [{ id: "timing/fleet-status", family: "t" }, { id: "selectors/order-approval", family: "s" }, { id: "auth/sign-in", family: "a" }];\nexport function byFamily() { const m = new Map(); for (const c of CHALLENGES) { if (!m.has(c.family)) m.set(c.family, []); m.get(c.family).push(c); } return m; }\n',
+    "bench-tests/sweep3.spec.ts": spec(`test("sweep", async ({ request }) => { const { challenges } = await (await request.get("/api/bench/manifest")).json(); for (const c of challenges) await request.get(\`/c/\${c.id}\`); });`),
+  };
+  assert.deepEqual(verified(run(base).get("sweep")), ["/api/bench/manifest", "/c/auth/sign-in", "/c/selectors/order-approval", "/c/timing/fleet-status"]);
+  const mutated = { ...base, "lib/manifest.ts": base["lib/manifest.ts"].replace("m.get(c.family).push(c);", "m.get(c.family).push(c); m.get(c.family)[0].id = String(Math.random());") };
+  assert.equal(causeOf(run(mutated).get("sweep")), "response");
+});
