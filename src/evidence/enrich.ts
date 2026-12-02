@@ -19,7 +19,63 @@ import { envNamesIn } from "./harness-env";
 import { harnessSources } from "./harness-sources";
 import { factor, type Enrichment } from "./enrich-wire";
 import { routeClosures, type RouteRequests } from "./server/route-closure";
-import { routeStatesFor } from "./server/state-guards";
+import { GUARD_FLAGS, type RouteClosures, type RouteState } from "./server/bound-types";
+import { ALL_STORES, reachRoute, routeEntries, StoreProgram, type SourceTree } from "./server/store-reach";
+
+/** How long route states may take in the enrichment's 60 s, from its start: the rest stays for the answer. */
+const STATES_DEADLINE_MS = 40_000;
+
+/** Every store, every guard: what a route whose state wasn't read in time, or couldn't be, may do. */
+const worst = (route: string): { route: string } & RouteState => ({ route, stores: [{ id: ALL_STORES, access: "writer" }], guards: [...GUARD_FLAGS] });
+
+/**
+ * The build's route states, under the caller's deadline (BUILD-PLAN §10, A-final carry-over):
+ * each route walked while there is time, every one after it every store and every guard; a
+ * walk that throws, the same. Never none, which would drop the fingerprint to version 1: only
+ * middleware or a proxy, which refuse route mode, read no state.
+ */
+export function routeStatesUnder(closures: RouteClosures, tree: SourceTree, late: () => boolean): Array<{ route: string } & RouteState> | null {
+  if (closures.admission.some((flag) => flag === "middleware" || flag === "proxy")) return null;
+  let program: StoreProgram;
+  try {
+    program = new StoreProgram(tree);
+  } catch {
+    return closures.routes.map((r) => worst(r.id));
+  }
+  return closures.routes.map((build) => {
+    if (late()) return worst(build.id);
+    try {
+      const reached = reachRoute(program, routeEntries(build));
+      const tripped = reached.unreadable ? new Set(GUARD_FLAGS) : new Set(GUARD_FLAGS.filter((flag) => (flag === "shared_state" ? reached.guards.shared : flag === "late_store_take" ? reached.guards.late : reached.guards.background)));
+      return { route: build.id, stores: reached.stores, guards: GUARD_FLAGS.filter((flag) => tripped.has(flag)) };
+    } catch {
+      return worst(build.id);
+    }
+  });
+}
+
+/**
+ * The repository's own packages, by the names their `package.json` give: an import of one is
+ * the repository's code, which the walk reads or, unresolved, counts as touching every store
+ * (BUILD-PLAN §10, A-final carry-over). By default a relative, absolute or aliased path.
+ */
+export function workspaceLocal(files: readonly string[], read: (file: string) => string): (spec: string) => boolean {
+  const names = new Set<string>();
+  for (const file of files) {
+    if (!/(?:^|\/)package\.json$/.test(file) || /(?:^|\/)node_modules\//.test(file)) continue;
+    try {
+      const name = (JSON.parse(read(file)) as { name?: unknown }).name;
+      if (typeof name === "string" && name !== "") names.add(name);
+    } catch {
+      // A manifest that can't be read names nothing.
+    }
+  }
+  return (spec) => {
+    if (names.has(spec)) return true;
+    for (const name of names) if (spec.startsWith(`${name}/`)) return true;
+    return false;
+  };
+}
 
 export function enrichNextDir(
   nextDir: string,
@@ -119,9 +175,10 @@ export function enrichNextDir(
         resolve: (from: string, spec: string) => resolver!.resolve(from, spec),
         // Every creator of a store's key, wherever it is: a first-use registration is proven fresh only then.
         files: () => listFiles!(),
+        local: listFiles ? workspaceLocal(listFiles(), fromRepo) : undefined,
       }
     : null;
-  const states = tree ? routeStatesFor(closures, tree) : null;
+  const states = tree ? routeStatesUnder(closures, tree, () => Date.now() - started > STATES_DEADLINE_MS) : null;
   return {
     closures: factor(closures),
     traceOnly: traceOnly.sort(),
