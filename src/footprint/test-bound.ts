@@ -222,7 +222,7 @@ const SRC_TAGS = new Set(["img", "Image", "iframe", "script", "Script", "source"
 /** An object literal that is a response's headers: a `headers:` value, `writeHead`'s, `new Headers(…)`'s. */
 function isHeadersObject(o: ts.ObjectLiteralExpression): boolean {
   const p = o.parent;
-  if (ts.isPropertyAssignment(p) && /^headers$/i.test(p.name.getText())) return true;
+  if (ts.isPropertyAssignment(p) && /^["'`]?headers["'`]?$/i.test(p.name.getText())) return true;
   if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && p.expression.name.text === "writeHead") return true;
   return ts.isNewExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === "Headers";
 }
@@ -265,6 +265,21 @@ export function appEdges(file: string, text: string): AppEdges {
     ts.forEachChild(node, findRouters);
   };
   findRouters(source);
+  // From a router variable: `const { push } = router`, `const go = nav.push` (review Fable re-check B5).
+  const fromRouters = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const init = unwrap(node.initializer);
+      if (ts.isIdentifier(init) && routers.has(init.text) && ts.isObjectBindingPattern(node.name)) {
+        for (const el of node.name.elements) {
+          const method = (el.propertyName ?? el.name).getText(source);
+          if (ts.isIdentifier(el.name) && (method === "push" || method === "replace" || method === "prefetch")) routerMethods.add(el.name.text);
+        }
+      }
+      if (ts.isPropertyAccessExpression(init) && ts.isIdentifier(init.expression) && routers.has(init.expression.text) && ["push", "replace", "prefetch"].includes(init.name.text) && ts.isIdentifier(node.name)) routerMethods.add(node.name.text);
+    }
+    ts.forEachChild(node, fromRouters);
+  };
+  fromRouters(source);
   const out: AppEdges = { links: [], requests: [], redirects: [], unresolvedLinks: false, unresolvedRequests: false, unresolvedRedirects: false };
   const add = (kind: "links" | "requests" | "redirects", node: ts.Expression | undefined) => {
     // `?step=2` or `#top`: the same page, whatever follows.
@@ -306,6 +321,12 @@ export function appEdges(file: string, text: string): AppEdges {
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === "EventSource" || node.expression.text === "WebSocket")) add("requests", node.arguments?.[0]);
     // A `Location` header in a headers object (an object value is a document describing one, as in OpenAPI's, not a header): `new Response(null, { headers: { Location } })`, `res.writeHead(302, { Location })`, `new Headers({ … })`.
     if (ts.isPropertyAssignment(node) && /^location$/i.test(node.name.getText(source).replace(/^["'`]|["'`]$/g, "")) && ts.isObjectLiteralExpression(node.parent) && isHeadersObject(node.parent) && !ts.isObjectLiteralExpression(unwrap(node.initializer))) add("redirects", node.initializer);
+    // `{ Location }` (review Fable re-check B4).
+    if (ts.isShorthandPropertyAssignment(node) && /^location$/i.test(node.name.text) && ts.isObjectLiteralExpression(node.parent) && isHeadersObject(node.parent)) add("redirects", node.name);
+    // `new Headers([["Location", …]])`.
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Headers" && node.arguments?.[0] && ts.isArrayLiteralExpression(node.arguments[0])) {
+      for (const pair of node.arguments[0].elements) if (ts.isArrayLiteralExpression(pair) && pair.elements[0] && ts.isStringLiteralLike(pair.elements[0]) && /^location$/i.test(pair.elements[0].text)) add("redirects", pair.elements[1]);
+    }
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
@@ -798,7 +819,16 @@ function pwAt(expr: ts.Expression, env: Env): { requester: boolean; env: Env } |
     const first = n.parameters[0];
     if (!first || !ts.isObjectBindingPattern(first.name)) continue;
     const inner = bindFixtureParams(n as ts.FunctionLikeDeclaration, env);
+    // Its own locals too: `const ctx = await browser.newContext(); page = await ctx.newPage()` (review Fable re-check B1).
+    const fnBody = (n as ts.FunctionLikeDeclaration).body;
+    const locals = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isPw(node.initializer, inner)) inner.names.set(node.name.text, { kind: "pw", requester: requesterOf(unwrap(node.initializer), inner), from: unwrap(node.initializer), env: inner });
+      if (!ts.isFunctionLike(node)) ts.forEachChild(node, locals);
+    };
+    if (fnBody) ts.forEachChild(fnBody, locals);
     if (isPw(e, inner)) return { requester: requesterOf(e, inner), env: inner };
+    // A helper handed a Playwright object may return one (`page = await makePage(browser)`): taken as one, the wider reading.
+    if (ts.isCallExpression(e) && !(ts.isPropertyAccessExpression(e.expression) && DATA_READS.has(e.expression.name.text)) && e.arguments.some((a) => isPw(a, inner))) return { requester: false, env: inner };
   }
   return null;
 }

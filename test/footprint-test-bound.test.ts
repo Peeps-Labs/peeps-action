@@ -607,3 +607,49 @@ test("Fable B4: an OpenAPI document's `headers: { Location: { schema } }` is no 
   );
   assert.deepEqual(routesOf(got.get("doc")), ["/api/bench/test-reset", "/api/doc"]);
 });
+
+// ---------------------------------------------------------------------------
+// Fable's re-check (review-a3456-fable.md "Re-check", probe3): every probe is a test.
+// ---------------------------------------------------------------------------
+
+test("Fable re-check B1: a shared page from a hook-local context, or from a helper, is a Playwright object; a shared request context is a requester", () => {
+  const got = run({
+    "bench-tests/r1.spec.ts": spec(`import { mystery } from "some-package";
+let page; let api; let other;
+test.beforeAll(async ({ browser, playwright }) => { const ctx = await browser.newContext(); page = await ctx.newPage(); api = await playwright.request.newContext(); other = await helperMakesPage(browser); });
+async function helperMakesPage(b) { return b.newPage(); }
+test("page from hook-local context to helper", async () => { await mystery(page); });
+test("page from hook-local context request.get", async () => { await page.request.get("/api/other"); });
+test("shared requester get", async () => { await api.get("/api/other"); });
+test("page from local helper to helper", async () => { await mystery(other); });`),
+  }, FABLE_APP);
+  assert.equal(causeOf(got.get("page from hook-local context to helper")), "address");
+  assert.ok(routesOf(got.get("page from hook-local context request.get")).includes("/api/other"));
+  assert.ok(routesOf(got.get("shared requester get")).includes("/api/other"));
+  assert.equal(causeOf(got.get("page from local helper to helper")), "address");
+});
+
+test("Fable re-check B4: shorthand { Location }, new Headers([[\"Location\", …]]) and a quoted \"headers\" key are redirect edges", () => {
+  const got = run(
+    {
+      "bench-tests/r4.spec.ts": spec(`test("shorthand", async ({ request }) => { await request.get("/api/sh"); });
+test("headers array", async ({ request }) => { await request.get("/api/arr"); });
+test("quoted key", async ({ request }) => { await request.get("/api/q"); });`),
+    },
+    {
+      "pages/api/sh.ts": 'export default function handler(req, res) { const Location = "/done"; res.writeHead(302, { Location }); res.end(); }\n',
+      "app/api/arr/route.ts": 'export async function GET() { return new Response(null, { status: 302, headers: new Headers([["Location", "/done"]]) }); }\n',
+      "app/api/q/route.ts": 'export async function GET() { return new Response(null, { status: 302, "headers": { "Location": "/done" } }); }\n',
+    },
+  );
+  for (const title of ["shorthand", "headers array", "quoted key"]) assert.ok(routesOf(got.get(title)).includes("/done"), title);
+});
+
+test("Fable re-check B5: a router variable destructured or read later is still the router (const { push } = router; const go = nav.push)", () => {
+  const got = run(
+    { "bench-tests/r5.spec.ts": spec(`test("router var", async ({ page }) => { await page.goto("/rv"); });`) },
+    { ...FABLE_APP, "app/rv/page.tsx": '"use client";\nimport { useRouter } from "next/navigation";\nexport default function P() { const router = useRouter(); const { push } = router; const nav = useRouter(); const go = nav.replace; return <><button onClick={() => push("/y")} /><button onClick={() => go("/x")} /></>; }\n' },
+  );
+  const routes = routesOf(got.get("router var"));
+  assert.ok(routes.includes("/y") && routes.includes("/x"), routes.join(", "));
+});
