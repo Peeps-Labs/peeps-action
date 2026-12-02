@@ -296,7 +296,12 @@ async function buildInventoryRequest(env, list) {
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
   const rootDir = import_node_path3.default.relative(env.workspace, rootDirAbs).split(import_node_path3.default.sep).join("/") || ".";
   const files = await specFilePayload(env, list);
-  return { sha: env.sha, rootDir, list, files };
+  return { sha: env.sha, rootDir, list: withoutHarness(list), files };
+}
+function withoutHarness(list) {
+  const { globalSetups: _setups, globalTeardowns: _teardowns, ...config } = list.config;
+  const projects = config.projects?.map(({ use: _use, ...project }) => project);
+  return { ...list, config: { ...config, ...projects ? { projects } : {} } };
 }
 async function runInventory(env, peeps) {
   const list = await listTests(env);
