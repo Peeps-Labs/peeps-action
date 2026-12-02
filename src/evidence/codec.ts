@@ -22,7 +22,7 @@
  *
  * Version 3 (PQA-3201 verified selection, BUILD-PLAN §2.1) adds sections to both kinds, laid
  * out in the header of Peeps' `recording-codec.ts`: the fingerprint's routes (closure,
- * outputs, consumers, flags, stores, guards), admission, closure budget and harness; each
+ * outputs, consumers, navigates, flags, stores, guards), admission, closure budget and harness; each
  * footprints member's bound, isolation, producers and effects, then the inventory,
  * contracts, invocations and qualification. A value without them keeps its version 1 or 2
  * encoding. This encodes and decodes version 3 (its golden cases pass both ways), but writes
@@ -122,6 +122,8 @@ export interface RecordedRoute extends RouteState {
   closure: number[];
   outputs: string[];
   consumers: string[];
+  /** The route records its code navigates to (a link, a form, the router, a redirect): followed only towards them. */
+  navigates: string[];
   flags: RouteFlag[];
 }
 
@@ -185,6 +187,7 @@ function checkV3(value: RecordingBlob): void {
       every([route.id], (id) => kindOf(id) === "route:", "route id not route:");
       every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
       every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
+      every(route.navigates, (id) => routeIds.has(id), "navigation not a route record");
       every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
       // An unplaced route has no record: the flag is reserved, `route_unplaced` admission says it.
       if (route.flags.includes("unplaced")) fail("the unplaced route flag is reserved: an unplaced route has no record");
@@ -264,7 +267,7 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
           ...value.entities.flatMap((e) => (e.file === null ? [e.id] : [e.id, e.file])),
           ...value.global,
           ...(value.closureSets ?? []).flat(),
-          ...(value.routes ?? []).flatMap((r) => [r.id, ...r.outputs, ...r.consumers, ...r.stores.map((store) => store.id)]),
+          ...(value.routes ?? []).flatMap((r) => [r.id, ...r.outputs, ...r.consumers, ...r.navigates, ...r.stores.map((store) => store.id)]),
         ]
       : [
           ...value.universe.loadedFiles,
@@ -334,6 +337,7 @@ export function encodePayload(value: RecordingBlob, version: number = RECORDING_
         gaps(closure);
         indexList(route.outputs);
         indexList(route.consumers);
+        indexList(route.navigates);
         u8(bitmask(ROUTE_FLAGS, route.flags, "flags"));
         const stores = ascending(route.stores, (a, b) => byBytes(a.id, b.id), "store");
         varint(stores.length);
@@ -657,6 +661,7 @@ function readFingerprintV3(
     }
     const outputs = indexList();
     const consumers = indexList();
+    const navigates = indexList();
     const flags = fromBits(ROUTE_FLAGS, u8(), "flags");
     const stores: RecordedRoute["stores"] = [];
     let store = -1;
@@ -668,7 +673,7 @@ function readFingerprintV3(
       stores.push({ id: entry(store), access: STORE_ACCESS[access]! });
     }
     const guards = fromBits(GUARD_FLAGS, u8(), "guards");
-    routes.push({ id: entry(id), closure, outputs, consumers, flags, stores, guards });
+    routes.push({ id: entry(id), closure, outputs, consumers, navigates, flags, stores, guards });
   }
   if (named.size !== closureSets.length) fail("a closure set no route names");
   const admission = fromBits(ADMISSION_FLAGS, u8(), "admission");
