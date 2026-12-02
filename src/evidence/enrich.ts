@@ -15,6 +15,7 @@ import type ts from "typescript";
 import { exportedClients, fetchedPath, requestsIn } from "../reach/adapters/fetch";
 import { PROVEN_ORIGIN, Producers } from "../footprint/producer-trace";
 import { Resolver } from "../reach/text-graph";
+import { navigationsIn } from "../footprint/test-bound";
 import { buildInputOf } from "./fingerprint/read-build";
 import { sha16, type Fingerprint } from "./fingerprint/rules";
 import { envNamesIn } from "./harness-env";
@@ -129,6 +130,8 @@ export function enrichNextDir(
   };
   // Addresses built by a function, read through the producer trace (BUILD-PLAN §10, Fable A2 blocking 3).
   let producers: Producers | undefined;
+  // The trace for a navigation's built target too: none without the repository's listing.
+  const producersNow = (): Producers | undefined => (listFiles ? (producers ??= new Producers({ files: listFiles(), read: fromRepo })) : undefined);
   const tracedPaths = (source: string, address: ts.Expression): string[] | null => {
     if (!listFiles) return null;
     producers ??= new Producers({ files: listFiles(), read: fromRepo });
@@ -162,7 +165,10 @@ export function enrichNextDir(
       if (text === null) got = { paths: [], opaque: true };
       else {
         try {
-          got = requestsIn(source, text, importedClients(source, text), (address) => tracedPaths(source, address));
+          const requests = requestsIn(source, text, importedClients(source, text), (address) => tracedPaths(source, address));
+          // Navigations by the test bound's reader, the one reader of them; a rewrite is a request (review sol P1, Opus B2).
+          const nav = navigationsIn(source, text, producersNow());
+          got = { paths: [...new Set([...requests.paths, ...nav.rewrites])].sort(), navigations: nav.navigations, relative: nav.relative, opaque: requests.opaque || nav.opaque };
         } catch {
           // A source the parser can't take could request anything.
           got = { paths: [], opaque: true };
@@ -177,7 +183,14 @@ export function enrichNextDir(
     }
     return got ?? undefined;
   };
-  const closures = routeClosures({ ...buildInputOf(nextDir, sourcePrefix), fingerprint, requestsFor });
+  // The app's public files, by the path Next serves each at; a name that reads as a pattern is left out.
+  const publicDir = `${sourcePrefix && sourcePrefix !== "." ? `${sourcePrefix.replace(/\/+$/, "")}/` : ""}public/`;
+  const publicFiles = listFiles
+    ? listFiles()
+        .filter((file) => file.startsWith(publicDir) && !/[:*[\]\\]/.test(file))
+        .map((file) => ({ path: `/${file.slice(publicDir.length)}`, file }))
+    : undefined;
+  const closures = routeClosures({ ...buildInputOf(nextDir, sourcePrefix), fingerprint, requestsFor, ...(publicFiles ? { publicFiles } : {}) });
   const named = new Set([...fingerprint.entities.keys(), ...[...fingerprint.files.values()].map((f) => `file:${f}`)]);
   const traceOnly: Array<[string, string]> = [];
   for (const id of new Set(closures.routes.flatMap((r) => r.closure))) {

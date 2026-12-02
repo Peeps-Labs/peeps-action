@@ -864,7 +864,7 @@ function checkV3(value) {
       every([route.id], (id) => kindOf(id) === "route:", "route id not route:");
       every(route.outputs, (id) => kindOf(id) === "out:" && entities.has(id), "output not an out: entity");
       every(route.consumers, (id) => routeIds.has(id), "consumer not a route record");
-      every(route.navigates, (id) => routeIds.has(id), "navigation not a route record");
+      every(route.navigates, (id) => routeIds.has(id), "navigate target not a route record");
       every(route.stores.map((store) => store.id), (id) => KEYED_STORE.test(id), "store not a keyed store: id");
       if (route.flags.includes("unplaced")) fail("the unplaced route flag is reserved: an unplaced route has no record");
     }
@@ -1528,7 +1528,7 @@ function fingerprintV3(fingerprint, key, input2) {
     // A consumer is another route record (Peeps' check).
     consumers: keyed(route.consumers.filter((id) => records.has(id))),
     // A navigation's target is another route record too.
-    navigates: keyed((route.navigates ?? []).filter((id) => records.has(id))),
+    navigates: keyed(route.navigates.filter((id) => records.has(id))),
     flags: [...route.flags],
     stores: states[i].stores.map((store) => ({ id: tokenOf(key, store.id), access: store.access })),
     guards: [...states[i].guards]
@@ -3179,13 +3179,14 @@ async function workspaceContracts(workspace, specs, options = {}) {
   if (!answer || answer === "timeout") return null;
   const resetPath = typeof answer.resetPath === "string" ? answer.resetPath : null;
   const direct = answer.direct && typeof answer.direct === "object" ? answer.direct : null;
-  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null, direct };
+  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, resetBlind: resetPath !== null && answer.resetBlind === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null, direct };
 }
 
 // src/evidence/server/test-effects.ts
 var ALL_STORES = "store:*";
+var BLIND_IDS = /* @__PURE__ */ new Set([ALL_STORES, "store:process:*"]);
 var ACCESS = { reader: "reader", registers: "registers" };
-function testEffects(routes, reached, direct = { writes: [], reads: [] }) {
+function testEffects(routes, reached, direct = { writes: [], reads: [] }, blind = /* @__PURE__ */ new Set()) {
   const table = new Map(routes.map((r) => [r.route, r.stores]));
   const writes = new Set(direct.writes);
   const reads = /* @__PURE__ */ new Set([...direct.reads, ...direct.writes]);
@@ -3197,6 +3198,10 @@ function testEffects(routes, reached, direct = { writes: [], reads: [] }) {
       continue;
     }
     for (const { id: store, access } of stores) {
+      if (blind.has(id) && access === "writer" && BLIND_IDS.has(store)) {
+        writes.add(store);
+        continue;
+      }
       reads.add(store);
       if (access !== ACCESS.reader && access !== ACCESS.registers) writes.add(store);
     }
@@ -3240,6 +3245,9 @@ function composeV3Parts(input2) {
   const effects = /* @__PURE__ */ new Map();
   if (input2.states) {
     const table = input2.states.map(({ route, stores }) => ({ route, stores }));
+    const resetPath = input2.isolation?.resetPath ?? null;
+    const blindReset = input2.isolation?.resetBlind === true && resetPath !== null && resetIsTotal(input2.states, resetPath) ? new Set(input2.states.filter((st) => routeMeetsPath(st.route, resetPath)).map((st) => st.route)) : /* @__PURE__ */ new Set();
+    const contractSpecs = new Set(input2.contractFiles ?? []);
     for (const [run2, bound] of bounds) {
       if (bound.state !== "verified") {
         effects.set(run2, EVERY_STORE);
@@ -3248,7 +3256,8 @@ function composeV3Parts(input2) {
       if (!input2.direct) continue;
       const record = planned.find((r) => r.runId === run2);
       const direct = specOf(record, input2.direct);
-      effects.set(run2, testEffects(table, reachedRoutes(bound.routes, input2.states, input2.routes), direct ? input2.direct.get(direct) : EVERY_STORE));
+      const blind = direct !== null && input2.contractFiles !== null && !contractSpecs.has(direct) ? blindReset : /* @__PURE__ */ new Set();
+      effects.set(run2, testEffects(table, reachedRoutes(bound.routes, input2.states, input2.routes), direct ? input2.direct.get(direct) : EVERY_STORE, blind));
     }
   }
   const isolation = /* @__PURE__ */ new Map();
@@ -3987,7 +3996,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
           inventory: impact.v3?.inventory ?? null,
           contractFiles: contracts?.contracts ?? null,
           invocations: server?.invocations ?? [],
-          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
+          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, resetBlind: contracts.resetBlind, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
           states: impact.v3?.states ?? null,
           routes: attributed.bounds.routes,
           direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null

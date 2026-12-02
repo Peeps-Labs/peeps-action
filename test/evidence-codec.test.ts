@@ -79,11 +79,11 @@ test("a stored blob is gzip over the payload", () => {
 });
 
 /** Peeps' copies, for the drift check when this checkout sits beside one (`PEEPS_FIXTURES` names another). */
-const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "../../../peeps/.claude/worktrees/pqa-3201-s2fix/src/server/repo-backed/pr-impact/infrastructure/__fixtures__");
+const PEEPS_FIXTURES = process.env.PEEPS_FIXTURES ?? path.resolve(__dirname, "../../../peeps/.claude/worktrees/pqa-3201-codec-navigates/src/server/repo-backed/pr-impact/infrastructure/__fixtures__");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 const PINNED = {
-  "recording-codec.golden.json": "1468b5be9c97a387fb4b3294f2460a380f726293d03c51808f221b8e3c5b31a0",
+  "recording-codec.golden.json": "e4eba19816586fa200d1d4dfae4d5f5bfd7e13d35b90b84edbb7382eb8d18310",
   "impact-ids.vectors.json": "69fe402d5f2b8e77ccc5fb79d02c98891c2730bd03ed58ae6aecaf455fb5ed15",
 };
 
@@ -112,9 +112,76 @@ test("Peeps' golden payloads, byte for byte, both ways, version 3 included (PQA-
   }
 });
 
-test("every payload Peeps refuses is refused here too", () => {
-  assert.ok(golden.invalid.length > 0);
-  for (const row of golden.invalid) assert.throws(() => decodePayload(Buffer.from(row.payloadHex, "hex")), /recording codec/, row.name);
+/** Each refused payload's reason, so a regenerated row can't pass by failing for another (review Opus N6b). */
+const REFUSALS: Record<string, string> = {
+  "another magic": "bad magic",
+  "version 4": "unknown version 4",
+  "an unknown kind": "unknown kind 3",
+  "a truncated payload": "count past the payload",
+  "a trailing byte": "trailing bytes",
+  "a dictionary out of order": "dictionary out of order",
+  "an unreferenced dictionary entry": "unreferenced dictionary entry",
+  "a non-canonical varint": "non-canonical integer",
+  "a passed byte of 2": "bad passed byte",
+  "an index past the dictionary": "index past the dictionary",
+  "a browser byte of 2": "bad browser byte",
+  "a global id past the dictionary": "index past the dictionary",
+  "footprints v2: a partial member with no partial layers": "empty string",
+  "footprints v2: an unknown partial layer bit": "non-canonical integer",
+  "footprints v2: no members": "version 2 footprints with no members",
+  "v3: a version 3 fingerprint header on version 1 bytes": "truncated",
+  "v3: footprints sections under a version 2 header": "members out of order",
+  "v3: an unknown route flag": "flags: unknown bit",
+  "v3: an unknown store access": "store access: unknown 4",
+  "v3: an unknown guard bit": "guards: unknown bit",
+  "v3: a closure budget byte of 2": "bad closure budget byte",
+  "v3: harness components out of order": "harness: bad component 6",
+  "v3: an unknown harness component": "harness: bad component 7",
+  "v3: a harness digest byte of 2": "bad harness digest byte",
+  "v3: an empty closure set": "an empty closure set",
+  "v3: a closure set no route names": "a closure set no route names",
+  "v3: a route naming a closure set past the list": "no closure set 1",
+  "v3: closure sets out of order": "closure sets out of order",
+  "v3: the same closure set twice": "closure sets out of order",
+  "v3: routes out of order": "routes out of order",
+  "v3: a closure entry that isn't file: or fn:": "closure entry not a file: or fn: the fingerprint names: out:o",
+  "v3: a closure entry the fingerprint doesn't name": "closure entry not a file: or fn: the fingerprint names: file:x",
+  "v3: a route id that isn't route:": "route id not route:: rnute:/a",
+  "v3: an output that isn't an out: entity": "output not an out: entity: file:a",
+  "v3: a consumer that isn't a route record": "consumer not a route record: out:o",
+  "v3: a navigation target that isn't a route record": "navigate target not a route record: out:o",
+  "v3: an unkeyed store": "store not a keyed store: id: store:1111111111111111111111111111111g",
+  "v3: an unknown bound state": "bound: unknown state 3",
+  "v3: an all_routes bound carrying routes": "bound: routes on a bound that isn't verified",
+  "v3: an unqualified bound carrying routes": "bound: routes on a bound that isn't verified",
+  "v3: an unknown all_routes cause": "bound: unknown cause 3",
+  "v3: an unknown unqualified cause": "bound: unknown cause 16",
+  "v3: isolation attempts out of order": "isolation attempts out of order",
+  "v3: an unknown isolation bit": "isolation: unknown bit",
+  "v3: a bound route that isn't route:": "bound route not route:: file:p",
+  "v3: a producer that isn't file:": "producer not file:: route:/a",
+  "v3: an unkeyed store in effects": "effects store not a keyed store: id: store:2222222222222222222222222222222z",
+  "v3: an unkeyed inventory identity": "inventory not a keyed test: id: test:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz",
+  "v3: invocations out of order": "invocations out of order",
+  "v3: a run in two invocations": "invocation: run r3 in two invocations",
+  "v3: an invocation with no runs": "an invocation with no runs",
+  "v3: a served byte of 2": "bad served byte",
+  "v3: excess that isn't route:": "excess not route:: rnute:/a",
+  "v3: an unknown qualification cause": "qualification: unknown cause 17",
+  "v3: a qualification run past the members": "qualification: run past the members",
+  "v3: a qualification file that isn't file:": "qualification file not file:: route:/c/*+",
+  "v3: a qualified recording naming a file": "qualification: a qualified recording names a run or a file",
+  "v3: the reserved unplaced route flag": "the unplaced route flag is reserved: an unplaced route has no record",
+  "v3: a qualification file that is only its kind": "qualification file not file:: file: is only its kind",
+  "v3: a route: entity with no record and no admission refusal": "route: entity with no route record: route:/zz",
+  "v3: a count past the payload": "count past the payload",
+};
+
+test("every payload Peeps refuses is refused here too, for its named reason", () => {
+  assert.deepEqual(golden.invalid.map((row) => row.name).sort(), Object.keys(REFUSALS).sort());
+  for (const row of golden.invalid) {
+    assert.throws(() => decodePayload(Buffer.from(row.payloadHex, "hex")), (error: Error) => error.message === `recording codec: ${REFUSALS[row.name]}`, row.name);
+  }
 });
 
 test("the negotiated version is threaded in, and caps at the writer: with Peeps reading 3, every payload is today's bytes (PQA-3201 A2)", () => {
@@ -157,5 +224,5 @@ test("a v3 route record carries its navigations after its consumers, route recor
   const bytes = Buffer.from(encodePayload(value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION));
   assert.deepEqual((decodePayload(bytes) as typeof value).routes[0].navigates, [routes[1]!.id]);
   routes[0]!.navigates = ["route:/not-a-record"];
-  assert.throws(() => encodePayload(value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION), /navigation not a route record|recording codec/);
+  assert.throws(() => encodePayload(value, CODEC_FORMAT_VERSION, CODEC_FORMAT_VERSION), /navigate target not a route record/);
 });

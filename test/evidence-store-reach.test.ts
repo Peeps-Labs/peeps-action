@@ -547,3 +547,18 @@ test("a registry get(), drop() or reset() whose body writes another store keeps 
   const plain = ONE({ "lib/reg.ts": `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function drop(name: string): void { delete slots[Symbol.for(PREFIX + name)]; }\n`, "app/api/x/route.ts": `import { drop } from "@/lib/reg";\nexport function POST() { drop("draft"); return new Response(""); }\n` });
   assert.deepEqual(plain, { "store:process:draft": ACCESS.writer });
 });
+
+// Fable q-allroutes point 3: a blind total reset writes every process store without reading it; any other route's stores stay reads.
+test("a blind reset route's blind writer ids are writes only; its other stores and every other route's stay reads", () => {
+  const routes = [
+    { route: "route:/api/bench/test-reset", stores: [{ id: "store:process:*", access: "writer" as const }] },
+    { route: "route:/r", stores: [{ id: "store:process:*", access: "writer" as const }, { id: "store:process:k", access: "writer" as const }] },
+    { route: "route:/mixed", stores: [{ id: "store:*", access: "writer" as const }, { id: "store:process:named", access: "writer" as const }, { id: "store:db", access: "reader" as const }] },
+  ];
+  const blind = new Set(["route:/api/bench/test-reset", "route:/mixed"]);
+  assert.deepEqual(testEffects(routes, ["route:/api/bench/test-reset"], undefined, blind), { writes: ["store:process:*"], reads: [] });
+  assert.deepEqual(testEffects(routes, ["route:/api/bench/test-reset"]), { writes: ["store:process:*"], reads: ["store:process:*"] }, "not blind: today's");
+  assert.deepEqual(testEffects(routes, ["route:/api/bench/test-reset", "route:/r"], undefined, blind), { writes: ["store:process:*", "store:process:k"], reads: ["store:process:*", "store:process:k"] }, "another route writing it reads it");
+  assert.deepEqual(testEffects(routes, ["route:/mixed"], undefined, blind), { writes: ["store:*", "store:process:named"], reads: ["store:db", "store:process:named"] }, "only the blind ids");
+  assert.deepEqual(testEffects(routes, ["route:/api/bench/test-reset"], { writes: ["store:process:*"], reads: [] }, blind), { writes: ["store:process:*"], reads: ["store:process:*"] }, "the test's own write reads it");
+});

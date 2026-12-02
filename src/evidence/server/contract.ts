@@ -225,6 +225,124 @@ export function teardownProven(fixtures: SpecSource): boolean {
 
 const parseWithParents = ({ file, text }: SpecSource) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 
+/**
+ * Whether the fixture's total reset is blind (rule D; Fable q-allroutes point 3): its answer
+ * reaches no assertion, branch or retry. The reset is the first POST the fixture extension makes,
+ * written `x.post(…)`, awaited once, outside any loop, `try` or inner function. Its answer is
+ * never read, or read only as `expect(res.status()|res.ok())` and an awaited `res.json()`/`text()`
+ * whose names reach only the `description` of an annotation the fixture pushes. Anything else, or
+ * anything this can't read, is not proven.
+ */
+export function resetAnswerBlind(fixtures: SpecSource): boolean {
+  const source = parseWithParents(fixtures);
+  const isFunction = (n: ts.Node): n is ts.FunctionLikeDeclaration => ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n);
+  let reset: ts.CallExpression | null = null;
+  let other = false;
+  const find = (node: ts.Node, inFixture: boolean): void => {
+    if (reset || other) return;
+    if (inFixture && ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "post") {
+        reset = node;
+        return;
+      }
+      // A reset written another way (`fetch(…, { method: "POST" })`, `request[verb](…)`): not read here.
+      if ((ts.isIdentifier(callee) && callee.text === "fetch") || ts.isElementAccessExpression(callee) || (ts.isPropertyAccessExpression(callee) && callee.name.text === "fetch")) other = true;
+    }
+    const inner = inFixture || isExtend(node);
+    ts.forEachChild(node, (child) => find(child, inner));
+  };
+  find(source, false);
+  if (other || reset === null) return false;
+  const call: ts.CallExpression = reset;
+  // Its function: the fixture's own, with no loop, try or inner function between, and none above it inside the extension.
+  let fn: ts.FunctionLikeDeclaration | null = null;
+  for (let n: ts.Node = call.parent; n; n = n.parent) {
+    if (isFunction(n)) {
+      fn = n;
+      break;
+    }
+    if (ts.isIterationStatement(n, false) || ts.isTryStatement(n)) return false;
+  }
+  if (fn === null) return false;
+  for (let n: ts.Node = fn.parent; n && !isExtend(n); n = n.parent) if (isFunction(n) || ts.isSourceFile(n)) return false;
+  const body = fn.body;
+  if (!body) return false;
+  const unwrap = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n) ? unwrap(n.parent) : n);
+  const awaited = call.parent;
+  if (!ts.isAwaitExpression(awaited)) return false;
+  const held = unwrap(awaited.parent);
+  if (ts.isExpressionStatement(held)) return true;
+  if (!ts.isVariableDeclaration(held) || held.initializer === undefined || !ts.isIdentifier(held.name)) return false;
+  const answer = held.name.text;
+  // References to a name in the fixture's function, its declarations and property names aside.
+  const references = (name: string): ts.Identifier[] => {
+    const out: ts.Identifier[] = [];
+    const walk = (n: ts.Node): void => {
+      if (ts.isIdentifier(n) && n.text === name) {
+        const p = n.parent;
+        // A name that declares (a variable, a property, a type's member) is no reference; `{ cleared }` is one.
+        const named = "name" in p && (p as { name?: ts.Node }).name === n && !ts.isShorthandPropertyAssignment(p);
+        if (!named) out.push(n);
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(body);
+    return out;
+  };
+  // The annotations the fixture pushes, by name.
+  const pushed = new Set<string>();
+  const isAnnotationsPush = (n: ts.Node): n is ts.CallExpression => ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "push" && ts.isPropertyAccessExpression(n.expression.expression) && n.expression.expression.name.text === "annotations";
+  const collectPushed = (n: ts.Node): void => {
+    if (isAnnotationsPush(n)) for (const arg of n.arguments) if (ts.isIdentifier(arg)) pushed.add(arg.text);
+    ts.forEachChild(n, collectPushed);
+  };
+  collectPushed(body);
+  // A value whose every use ends in a pushed annotation's description: `m.description = …`, or `push({ description: … })`.
+  const onlyDescribes = (ref: ts.Node): boolean => {
+    for (let n: ts.Node = ref; n.parent && n !== body; n = n.parent) {
+      const p = n.parent;
+      if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        return p.right === n && ts.isPropertyAccessExpression(p.left) && p.left.name.text === "description" && ts.isIdentifier(p.left.expression) && pushed.has(p.left.expression.text);
+      }
+      if (ts.isPropertyAssignment(p) && p.initializer === n) {
+        const literal = p.parent;
+        return ts.isIdentifier(p.name) && p.name.text === "description" && ts.isObjectLiteralExpression(literal) && isAnnotationsPush(literal.parent) && literal.parent.arguments.includes(literal);
+      }
+      // A statement reached first (`if (cleared.length)`, a call's own statement): it reaches more than text.
+      // A conditional inside the description only picks its text.
+      if (ts.isStatement(p)) return false;
+    }
+    return false;
+  };
+  for (const ref of references(answer)) {
+    const access = ref.parent;
+    if (!ts.isPropertyAccessExpression(access) || access.expression !== ref) return false;
+    const read = access.parent;
+    if (!ts.isCallExpression(read) || read.expression !== access || read.arguments.length > 0) return false;
+    const method = access.name.text;
+    if (method === "status" || method === "ok") {
+      const check = read.parent;
+      if (!ts.isCallExpression(check) || !ts.isIdentifier(check.expression) || check.expression.text !== "expect" || check.arguments[0] !== read) return false;
+      continue;
+    }
+    if (method !== "json" && method !== "text") return false;
+    if (!ts.isAwaitExpression(read.parent)) return false;
+    const target = unwrap(read.parent.parent);
+    if (!ts.isVariableDeclaration(target)) return false;
+    const names: string[] = [];
+    if (ts.isIdentifier(target.name)) names.push(target.name.text);
+    else if (ts.isObjectBindingPattern(target.name)) {
+      for (const element of target.name.elements) {
+        if (!ts.isIdentifier(element.name) || element.initializer || element.dotDotDotToken) return false;
+        names.push(element.name.text);
+      }
+    } else return false;
+    for (const name of names) if (!references(name).every(onlyDescribes)) return false;
+  }
+  return true;
+}
+
 /** Whether an address could reach a total-reset target: a literal path, or a route pattern (`:id`, `*`, `**`). */
 function couldReach(address: string, target: string): boolean {
   if (!/[:*[]/.test(target)) return couldBe(address, target);
@@ -332,10 +450,11 @@ export function projectFixtureFacts(specs: readonly string[], read: (file: strin
 }
 
 /** `projectFixtureFacts`, and whether every spec and every fixture module a spec names was read. */
-function fixtureFactsRead(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean; complete: boolean } {
+function fixtureFactsRead(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean; resetBlind: boolean; complete: boolean } {
   const found = new Set<string | null>();
   const seen = new Set<string>();
   let teardown = true;
+  let blind = true;
   let complete = true;
   for (const spec of specs) {
     const text = read(spec);
@@ -344,6 +463,7 @@ function fixtureFactsRead(specs: readonly string[], read: (file: string) => stri
     // A spec whose `test` isn't a readable fixture module's runs no teardown of ours (Fable B1).
     if (module === null) {
       teardown = false;
+      blind = false;
       continue;
     }
     const base = path.normalize(path.join(path.dirname(spec), module));
@@ -359,16 +479,18 @@ function fixtureFactsRead(specs: readonly string[], read: (file: string) => stri
       seen.add(candidate);
       found.add(totalResetPath({ file: candidate, text: source }));
       if (!teardownProven({ file: candidate, text: source })) teardown = false;
+      if (!resetAnswerBlind({ file: candidate, text: source })) blind = false;
       break;
     }
     if (!resolved) {
       complete = false;
       teardown = false;
+      blind = false;
     }
   }
   found.delete(null);
   const resetPath = found.size === 1 ? [...found][0]! : null;
-  return { resetPath, teardownProven: resetPath !== null && seen.size > 0 && teardown, complete };
+  return { resetPath, teardownProven: resetPath !== null && seen.size > 0 && teardown, resetBlind: resetPath !== null && seen.size > 0 && blind, complete };
 }
 
 /**
@@ -377,12 +499,12 @@ function fixtureFactsRead(specs: readonly string[], read: (file: string) => stri
  * Anything less is `contracts: null`, so the recording writes no contracts part (version 2),
  * never an empty list read as "none" (A12 review: Opus 8, sol 8).
  */
-export function contractsAnswer(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean; contracts: string[] | null } {
+export function contractsAnswer(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean; resetBlind: boolean; contracts: string[] | null } {
   const facts = fixtureFactsRead(specs, read);
   const sources = specs.flatMap((file) => {
     const text = read(file);
     return text === null ? [] : [{ file, text }];
   });
   const whole = facts.complete && facts.resetPath !== null && sources.length === specs.length;
-  return { resetPath: facts.resetPath, teardownProven: facts.teardownProven, contracts: whole ? contractFiles(sources, facts.resetPath) : null };
+  return { resetPath: facts.resetPath, teardownProven: facts.teardownProven, resetBlind: facts.resetBlind, contracts: whole ? contractFiles(sources, facts.resetPath) : null };
 }
