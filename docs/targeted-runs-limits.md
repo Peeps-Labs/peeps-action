@@ -60,8 +60,15 @@ the test in, or runs everything.
   resolved workers and retries.
   - A job can't see its matrix values, only its leg (`GITHUB_JOB`). Two legs of one job that
     differ only in a matrix value read as the same harness.
-  - Code that reads the environment whole (`parse(process.env)`, a spread) makes the
-    environment unbindable: such a recording never qualifies.
+  - Code that reads the environment whole or by a computed name (`parse(process.env)`, a
+    spread, `process.env[name]`) is logged and binds nothing: a difference visible only
+    through such a read isn't bound. A name read over a constant list (`NAMES.filter((n) =>
+    process.env[n])`, the list here or imported) is bound.
+  - A value that changes on every commit (`SENTRY_RELEASE=${{ github.sha }}`, a per-job token
+    in `extraHTTPHeaders`, a preview `baseURL`) makes every pull request's harness differ from
+    its base's, so none narrows.
+  - Every global setup and teardown is read from Playwright's internal config (1.55 to 1.63).
+    A Playwright without it gives no list: the fixtures aren't bound and nothing narrows.
   - A fixture module imported by a workspace package name, not a path, isn't found, and its
     bytes aren't bound.
 - **The app's request log** counts every request a Node HTTP server in the app takes. It can't
@@ -72,12 +79,21 @@ the test in, or runs everything.
   body) is bounded by what the code that made it can produce.
   - If that code reads a forwarded or host header, and the test sends one, the test can
     observe any page and always runs. A test that only inspects such a link stays bounded.
-  - When the possible values pass 64, the test can observe any page and always runs.
+  - When the possible values pass 64, or a part can't be read, that part is any segment:
+    the test is bounded by the whole path family (`/c/*`), never by the values it could read.
+  - A store's writers are followed through every alias, argument and return. A store handed
+    into an object or array literal is read there: code that later changes it through that
+    literal isn't seen.
 - **Workspace packages.** State effects are read through relative imports and the `@/`, `~/`
   and `#` aliases. A module imported by a workspace package name (`@acme/x`) is treated as an
   outside package, so its effects aren't read and the route counts as touching every store.
 - **Precision, not safety.** A route that calls a logger or Sentry counts as possibly starting
   background work, so changes to it narrow less than they could.
+  - A test that hands a Playwright object to code the scanner can't follow (a page object
+    class, a helper from a package), or calls a method it doesn't recognise, runs every time.
+  - An app address after a value that isn't a proven origin (`${base}/settings`) may carry a
+    path prefix, so it reaches the bare path and any route ending in it.
+  - A linked page counts with everything it links to and loads, not only what a prefetch runs.
 
 
 
