@@ -41,7 +41,8 @@ __export(reporter_exports, {
   physicalOf: () => physicalOf,
   planKey: () => planKey,
   setIdentityOf: () => setIdentityOf,
-  testFileOf: () => testFileOf
+  testFileOf: () => testFileOf,
+  windowOf: () => windowOf
 });
 module.exports = __toCommonJS(reporter_exports);
 var import_node_crypto2 = require("node:crypto");
@@ -705,6 +706,15 @@ function setIdentityOf(test, rootDirAbs, rootDirRepo) {
 function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
+function windowOf(test, result) {
+  return {
+    repeatEachIndex: test.repeatEachIndex,
+    status: result.status,
+    workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
+    workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+    parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null
+  };
+}
 function physicalOf(footprint, result, repeated, hidden) {
   if (result.status === "skipped" && result.duration === 0) return { requests: [], captured: true };
   return { requests: footprint?.requests ?? [], captured: footprint?.captured === true && !repeated && !hidden };
@@ -888,7 +898,7 @@ var PeepsCiReporter = class {
     if (!entry && this.plan.evidence?.physical) {
       const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : void 0;
       const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line };
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line, ...windowOf(test, result) };
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 384, flag: "wx" });
       } catch (error2) {
@@ -916,15 +926,9 @@ var PeepsCiReporter = class {
         har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null,
         file: testFileOf(test),
         line: test.location?.line,
-        repeatEachIndex: test.repeatEachIndex,
-        status: result.status,
         beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
-        // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
-        workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
         identity: this.setIdentity(test),
-        // And its end on the same clock, with the worker slot that ran it: the windows A11 joins on.
-        workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
-        parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
+        ...windowOf(test, result),
         endMs: now
       };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
@@ -1059,5 +1063,6 @@ function htmlReportDir(config) {
   physicalOf,
   planKey,
   setIdentityOf,
-  testFileOf
+  testFileOf,
+  windowOf
 });

@@ -114,10 +114,18 @@ test("more than one worker, or a worker count the config doesn't give, clears ev
   for (const workers of [2, null]) assert.deepEqual(flags(attemptIsolation(attempts, log(lines), { ...OPTS, workers })), { "a#0": [], "b#0": [] }, String(workers));
 });
 
-test("a skipped attempt never ran the fixture: it gets no record", () => {
+test("an attempt Playwright skipped before it started (duration 0) never ran the fixture: it gets no record", () => {
   const { attempts, lines } = clean();
-  const out = attemptIsolation([...attempts, attempt("s", 450, 451, { status: "skipped" })], log(lines), OPTS);
+  const out = attemptIsolation([...attempts, attempt("s", 450, 450, { status: "skipped" })], log(lines), OPTS);
   assert.deepEqual(out.map((a) => a.testId), ["a", "b"]);
+});
+
+test("an attempt skipped part way (test.skip() in its body, after the fixture's reset) ran: it is an attempt like any other, with its own bits, and it bounds the one before (A12 review: Opus 4a, sol 1)", () => {
+  const { attempts, lines } = clean();
+  // b skips after its reset; a request a left running finishes after b's reset: a's work wasn't drained.
+  const skippedB = attempt("b", 300, 320, { status: "skipped" });
+  const out = attemptIsolation([attempts[0]!, skippedB], log([...lines.slice(0, 1), line("/c/x", 110, 302), lines[2]!]), OPTS);
+  assert.deepEqual(flags(out), { "a#0": ["reset_first", "teardown_verified", "non_overlapping"], "b#0": ALL });
 });
 
 test("attempts are keyed by retry and repeat: a retry of the same test is its own attempt", () => {

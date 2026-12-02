@@ -21,13 +21,37 @@ const REQUEST_VERBS = new Set(["get", "post", "put", "patch", "delete", "head", 
 
 const parse = ({ file, text }: SpecSource) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 
-/** Module-level string constants: a route written once and named. */
+/**
+ * Module-level string constants: a route written once and named. Only a `const`, and only a
+ * name nothing else in the file declares (a parameter, an inner variable, a function): a
+ * shadowed name could be anything there (A12 review: sol 4).
+ */
 function strings(source: ts.SourceFile): Map<string, string> {
   const out = new Map<string, string>();
+  const top = new Set<ts.Node>();
   for (const statement of source.statements) {
     if (!ts.isVariableStatement(statement)) continue;
-    for (const d of statement.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer && ts.isStringLiteralLike(d.initializer)) out.set(d.name.text, d.initializer.text);
+    const constant = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0;
+    for (const d of statement.declarationList.declarations) {
+      top.add(d);
+      if (constant && ts.isIdentifier(d.name) && d.initializer && ts.isStringLiteralLike(d.initializer)) out.set(d.name.text, d.initializer.text);
+    }
   }
+  const declared = (name: ts.BindingName | undefined, into: Set<string>): void => {
+    if (!name) return;
+    if (ts.isIdentifier(name)) into.add(name.text);
+    else for (const element of name.elements) if (!ts.isOmittedExpression(element)) declared(element.name, into);
+  };
+  const shadowed = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && !top.has(node)) declared(node.name, shadowed);
+    else if (ts.isParameter(node) || ts.isBindingElement(node)) declared(node.name, shadowed);
+    else if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name) shadowed.add(node.name.text);
+    else if (ts.isCatchClause(node) && node.variableDeclaration) declared(node.variableDeclaration.name, shadowed);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  for (const name of shadowed) out.delete(name);
   return out;
 }
 
@@ -61,9 +85,19 @@ function requests(source: ts.SourceFile): Array<{ verb: string; address: string;
       return first.head.text + first.templateSpans.map((span) => (ts.isIdentifier(span.expression) && consts.has(span.expression.text) ? consts.get(span.expression.text)! : ANY) + span.literal.text).join("");
     return ANY;
   };
+  // No options: a GET. Options Peeps can't read whole (a variable, a spread, a shorthand or computed key): any method (A12 review: sol 4).
   const methodOf = (options: ts.Expression | undefined): string => {
-    if (!options || !ts.isObjectLiteralExpression(options)) return "get";
-    for (const p of options.properties) if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "method") return ts.isStringLiteralLike(p.initializer) ? p.initializer.text.toLowerCase() : "unknown";
+    if (!options) return "get";
+    if (!ts.isObjectLiteralExpression(options)) return "unknown";
+    for (const p of options.properties) {
+      if (ts.isSpreadAssignment(p) || ts.isShorthandPropertyAssignment(p) || (p.name !== undefined && ts.isComputedPropertyName(p.name))) {
+        if (!ts.isShorthandPropertyAssignment(p) || p.name.text === "method") return "unknown";
+        continue;
+      }
+      const name = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : null;
+      if (name !== "method") continue;
+      return ts.isPropertyAssignment(p) && ts.isStringLiteralLike(p.initializer) ? p.initializer.text.toLowerCase() : "unknown";
+    }
     return "get";
   };
   const visit = (node: ts.Node, inFixture: boolean) => {
@@ -180,25 +214,55 @@ export function projectResetPath(specs: readonly string[], read: (file: string) 
  * proves nothing.
  */
 export function projectFixtureFacts(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean } {
+  const { resetPath, teardownProven } = fixtureFactsRead(specs, read);
+  return { resetPath, teardownProven };
+}
+
+/** `projectFixtureFacts`, and whether every spec and every fixture module a spec names was read. */
+function fixtureFactsRead(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean; complete: boolean } {
   const found = new Set<string | null>();
   const seen = new Set<string>();
   let teardown = true;
+  let complete = true;
   for (const spec of specs) {
     const text = read(spec);
+    if (text === null) complete = false;
     const module = text === null ? null : fixtureModuleOf({ file: spec, text });
     if (module === null) continue;
     const base = path.normalize(path.join(path.dirname(spec), module));
+    let resolved = false;
     for (const candidate of FIXTURE_EXTENSIONS.map((ext) => base + ext)) {
-      if (seen.has(candidate)) break;
+      if (seen.has(candidate)) {
+        resolved = true;
+        break;
+      }
       const source = read(candidate);
       if (source === null) continue;
+      resolved = true;
       seen.add(candidate);
       found.add(totalResetPath({ file: candidate, text: source }));
       if (!teardownProven({ file: candidate, text: source })) teardown = false;
       break;
     }
+    if (!resolved) complete = false;
   }
   found.delete(null);
   const resetPath = found.size === 1 ? [...found][0]! : null;
-  return { resetPath, teardownProven: resetPath !== null && seen.size > 0 && teardown };
+  return { resetPath, teardownProven: resetPath !== null && seen.size > 0 && teardown, complete };
+}
+
+/**
+ * The scanner's answer for a recording (A12): the fixture facts, and the contract files only
+ * when the reset route is resolved and every spec and fixture module a spec names was read.
+ * Anything less is `contracts: null`, so the recording writes no contracts part (version 2),
+ * never an empty list read as "none" (A12 review: Opus 8, sol 8).
+ */
+export function contractsAnswer(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean; contracts: string[] | null } {
+  const facts = fixtureFactsRead(specs, read);
+  const sources = specs.flatMap((file) => {
+    const text = read(file);
+    return text === null ? [] : [{ file, text }];
+  });
+  const whole = facts.complete && facts.resetPath !== null && sources.length === specs.length;
+  return { resetPath: facts.resetPath, teardownProven: facts.teardownProven, contracts: whole ? contractFiles(sources, facts.resetPath) : null };
 }

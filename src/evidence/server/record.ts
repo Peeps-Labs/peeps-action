@@ -160,6 +160,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     const coverage = ambientRun.read();
     served("ambient", coverage);
     ambientInvocation.log = coverage.requests ?? null;
+    ambientInvocation.problems = [...coverage.problems];
     ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
@@ -213,6 +214,8 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
       const coverage = read();
       served(label, coverage);
       invocation.log = coverage.requests ?? null;
+      // The app's lifecycle problems: a log from an app the action can't prove it owned proves no isolation (A12).
+      invocation.problems = [...coverage.problems];
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say(`${label}: server evidence partial (${own.reasons.join(", ")})`);

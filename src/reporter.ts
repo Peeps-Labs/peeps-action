@@ -136,6 +136,22 @@ export function planKey(id: { path: string; titlePath: string; pwProject: string
  * Attach mode's bounds. Planning and the last flushes are all Peeps adds to the customer's
  * run, and a Peeps that hangs (none of PeepsClient's calls time out) must not hold it open.
  */
+
+/**
+ * An attempt's window on its worker's clock (A11): its start before its fixtures, its end
+ * (start plus duration), its status and the worker slot that ran it. Every attempt that ran
+ * against the app has one, planned or not: an unplanned attempt between two planned ones
+ * bounds their isolation (A12 review: sol 2).
+ */
+export function windowOf(test: Pick<TestCase, "repeatEachIndex">, result: Pick<TestResult, "status" | "startTime" | "duration" | "parallelIndex">) {
+  return {
+    repeatEachIndex: test.repeatEachIndex,
+    status: result.status,
+    workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
+    workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
+    parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
+  };
+}
 /**
  * An attempt's physical requests and whether their capture is whole: every trace read in
  * full, whatever paths it holds. A test Playwright skipped before it started (no fixture, no
@@ -358,7 +374,7 @@ export default class PeepsCiReporter implements Reporter {
       // An attempt Peeps never planned still ran against the app: attribution must see its requests (review sol 11).
       const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : undefined;
       const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line };
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line, ...windowOf(test, result) };
       try {
         writeFileSync(path.join(this.plan.evidence.dir, `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 0o600, flag: "wx" });
       } catch (error) {
@@ -391,15 +407,9 @@ export default class PeepsCiReporter implements Reporter {
         har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null,
         file: testFileOf(test),
         line: test.location?.line,
-        repeatEachIndex: test.repeatEachIndex,
-        status: result.status,
         beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
-        // The worker's own clock when it started the attempt, before its fixtures: the runner hears later.
-        workerStartMs: result.startTime instanceof Date ? result.startTime.getTime() : null,
         identity: this.setIdentity(test),
-        // And its end on the same clock, with the worker slot that ran it: the windows A11 joins on.
-        workerEndMs: result.startTime instanceof Date && typeof result.duration === "number" ? result.startTime.getTime() + result.duration : null,
-        parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
+        ...windowOf(test, result),
         endMs: now,
       };
       const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;

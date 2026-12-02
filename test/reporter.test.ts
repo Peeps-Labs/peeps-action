@@ -330,6 +330,8 @@ test("with physical evidence on, an attempt Peeps never planned still leaves a r
   assert.equal(files.length, 1);
   const record = JSON.parse(await readFile(path.join(evidence, files[0]!), "utf8"));
   assert.deepEqual([record.testId, record.runId, record.unplanned], ["unplanned-1", "", true]);
+  // Its window too: an unplanned attempt between two planned ones bounds their isolation (A12 review: sol 2, Opus 7).
+  assert.deepEqual([record.status, Math.round(record.workerEndMs - record.workerStartMs), record.parallelIndex], ["passed", 12, 0]);
 });
 
 test("a test Playwright skipped before it started (no fixture, no body, duration 0) made no request: its HAR is whole and empty; one skipped part way is still incomplete (A4 acceptance: lab.spec.ts:443)", async (t) => {

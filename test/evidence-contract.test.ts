@@ -90,7 +90,7 @@ test("the scanner answers the reset route and the contract files together, so th
     writeFileSync(nodePath.join(repo, file), text);
   }
   const got = await workspaceContracts(repo, ["e2e/a.spec.ts", "e2e/contract.spec.ts"], { scanner: nodePath.join(__dirname, "../dist/reach.js") });
-  assert.deepEqual(got, { resetPath: "/api/bench/test-reset", teardownProven: false, contracts: ["e2e/contract.spec.ts"] });
+  assert.deepEqual(got, { resetPath: "/api/bench/test-reset", teardownProven: false, contracts: ["e2e/contract.spec.ts"], direct: { "e2e/a.spec.ts": { writes: [], reads: [] }, "e2e/contract.spec.ts": { writes: [], reads: [] } } });
 });
 
 // Review (sol 4, Opus A11-3): the reset is a POST; any other verb the fixture sends first isn't it.
@@ -147,4 +147,36 @@ test("an address Peeps can't read could be the reset: a POST to an unknown url, 
   assert.deepEqual(contractFiles([spec("base.spec.ts", "await request.post(`${BASE}" + RESET + "`);")], RESET), ["base.spec.ts"]);
   assert.deepEqual(contractFiles([spec("method.spec.ts", `await request.fetch("${RESET}", { method: verb() });`)], RESET), ["method.spec.ts"]);
   assert.deepEqual(contractFiles([spec("method-other.spec.ts", `await request.fetch("/api/orders", { method: verb() });`)], RESET), []);
+});
+
+// A12 review (sol 4, Opus 8): rule D keeps a contract's edges both ways, so a reset POST Peeps reads as anything else drops an observer.
+test("request.fetch(reset, options) is a POST when its options say so, and a method Peeps can't read (an options variable, a spread, a shorthand) could be one", () => {
+  const spec = (name: string, body: string) => ({ file: name, text: `import { test } from "./fixtures";\ntest("x", async ({ request }) => { ${body} });\n` });
+  assert.deepEqual(contractFiles([spec("post.spec.ts", `await request.fetch("${RESET}", { method: "POST" });`)], RESET), ["post.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("var.spec.ts", `const opts = { method: "POST" }; await request.fetch("${RESET}", opts);`)], RESET), ["var.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("spread.spec.ts", `const base = { method: "POST" }; await request.fetch("${RESET}", { ...base });`)], RESET), ["spread.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("short.spec.ts", `const method = "POST"; await request.fetch("${RESET}", { method });`)], RESET), ["short.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("get.spec.ts", `await request.fetch("${RESET}");`)], RESET), [], "no options: a GET");
+  assert.deepEqual(contractFiles([spec("get2.spec.ts", `await request.fetch("${RESET}", { timeout: 5 });`)], RESET), [], "options without a method: a GET");
+});
+
+test("a module constant's name stands for its string only where nothing shadows it and it is never reassigned: a shadowed name or a reassigned let could be the reset (A12 review: sol 4)", () => {
+  const spec = (name: string, text: string) => ({ file: name, text: `import { test } from "./fixtures";\n${text}\n` });
+  assert.deepEqual(contractFiles([spec("shadow.spec.ts", `const URL_ = "/api/other";\ntest("x", async ({ request }) => { const URL_ = "${RESET}"; await request.post(URL_); });`)], RESET), ["shadow.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("param.spec.ts", `const URL_ = "/api/other";\nconst go = (r: any, URL_: string) => r.post(URL_);\ntest("x", async ({ request }) => { await go(request, "${RESET}"); });`)], RESET), ["param.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("let.spec.ts", `let URL_ = "/api/other";\nURL_ = "${RESET}";\ntest("x", async ({ request }) => { await request.post(URL_); });`)], RESET), ["let.spec.ts"]);
+  assert.deepEqual(contractFiles([spec("const.spec.ts", `const URL_ = "/api/other";\ntest("x", async ({ request }) => { await request.post(URL_); });`)], RESET), [], "an unshadowed const is its string");
+});
+
+test("the contracts part is read only when the reset route is resolved and every spec and fixture module named was read: otherwise null, never an empty list (A12 review: Opus 8, sol 8; orchestrator f)", async () => {
+  const { contractsAnswer } = await import("../src/evidence/server/contract");
+  const files: Record<string, string> = { "bench-tests/fixtures.ts": readFileSync(path.join(BENCH, "fixtures.ts"), "utf8"), "bench-tests/fresh-state.spec.ts": readFileSync(path.join(BENCH, "fresh-state.spec.ts"), "utf8") };
+  const read = (over: Record<string, string | null>) => (f: string) => (f in over ? over[f]! : files[f] ?? null);
+  assert.deepEqual(contractsAnswer(["bench-tests/fresh-state.spec.ts"], read({})).contracts, ["bench-tests/fresh-state.spec.ts"]);
+  // The fixture module the spec names can't be read.
+  assert.equal(contractsAnswer(["bench-tests/fresh-state.spec.ts"], read({ "bench-tests/fixtures.ts": null })).contracts, null);
+  // A spec can't be read.
+  assert.equal(contractsAnswer(["bench-tests/fresh-state.spec.ts", "bench-tests/gone.spec.ts"], read({})).contracts, null);
+  // No reset route resolved (no fixture names one).
+  assert.equal(contractsAnswer(["bench-tests/plain.spec.ts"], read({ "bench-tests/plain.spec.ts": `import { test } from "@playwright/test";\ntest("x", async () => {});\n` })).contracts, null);
 });

@@ -26,7 +26,7 @@ export interface AttemptWindow {
   /** Epoch ms on the worker's own clock: its start and its start plus duration. */
   beginMs: number;
   endMs: number;
-  /** Playwright's result status: a skipped attempt never ran its fixtures. */
+  /** Playwright's result status: an attempt skipped before it started (duration 0) never ran its fixtures. */
   status: string;
   /** The worker slot that ran it (`TestResult.parallelIndex`); unknown proves nothing. */
   parallelIndex?: number;
@@ -63,7 +63,8 @@ const ordered = (set: Set<IsolationFlag>): IsolationFlag[] => ISOLATION_FLAGS.fi
  * whose slot isn't known, clear every bit for the run.
  */
 export function attemptIsolation(attempts: readonly AttemptWindow[], log: RequestLog, options: IsolationOptions): AttemptEvidence[] {
-  const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  // Only a skip before the attempt started (duration 0) ran nothing: one skipped part way ran its fixture, the reset included (A12 review).
+  const ran = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
   const slots = new Set(ran.map((a) => a.parallelIndex));
   const oneSlot = slots.size <= 1 && !slots.has(undefined);
   const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
@@ -104,6 +105,15 @@ export function attemptIsolation(attempts: readonly AttemptWindow[], log: Reques
     if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
+}
+
+/**
+ * Whether an attempt ran nothing against the app: Playwright skipped it before it started, so
+ * its duration is 0 (no fixture, no body). A skip part way through ran its fixtures (A4's
+ * `physicalOf` draws the same line).
+ */
+export function ranNothing(attempt: { status?: string; beginMs: number; endMs: number }): boolean {
+  return attempt.status === "skipped" && attempt.endMs === attempt.beginMs;
 }
 
 /**

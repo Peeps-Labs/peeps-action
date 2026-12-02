@@ -90,8 +90,17 @@ export async function uploadEvidence(
     if (input.members.length > MAX_MEMBERS) throw new Error(`${input.members.length} tests, over ${MAX_MEMBERS}`);
     const writer = input.writer ?? RECORDING_CODEC_VERSION;
     const negotiated = Math.min(input.codecVersion ?? 1, writer);
-    const blob = footprintsRecording(input.key, { layers: input.layers, measured: input.measured, loadedFiles: input.loadedFiles, ambient: input.ambient, browser: input.browser, members: input.members, codecVersion: input.codecVersion, ...(input.v3 && negotiated >= 3 ? { v3: input.v3 } : {}) });
-    const bytes = gzipSync(encodePayload(blob, input.codecVersion, writer));
+    const recording = (v3: boolean) => footprintsRecording(input.key, { layers: input.layers, measured: input.measured, loadedFiles: input.loadedFiles, ambient: input.ambient, browser: input.browser, members: input.members, codecVersion: input.codecVersion, ...(v3 && input.v3 && negotiated >= 3 ? { v3: input.v3 } : {}) });
+    let payload: Uint8Array;
+    try {
+      payload = encodePayload(recording(true), input.codecVersion, writer);
+    } catch (error) {
+      // Version 3 parts the encoder refuses are parts missing: the footprints go as version 2, never not at all (A12 review).
+      if (!input.v3 || negotiated < 3) throw error;
+      log(`recording these footprints as version 2: their version 3 parts don't hold together (${String(error).slice(0, 200)})`);
+      payload = encodePayload(recording(false), input.codecVersion, writer);
+    }
+    const bytes = gzipSync(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the footprints are ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     await transport.postBytes(`${evidencePath(input.batchId)}?protocolVersion=${PROTOCOL_VERSION}`, bytes, UPLOAD_TIMEOUT_MS);
     return true;

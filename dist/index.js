@@ -1596,8 +1596,16 @@ async function uploadEvidence(transport, input2, log = say) {
     if (input2.members.length > MAX_MEMBERS) throw new Error(`${input2.members.length} tests, over ${MAX_MEMBERS}`);
     const writer = input2.writer ?? RECORDING_CODEC_VERSION;
     const negotiated = Math.min(input2.codecVersion ?? 1, writer);
-    const blob = footprintsRecording(input2.key, { layers: input2.layers, measured: input2.measured, loadedFiles: input2.loadedFiles, ambient: input2.ambient, browser: input2.browser, members: input2.members, codecVersion: input2.codecVersion, ...input2.v3 && negotiated >= 3 ? { v3: input2.v3 } : {} });
-    const bytes = (0, import_node_zlib.gzipSync)(encodePayload(blob, input2.codecVersion, writer));
+    const recording = (v3) => footprintsRecording(input2.key, { layers: input2.layers, measured: input2.measured, loadedFiles: input2.loadedFiles, ambient: input2.ambient, browser: input2.browser, members: input2.members, codecVersion: input2.codecVersion, ...v3 && input2.v3 && negotiated >= 3 ? { v3: input2.v3 } : {} });
+    let payload;
+    try {
+      payload = encodePayload(recording(true), input2.codecVersion, writer);
+    } catch (error) {
+      if (!input2.v3 || negotiated < 3) throw error;
+      log(`recording these footprints as version 2: their version 3 parts don't hold together (${String(error).slice(0, 200)})`);
+      payload = encodePayload(recording(false), input2.codecVersion, writer);
+    }
+    const bytes = (0, import_node_zlib.gzipSync)(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the footprints are ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     await transport.postBytes(`${evidencePath(input2.batchId)}?protocolVersion=${PROTOCOL_VERSION}`, bytes, UPLOAD_TIMEOUT_MS);
     return true;
@@ -2925,6 +2933,7 @@ async function recordServer(input2) {
     const coverage = ambientRun.read();
     served("ambient", coverage);
     ambientInvocation.log = coverage.requests ?? null;
+    ambientInvocation.problems = [...coverage.problems];
     ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say4(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
@@ -2974,6 +2983,7 @@ async function recordServer(input2) {
       const coverage = read();
       served(label, coverage);
       invocation.log = coverage.requests ?? null;
+      invocation.problems = [...coverage.problems];
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say4(`${label}: server evidence partial (${own.reasons.join(", ")})`);
@@ -2991,7 +3001,7 @@ async function recordServer(input2) {
 // src/evidence/server/isolation.ts
 var ordered = (set) => ISOLATION_FLAGS.filter((flag2) => set.has(flag2));
 function attemptIsolation(attempts, log, options) {
-  const ran = attempts.filter((a) => a.status !== "skipped").sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
+  const ran = attempts.filter((a) => !ranNothing(a)).sort((a, b) => a.beginMs - b.beginMs || a.endMs - b.endMs);
   const slots = new Set(ran.map((a) => a.parallelIndex));
   const oneSlot = slots.size <= 1 && !slots.has(void 0);
   const usable = options.workers === 1 && oneSlot && log.state === "ok" && options.resetPath !== null;
@@ -3026,6 +3036,9 @@ function attemptIsolation(attempts, log, options) {
     if (own.every((l) => finished(l) || confined(l))) flags.add("work_drained");
     return { testId: a.testId, retry: a.retry, repeatEachIndex: a.repeatEachIndex, flags: ordered(flags) };
   });
+}
+function ranNothing(attempt) {
+  return attempt.status === "skipped" && attempt.endMs === attempt.beginMs;
 }
 function ownedCleanly(problems) {
   return problems.length === 0;
@@ -3072,12 +3085,13 @@ async function workspaceFixtureFacts(workspace, specs, options = {}) {
 async function workspaceContracts(workspace, specs, options = {}) {
   const answer = await runBundled(
     options.scanner ?? import_node_path15.default.join(__dirname, "reach.js"),
-    { kind: "resetRoute", root: workspace, specs },
+    { kind: "resetRoute", root: workspace, specs, direct: true, ...options.files ? { files: options.files } : {}, deadlineMs: Math.max(1e3, (options.budgetMs ?? BUDGET_MS2) - 2e3) },
     options.budgetMs ?? BUDGET_MS2
   ).catch(() => null);
   if (!answer || answer === "timeout") return null;
   const resetPath = typeof answer.resetPath === "string" ? answer.resetPath : null;
-  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null };
+  const direct = answer.direct && typeof answer.direct === "object" ? answer.direct : null;
+  return { resetPath, teardownProven: resetPath !== null && answer.teardownProven === true, contracts: Array.isArray(answer.contracts) ? answer.contracts : null, direct };
 }
 
 // src/evidence/server/test-effects.ts
@@ -3105,10 +3119,29 @@ function testEffects(routes, reached, direct = { writes: [], reads: [] }) {
 // src/evidence/compose-v3.ts
 var EVERY_STORE = { writes: ["store:*"], reads: ["store:*"] };
 var sameIdentity = (a, b) => a.path === b.path && a.project === b.project && a.repeat === b.repeat && a.titlePath.length === b.titlePath.length && a.titlePath.every((t, i) => t === b.titlePath[i]);
+var canonical2 = (route) => route.replace(/%5f/gi, "_");
+var attemptKey = (testId, retry, repeat) => `${testId}\0${retry}\0${repeat}`;
+var recordRanNothing = (r) => typeof r.workerStartMs === "number" && typeof r.workerEndMs === "number" && ranNothing({ status: r.status, beginMs: r.workerStartMs, endMs: r.workerEndMs });
+function specOf(record, files) {
+  if (record.identity && files.has(record.identity.path)) return record.identity.path;
+  const file = (record.file ?? "").split("\\").join("/");
+  return [...files.keys()].find((f) => file.endsWith(`/${f}`)) ?? null;
+}
+function reachedRoutes(paths, states, appRoutes) {
+  const out = /* @__PURE__ */ new Set();
+  for (const raw of paths) {
+    const p = canonical2(raw);
+    const serving = states.filter((state) => canonical2(state.route) === `route:${p}` || routeMeetsPath(canonical2(state.route), p));
+    if (serving.length > 0) for (const state of serving) out.add(state.route);
+    else if (appRoutes === null || appRoutes.some((route) => canonical2(route) === p || routeMeetsPath(`route:${canonical2(route)}`, p))) out.add(`route:unknown:${raw}`);
+  }
+  return [...out];
+}
 function composeV3Parts(input2) {
   const bounds = /* @__PURE__ */ new Map();
   const producers = /* @__PURE__ */ new Map();
   const planned = input2.records.filter((r) => r.runId !== "");
+  const own = new Set(planned.map((r) => r.runId));
   for (const record of planned) {
     const found = input2.attributed.locate(record);
     bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
@@ -3117,39 +3150,57 @@ function composeV3Parts(input2) {
   const effects = /* @__PURE__ */ new Map();
   if (input2.states) {
     const table = input2.states.map(({ route, stores }) => ({ route, stores }));
-    const known = new Set(table.map((r) => r.route));
     for (const [run2, bound] of bounds) {
       if (bound.state !== "verified") {
         effects.set(run2, EVERY_STORE);
         continue;
       }
-      const reached = bound.routes.map((p) => `route:${p}`).filter((id) => known.has(id));
-      effects.set(run2, testEffects(table, reached));
+      if (!input2.direct) continue;
+      const record = planned.find((r) => r.runId === run2);
+      const direct = specOf(record, input2.direct);
+      effects.set(run2, testEffects(table, reachedRoutes(bound.routes, input2.states, input2.routes), direct ? input2.direct.get(direct) : EVERY_STORE));
     }
   }
   const isolation = /* @__PURE__ */ new Map();
   if (input2.isolation) {
-    const runOf = new Map(planned.map((r) => [r.testId, r.runId]));
+    const options = { ...input2.isolation, resetIsTotal: resetIsTotal(input2.states, input2.isolation.resetPath), teardownProven: input2.isolation.teardownProven === true, confined: confinedBy(input2.states) };
+    const seen = /* @__PURE__ */ new Map();
+    for (const invocation of input2.invocations) for (const id of new Set(invocation.tests)) seen.set(id, (seen.get(id) ?? 0) + 1);
+    const entries = /* @__PURE__ */ new Map();
     for (const invocation of input2.invocations) {
-      if (!invocation.log) continue;
       const tests = new Set(invocation.tests);
-      const windows = windowsOf(planned.filter((r) => tests.has(r.testId)));
-      for (const r of planned) if (tests.has(r.testId) && r.status === "skipped" && !isolation.has(r.runId)) isolation.set(r.runId, []);
-      const options = { ...input2.isolation, resetIsTotal: resetIsTotal(input2.states, input2.isolation.resetPath), teardownProven: input2.isolation.teardownProven === true, confined: confinedBy(input2.states) };
-      for (const attempt of attemptIsolation(windows, invocation.log, options)) {
-        const run2 = runOf.get(attempt.testId);
-        if (!run2) continue;
-        const list = isolation.get(run2) ?? [];
-        list.push({ retry: attempt.retry, repeatEachIndex: attempt.repeatEachIndex, flags: attempt.flags });
-        isolation.set(run2, list);
+      if (tests.size === 0) continue;
+      if (!invocation.log || invocation.log.state !== "ok" || !invocation.problems || !ownedCleanly(invocation.problems)) continue;
+      if ([...tests].some((id) => (seen.get(id) ?? 0) > 1)) continue;
+      const ran = input2.jobRecords.filter((r) => tests.has(r.testId));
+      if ([...tests].some((id) => !ran.some((r) => r.testId === id))) continue;
+      const windows = windowsOf(ran);
+      if (windows.length !== ran.length) continue;
+      for (const attempt of attemptIsolation(windows, invocation.log, options)) entries.set(attemptKey(attempt.testId, attempt.retry, attempt.repeatEachIndex), { retry: attempt.retry, repeatEachIndex: attempt.repeatEachIndex, flags: attempt.flags });
+    }
+    const byRun = /* @__PURE__ */ new Map();
+    for (const r of planned) byRun.set(r.runId, [...byRun.get(r.runId) ?? [], r]);
+    const placed = new Set(input2.invocations.filter((i) => i.log && i.log.state === "ok" && i.problems && ownedCleanly(i.problems)).flatMap((i) => i.tests));
+    for (const [run2, records] of byRun) {
+      const retries = records.map((r) => r.retry);
+      if (records.some((r) => (r.repeatEachIndex ?? 0) > 0) || new Set(retries).size !== retries.length) continue;
+      const list = [];
+      let whole2 = true;
+      for (const r of records) {
+        const entry = entries.get(attemptKey(r.testId, r.retry, r.repeatEachIndex ?? 0));
+        if (entry) list.push(entry);
+        else if (!(recordRanNothing(r) && placed.has(r.testId) && (seen.get(r.testId) ?? 0) === 1)) whole2 = false;
       }
+      if (whole2) isolation.set(run2, list);
     }
   }
   let contracts;
   if (input2.inventory && input2.contractFiles) {
     const files = new Set(input2.contractFiles);
-    const identities = input2.inventory.filter((identity2) => files.has(identity2.path));
-    contracts = [...new Set(planned.filter((r) => r.identity && identities.some((i) => sameIdentity(i, r.identity))).map((r) => r.runId))].sort();
+    const inContractFile = (r) => r.identity ? files.has(r.identity.path) : [...files].some((f) => (r.file ?? "").split("\\").join("/").endsWith(`/${f}`));
+    const contract = planned.filter(inContractFile);
+    const whole2 = contract.every((r) => r.identity && input2.inventory.some((i) => sameIdentity(i, r.identity)));
+    if (whole2) contracts = [...new Set(contract.map((r) => r.runId))].sort();
   }
   const { cause, run } = input2.attributed.result.qualification;
   return {
@@ -3159,9 +3210,12 @@ function composeV3Parts(input2) {
     effects,
     ...input2.inventory ? { inventory: input2.inventory } : {},
     ...contracts ? { contracts } : {},
-    // The ambient invocation ran no test: no runs to name (the codec refuses one), and its verdict is already the qualification's.
-    invocations: input2.attributed.result.invocations.filter((i) => i.runs.length > 0),
-    qualification: { cause, run, file: null }
+    // Each invocation's runs of this batch only (another project's batch has its own footprints);
+    // one with none of them (the ambient one, another project's) isn't written: the codec refuses
+    // an invocation with no runs, and its verdict is already the qualification's.
+    invocations: input2.attributed.result.invocations.map((i) => ({ ...i, runs: i.runs.filter((r) => own.has(r)) })).filter((i) => i.runs.length > 0),
+    // A refusal another batch's run caused still refuses this one: its cause stays, its run isn't a member here.
+    qualification: { cause, run: run !== null && own.has(run) ? run : null, file: null }
   };
 }
 
@@ -3489,13 +3543,13 @@ async function runReport(env, peeps) {
     const recorded = impact?.projects.slice(0, MAX_RECEIPTS).map((project) => ({ project, batch: response.batches.find((b) => b.projectId === project.projectId) })).filter((p) => p.batch !== void 0).map(({ project, batch }) => ({ ...project, batchId: batch.batchId, runIds: batch.runs.map((run) => run.runId) }));
     const conflict = recorded?.some((p) => p.collect.coverage) ? await coverageConflictIn([rootDirAbs, env.workingDirectory]) : null;
     if (conflict) console.log(`[peeps] not recording browser coverage: ${conflict}`);
-    const planned = recorded && recorded.length > 0 ? serverPlanOf(env, recorded, rootDirAbs, testFilesOf(list), list.config.shard) : null;
+    const planned = recorded && recorded.length > 0 ? serverPlanOf(env, recorded, rootDirAbs, testFilesOf(list), list.config.shard, shardHoldsWholeFiles(list, whole2, rootDir)) : null;
     const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
     if (earlyAmbient && !server) await earlyAmbient;
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
-    const read = await boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list));
+    const [read, contracts] = await Promise.all([boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list)), wantsV3 ? workspaceContracts(env.workspace, specFiles) : Promise.resolve(null)]);
     const bounds = read ? Promise.resolve(read.bounds) : void 0;
-    const v3 = bounds ? { inventory: whole2 ? bounded(inventoryOf(whole2, rootDir)) : null, states: impact?.states ?? null, workers: list.config.workers ?? null, specFiles } : void 0;
+    const v3 = bounds ? { inventory: whole2 ? bounded(inventoryOf(whole2, rootDir)) : null, states: impact?.states ?? null, workers: list.config.workers ?? null, contracts } : void 0;
     const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {}, ...v3 ? { v3 } : {} } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
@@ -3622,7 +3676,7 @@ async function executeAndReport(env, peeps, input2) {
         ...ambient ? { ambient: Promise.resolve(ambient) } : {},
         runTests: (files, index) => {
           if (files !== null) invocations += 1;
-          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`) }, false, physical);
+          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path17.default.join(blobDir, `report-${index}.zip`), ...plan2.unshard ? { unshard: true } : {} }, false, physical);
         },
         attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null }))
       });
@@ -3751,7 +3805,7 @@ async function boundsOf(env, specFiles, list) {
   if (!answer || answer === "timeout") return null;
   return { byLocation: unionBounds(answer.results), routes: answer.routes, publicFiles: answer.publicFiles ?? [] };
 }
-async function recordEvidence(env, peeps, impact, scratch, collected, server) {
+async function recordEvidence(env, peeps, impact, scratch, collected, server, writer) {
   const records = scratch.read("att-");
   const coverage = scratch.read("cov-");
   const contexts = scratch.read("ctx-");
@@ -3780,8 +3834,9 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       attributed = { result, bounds: got, locate };
     }
   }
-  const contracts = attributed && impact.v3 ? await workspaceContracts(env.workspace, impact.v3.specFiles) : null;
+  const contracts = attributed && impact.v3 ? impact.v3.contracts : null;
   if (attributed && impact.v3 && (!contracts || contracts.contracts === null)) console.log("[peeps] the contract tests couldn't be read, so these footprints stay at version 2");
+  if (attributed && impact.v3 && contracts && contracts.direct === null) console.log("[peeps] what the tests' own code touches couldn't be read in time, so these footprints stay at version 2");
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
   const pgLog = process.env.PEEPS_PG_LOG;
   const tables = pgLog && impact.projects.some((p) => p.collect.tables) ? await collectTables(import_node_path17.default.resolve(env.workspace, pgLog)) : void 0;
@@ -3816,18 +3871,23 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       browser: job.browser,
       codecVersion: project.collect.codecVersion,
       members: job.members,
-      // A4's part of version 3: each member's bound and producers, the invocations and the
-      // verdict, refusal included (review sol 17). The rest (A7, A9, A11) completes it; until
-      // then the composer writes version 2.
+      ...writer !== void 0 ? { writer } : {},
+      // Version 3 (A12): A4's bounds, producers, invocations and verdict (refusal included,
+      // review sol 17), A7's inventory, A11's contracts and isolation, A9's effects. Any part
+      // missing or unproven, and the composer writes version 2.
       ...attributed ? {
         v3: composeV3Parts({
           records: own,
+          // Every attempt that ran against the app bounds this project's isolation: other projects' and unplanned ones too.
+          jobRecords: records,
           attributed,
           inventory: impact.v3?.inventory ?? null,
           contractFiles: contracts?.contracts ?? null,
           invocations: server?.invocations ?? [],
           isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, workers: impact.v3?.workers ?? null } : null,
-          states: impact.v3?.states ?? null
+          states: impact.v3?.states ?? null,
+          routes: attributed.bounds.routes,
+          direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null
         })
       } : {}
     });
@@ -3837,6 +3897,10 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
 var UNSHARD = "--shard=1/1";
 function selectionArgs(selection) {
   return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, "--", ...selection.files];
+}
+function invocationArgs(invocation) {
+  if (invocation.files === null) return ["--grep", "(?!)", "--pass-with-no-tests"];
+  return [...invocation.unshard ? [UNSHARD] : [], ...invocation.files.map(specFilter)];
 }
 async function wholeList(env) {
   try {
@@ -3881,7 +3945,7 @@ async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {},
   const configPath = capture?.configPath ?? env.configPath;
   if (configPath) args.push("--config", configPath);
   if (selection) args.push(...selectionArgs(selection));
-  if (invocation) args.push(...invocation.files === null ? ["--grep", "(?!)", "--pass-with-no-tests"] : invocation.files.map(specFilter));
+  if (invocation) args.push(...invocationArgs(invocation));
   try {
     return await new Promise((resolve) => {
       const couldNotStart = (error) => {
@@ -3954,10 +4018,10 @@ function trackedFiles(dir) {
     return /* @__PURE__ */ new Set();
   }
 }
-function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard) {
+function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard, wholeFiles = false) {
   if (!env.app || !recorded.some((project) => project.collect.coverage)) return null;
-  if (shard) {
-    console.log("[peeps] not recording server evidence: the config shards its suite");
+  if (shard && !wholeFiles) {
+    console.log("[peeps] not recording server evidence: the config shards its suite, and this shard holds only part of a file");
     return null;
   }
   if (process.env.NODE_V8_COVERAGE) {
@@ -3974,7 +4038,22 @@ function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard) {
   const specs = [...new Set(specFiles.map((file) => realOr(import_node_path17.default.resolve(rootDirAbs, file))))].sort();
   console.log(`[peeps] recording server evidence: ${specs.length} test file(s) in runs of ${FILES_PER_RUN}, each run with the app to itself, after one ambient run`);
   const tracked = trackedFiles(env.workingDirectory);
-  return { app: env.app, specs, nextDir, tracked: (file) => tracked.has(file) };
+  return { app: env.app, specs, nextDir, tracked: (file) => tracked.has(file), ...shard ? { unshard: true } : {} };
+}
+function shardHoldsWholeFiles(list, whole2, rootDir) {
+  if (!whole2) return false;
+  const byFile = (identities) => {
+    const out = /* @__PURE__ */ new Map();
+    for (const identity2 of identities) out.set(identity2.path, [...out.get(identity2.path) ?? [], identityKey(identity2)]);
+    for (const keys of out.values()) keys.sort();
+    return out;
+  };
+  const mine = byFile(inventoryOf(list, rootDir));
+  const all = byFile(inventoryOf(whole2, rootDir));
+  return [...mine].every(([file, keys]) => {
+    const every = all.get(file) ?? [];
+    return every.length === keys.length && every.every((key, i) => key === keys[i]);
+  });
 }
 async function readSets(dir, expected) {
   const names = await (0, import_promises10.readdir)(dir).catch(() => []);
