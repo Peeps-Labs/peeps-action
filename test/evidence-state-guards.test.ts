@@ -28,7 +28,7 @@ test("the bench's store routes pass: each takes its store before its first await
 test("shared_state: a top-level let, a new Map, an empty literal, a mutated literal", () => {
   const handler = (decl: string, use: string) => ({ "app/api/x/route.ts": `${decl}\nexport function GET() { ${use}; return new Response(""); }\n` });
   assert.equal(one(handler(`let hits = 0;`, `hits++`), "app/api/x/route.ts")!.includes("shared_state"), true);
-  assert.equal(one(handler(`const seen = new Map<string, number>();`, `seen.get("a")`), "app/api/x/route.ts")!.includes("shared_state"), true);
+  assert.equal(one(handler(`const seen = new Map<string, number>();`, `seen.set("a", (seen.get("a") ?? 0) + 1)`), "app/api/x/route.ts")!.includes("shared_state"), true);
   assert.equal(one(handler(`const queue: string[] = [];`, `queue.length`), "app/api/x/route.ts")!.includes("shared_state"), true);
   assert.equal(one(handler(`const totals = { a: 1 };\nexport function bump() { totals.a += 1; }`, `totals.a`), "app/api/x/route.ts")!.includes("shared_state"), true);
   // Data, not state: a literal nobody writes, and a collection whose type forbids writing (the bench lint's rule).
@@ -38,7 +38,7 @@ test("shared_state: a top-level let, a new Map, an empty literal, a mutated lite
 
 test("shared_state follows reachable calls: state in a helper's module counts, state no reachable code touches doesn't", () => {
   const files = {
-    "lib/memo.ts": `const cache = new Map<string, string>();\nexport function memo(k: string) { return cache.get(k) ?? k; }\nexport function pure(k: string) { return k.trim(); }\n`,
+    "lib/memo.ts": `const cache = new Map<string, string>();\nexport function memo(k: string) { const v = cache.get(k) ?? k; cache.set(k, v); return v; }\nexport function pure(k: string) { return k.trim(); }\n`,
     "app/api/a/route.ts": `import { memo } from "@/lib/memo";\nexport function GET() { return new Response(memo("a")); }\n`,
     "app/api/b/route.ts": `import { pure } from "@/lib/memo";\nexport function GET() { return new Response(pure("a")); }\n`,
   };
@@ -550,4 +550,24 @@ test("a registry get() or reset() that bumps a module counter trips shared_state
   const reg = (getBody: string) => ({ "lib/reg.ts": `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nconst audit = { n: 0 };\nexport function get<T>(name: string, create: () => T): T { ${getBody} return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\n`, "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport function GET() { return Response.json({ d: get("draft", () => ({ t: "" })).t }); }\n` });
   assert.ok(one(reg("audit.n++;"), "app/api/x/route.ts")!.includes("shared_state"));
   assert.ok(!one(reg(""), "app/api/x/route.ts")!.includes("shared_state"));
+});
+
+// S4b review (Fable precision, item 3): a module container trips shared_state only when something can change it.
+test("a module-level Set or Map of primitives that nothing mutates, hands out or exports is a lookup table, not shared state; any of those makes it shared", () => {
+  const flags = (lib: string) => one({ "lib/table.ts": lib, "app/api/x/route.ts": `import { allowed } from "@/lib/table";\nexport function GET(req: Request) { return Response.json({ ok: allowed(req.url) }); }\n` }, "app/api/x/route.ts")!;
+  const table = (decl: string, use = "") => `${decl}\nexport function allowed(x: string) { ${use} return ALLOWED.has(x); }\n`;
+  assert.deepEqual(flags(table(`const ALLOWED = new Set(["a", "b"]);`)), []);
+  assert.deepEqual(flags(table(`const ALLOWED = new Map([["a", 1], ["b", 2]]);`)), []);
+  assert.deepEqual(flags(table(`const KEYS = ["a", "b"] as const;\nconst ALLOWED = new Set<string>(KEYS);`)), []);
+  for (const [label, lib] of [
+    ["added to", table(`const ALLOWED = new Set(["a"]);`, `ALLOWED.add(x);`)],
+    ["cleared", table(`const ALLOWED = new Set(["a"]);`, `if (x === "") ALLOWED.clear();`)],
+    ["a Map set", table(`const ALLOWED = new Map([["a", 1]]);`, `ALLOWED.set(x, 2);`)],
+    ["handed to an unknown function", table(`const ALLOWED = new Set(["a"]);`, `register(ALLOWED);`) + `declare function register(s: Set<string>): void;\n`],
+    ["returned", `const ALLOWED = new Set(["a"]);\nexport function allowed(x: string) { return ALLOWED.has(x); }\nexport function all() { return ALLOWED; }\n`],
+    ["exported", `export const ALLOWED = new Set(["a"]);\nexport function allowed(x: string) { return ALLOWED.has(x); }\n`],
+    ["empty, filled at run time", table(`const ALLOWED = new Set<string>();`, `ALLOWED.add(x);`)],
+    ["holding objects", table(`const ALLOWED = new Map([["a", { n: 1 }]]);`)],
+    ["a let", table(`let ALLOWED = new Set(["a"]);`)],
+  ] as const) assert.ok(flags(lib).includes("shared_state"), label);
 });
