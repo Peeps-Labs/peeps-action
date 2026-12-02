@@ -50,6 +50,8 @@ exotic form found there goes on this list rather than into a new special case.
 What the recording proves, and what it doesn't. Anything here that can't be checked keeps
 the test in, or runs everything.
 
+- **`--repeat-each` never verifies.** Repeats of one test can't be told apart in its HAR, so a
+  recording with them is refused, as is one where Peeps hides a test's requests.
 - **One worker for the reset.** Isolation evidence pairs each attempt with the requests the
   app served while it ran, which works only with `workers` = 1. With more workers the reset
   proves nothing, coupled tests stay in, and a change that writes shared state doesn't narrow.
@@ -81,6 +83,10 @@ the test in, or runs everything.
     observe any page and always runs. A test that only inspects such a link stays bounded.
   - When the possible values pass 64, or a part can't be read, that part is any segment:
     the test is bounded by the whole path family (`/c/*`), never by the values it could read.
+  - A part read as any segment is assumed to hold no `..`, `?` or `#`: a value that does
+    could reach a page outside its path family.
+  - Callers and writers are read from the repository's tracked files: code in untracked or
+    generated files (a gitignored codegen module) isn't seen.
   - A store's writers are followed through every alias, argument and return. A store handed
     into an object or array literal is read there: code that later changes it through that
     literal isn't seen.
@@ -94,6 +100,8 @@ the test in, or runs everything.
   - An app address after a value that isn't a proven origin (`${base}/settings`) may carry a
     path prefix, so it reaches the bare path and any route ending in it.
   - A linked page counts with everything it links to and loads, not only what a prefetch runs.
+  - An image whose `src` is an imported file (`import photo from "./photo.png"`) reads as an
+    unread request, so the page's tests run every time.
   - A request to another host whose address is built (`https://slack.com/api/${method}`) can
     read as a request to one of the app's own routes (`/api/*`), so changes there narrow
     less. Only a destination established as external (a configured app origin or alias, or
