@@ -59,6 +59,8 @@ export interface AttributionInput {
 export interface AttributionResult {
   qualification: { cause: QualificationCause | null; run: string | null; route: string | null };
   invocations: Array<{ runs: string[]; excess: string[]; servedUnexplained: boolean }>;
+  /** By member run: every own-host request of every attempt landed on a recorded route (all_routes precision, i). */
+  landed: Record<string, boolean>;
 }
 
 /** Enough for Peeps' suite in one invocation; the caller's 5 s clock is the other bound. */
@@ -111,7 +113,9 @@ export function attribute(input: AttributionInput): AttributionResult {
     if (path === "/_next" || path.startsWith("/_next/")) return null;
     return path;
   };
-  const covers = (bound: TestBound, page: string) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
+  // A verified bound covers its own routes; any other is checked against every recorded route (all_routes precision, i).
+  const covers = (bound: TestBound, page: string) => (bound.state === "verified" ? bound.routes.some((route) => surfaceMeetsFetched(route, page)) : knownRoute(page) !== undefined);
+  const landed: Record<string, boolean> = {};
   const key = (method: string | undefined, path: string) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path)}`;
   const invocations: AttributionResult["invocations"] = [];
   for (const invocation of input.invocations) {
@@ -124,7 +128,11 @@ export function attribute(input: AttributionInput): AttributionResult {
     // Each attempt's own requests, against its own bound: a retry's are its own.
     const seen = new Map<string, number>();
     for (const attempt of [...invocation.attempts].sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : a.retry - b.retry))) {
-      if (!attempt.complete) refuse("exact_base_incomplete", attempt.run);
+      if (attempt.run !== "" && !(attempt.run in landed)) landed[attempt.run] = true;
+      if (!attempt.complete) {
+        refuse("exact_base_incomplete", attempt.run);
+        if (attempt.run !== "") landed[attempt.run] = false;
+      }
       for (const request of attempt.requests) {
         ++spent;
         if (over()) break;
@@ -135,7 +143,10 @@ export function attribute(input: AttributionInput): AttributionResult {
         }
         const page = pageOf(request.path);
         if (page === "static") continue;
-        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
+        const covered = page !== null && covers(attempt.bound, page);
+        if (!covered && attempt.run !== "") landed[attempt.run] = false;
+        // A miss on an all-routes member refuses nothing: it didn't land, so Peeps keeps it every-store.
+        if (page === null || (!covered && attempt.bound.state === "verified")) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
       }
     }
     // What the app served, physical request by physical request.
@@ -169,7 +180,9 @@ export function attribute(input: AttributionInput): AttributionResult {
     invocations.push({ runs, excess: [...excess].sort(), servedUnexplained });
   }
   if (stopped) refuse("closure_over_budget");
-  return { qualification, invocations };
+  // Stopped part way: what wasn't checked didn't land.
+  if (stopped) for (const run of Object.keys(landed)) landed[run] = false;
+  return { qualification, invocations, landed };
 }
 
 /** What the recording gathered, as attribution reads it (A4 wiring). */

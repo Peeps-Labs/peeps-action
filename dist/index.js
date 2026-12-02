@@ -1722,7 +1722,8 @@ function attribute(input2) {
     if (path25 === "/_next" || path25.startsWith("/_next/")) return null;
     return path25;
   };
-  const covers = (bound, page) => bound.state !== "verified" || bound.routes.some((route) => surfaceMeetsFetched(route, page));
+  const covers = (bound, page) => bound.state === "verified" ? bound.routes.some((route) => surfaceMeetsFetched(route, page)) : knownRoute(page) !== void 0;
+  const landed = {};
   const key = (method, path25) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path25)}`;
   const invocations = [];
   for (const invocation of input2.invocations) {
@@ -1733,7 +1734,11 @@ function attribute(input2) {
     if (invocation.log.state === "transport_uncounted") refuse("transport_uncounted");
     const seen = /* @__PURE__ */ new Map();
     for (const attempt of [...invocation.attempts].sort((a, b) => a.run < b.run ? -1 : a.run > b.run ? 1 : a.retry - b.retry)) {
-      if (!attempt.complete) refuse("exact_base_incomplete", attempt.run);
+      if (attempt.run !== "" && !(attempt.run in landed)) landed[attempt.run] = true;
+      if (!attempt.complete) {
+        refuse("exact_base_incomplete", attempt.run);
+        if (attempt.run !== "") landed[attempt.run] = false;
+      }
       for (const request of attempt.requests) {
         ++spent;
         if (over()) break;
@@ -1743,7 +1748,9 @@ function attribute(input2) {
         }
         const page = pageOf(request.path);
         if (page === "static") continue;
-        if (page === null || !covers(attempt.bound, page)) refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
+        const covered = page !== null && covers(attempt.bound, page);
+        if (!covered && attempt.run !== "") landed[attempt.run] = false;
+        if (page === null || !covered && attempt.bound.state === "verified") refuse("route_unexplained", attempt.run, page ?? normalisePath(request.path));
       }
     }
     const served2 = /* @__PURE__ */ new Map();
@@ -1774,7 +1781,8 @@ function attribute(input2) {
     invocations.push({ runs, excess: [...excess].sort(), servedUnexplained });
   }
   if (stopped) refuse("closure_over_budget");
-  return { qualification, invocations };
+  if (stopped) for (const run of Object.keys(landed)) landed[run] = false;
+  return { qualification, invocations, landed };
 }
 var LOST = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
 function attributionInputOf(gathered) {
