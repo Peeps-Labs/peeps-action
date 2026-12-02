@@ -97,7 +97,7 @@ test("a retry whose second attempt requests another route is checked attempt by 
   assert.deepEqual(out.qualification, { cause: "route_unexplained", run: "r1", route: "/c" });
 });
 
-test("dynamic Next data reads as its page; a build's static asset is no route; a non-data /_next/ request outside them refuses", () => {
+test("dynamic Next data reads as its page; static assets and next/image are no route; any other /_next/ request refuses (BUILD-PLAN §10)", () => {
   const data = attribute(
     input([{ log: { state: "ok", lines: [line("/_next/data/B1/a.json")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/data/B1/a.json" }] }] }]),
   );
@@ -105,11 +105,15 @@ test("dynamic Next data reads as its page; a build's static asset is no route; a
   const image = attribute(
     input([{ log: { state: "ok", lines: [line("/_next/image")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/image" }] }] }]),
   );
-  assert.deepEqual(image.qualification, { cause: "route_unexplained", run: "r1", route: "/_next/image" });
-  const unknownStatic = attribute(
+  assert.equal(image.qualification.cause, null);
+  const anyStatic = attribute(
     input([{ log: { state: "ok", lines: [line("/_next/static/chunks/other.js")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/static/chunks/other.js" }] }] }]),
   );
-  assert.equal(unknownStatic.qualification.cause, "route_unexplained");
+  assert.equal(anyStatic.qualification.cause, null);
+  const other = attribute(
+    input([{ log: { state: "ok", lines: [line("/_next/webpack-hmr")], probes: 0, inFlight: 0, overflow: false }, attempts: [{ run: "r1", retry: 0, bound: verified("/a"), requests: [{ path: "/_next/webpack-hmr" }] }] }]),
+  );
+  assert.deepEqual(other.qualification, { cause: "route_unexplained", run: "r1", route: "/_next/webpack-hmr" });
 });
 
 test("two workers' attempts give the same bounds: attribution never changes a bound, only refuses", () => {

@@ -58,7 +58,8 @@ const NEXT_DATA = /^\/_next\/data\/([^/]+)\/(.*)\.json$/;
 
 /** The page a request is for: Next's data requests as their page; null for one that is no page. */
 function pageOf(path: string, buildId: string, staticAssets: ReadonlySet<string>): string | "static" | null {
-  if (staticAssets.has(path)) return "static";
+  // Static assets and `next/image` are never a route (BUILD-PLAN §10): their change evidence is their own.
+  if (staticAssets.has(path) || path.startsWith("/_next/static/") || path === "/_next/image") return "static";
   const data = NEXT_DATA.exec(path);
   if (data) return data[1] === buildId ? (data[2] === "index" ? "/" : `/${data[2]}`) : null;
   // No blanket `/_next/`: anything else under it resolves to no page the bound can name.
