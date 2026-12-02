@@ -24,6 +24,8 @@ function fakeResult(retry: number, status: TestResult["status"]): TestResult {
     retry,
     status,
     duration: 12.4,
+    startTime: new Date(),
+    parallelIndex: 0,
     errors: status === "passed" ? [] : [{ message: "boom", stack: "at x" }],
   } as unknown as TestResult;
 }
@@ -186,6 +188,8 @@ test("each attempt's record carries when it began and ended, its repeat and its 
   assert.deepEqual(records.map((r) => [r.retry, r.repeatEachIndex, r.status]), [[0, 2, "failed"], [1, 2, "passed"]]);
   for (const r of records) assert.ok(r.beginMs >= before && r.endMs >= r.beginMs, JSON.stringify(r));
   assert.ok(records[1].beginMs >= records[0].endMs, "the retry began after the first try ended");
+  // The worker's own clock bounds each window, with the slot that ran it (review sol 5, Opus A11-1/2).
+  for (const r of records) assert.ok(typeof r.workerEndMs === "number" && r.workerEndMs >= r.workerStartMs && r.parallelIndex === 0, JSON.stringify(r));
 });
 
 test("the plan key joins project, path and title path with NUL, and reporter.ts holds no literal NUL byte (git reads it as text)", async () => {
