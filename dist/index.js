@@ -1354,11 +1354,12 @@ function footprintsV3(key, members, input2) {
     const bound = input2.bounds.get(member.run);
     const producers = input2.producers.get(member.run);
     const effects = input2.effects.get(member.run);
-    if (!bound || !producers || !effects || member.partialLayers === void 0) return null;
+    const isolation = input2.isolation.get(member.run);
+    if (!bound || !producers || !effects || !isolation || member.partialLayers === void 0) return null;
     out.push({
       ...member,
       bound: bound.state === "verified" ? { state: "verified", routes: bound.routes.map(route) } : bound,
-      isolation: (input2.isolation.get(member.run) ?? []).map((a) => ({ ...a, flags: [...a.flags] })),
+      isolation: isolation.map((a) => ({ ...a, flags: [...a.flags] })),
       producers: producers.map((f) => tokenOf(key, f)),
       effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) }
     });
@@ -2892,6 +2893,15 @@ async function workspaceResetPath(workspace, specs, options = {}) {
   ).catch(() => null);
   return answer && answer !== "timeout" && typeof answer.resetPath === "string" ? answer.resetPath : null;
 }
+async function workspaceContracts(workspace, specs, options = {}) {
+  const answer = await runBundled(
+    options.scanner ?? import_node_path15.default.join(__dirname, "reach.js"),
+    { kind: "resetRoute", root: workspace, specs },
+    options.budgetMs ?? BUDGET_MS2
+  ).catch(() => null);
+  if (!answer || answer === "timeout") return null;
+  return { resetPath: typeof answer.resetPath === "string" ? answer.resetPath : null, contracts: Array.isArray(answer.contracts) ? answer.contracts : null };
+}
 
 // src/three-sets.ts
 var import_node_crypto6 = require("node:crypto");
@@ -2993,6 +3003,88 @@ function announceSetsOf(input2) {
   const inventory = bounded(inventoryOf(input2.whole, input2.rootDir));
   if (!inventory) return {};
   return { inventory, filter: filterOf(input2.list.config), ...input2.leg ? { leg: input2.leg } : {} };
+}
+
+// src/evidence/server/test-effects.ts
+var ALL_STORES = "store:*";
+var ACCESS = { reader: "reader", registers: "registers" };
+function testEffects(routes, reached, direct = { writes: [], reads: [] }) {
+  const table = new Map(routes.map((r) => [r.route, r.stores]));
+  const writes = new Set(direct.writes);
+  const reads = /* @__PURE__ */ new Set([...direct.reads, ...direct.writes]);
+  for (const id of reached) {
+    const stores = table.get(id);
+    if (!stores) {
+      writes.add(ALL_STORES);
+      reads.add(ALL_STORES);
+      continue;
+    }
+    for (const { id: store, access } of stores) {
+      reads.add(store);
+      if (access !== ACCESS.reader && access !== ACCESS.registers) writes.add(store);
+    }
+  }
+  return { writes: [...writes].sort(), reads: [...reads].sort() };
+}
+
+// src/evidence/compose-v3.ts
+var EVERY_STORE = { writes: ["store:*"], reads: ["store:*"] };
+var sameIdentity = (a, b) => a.path === b.path && a.project === b.project && a.repeat === b.repeat && a.titlePath.length === b.titlePath.length && a.titlePath.every((t, i) => t === b.titlePath[i]);
+function composeV3Parts(input2) {
+  const bounds = /* @__PURE__ */ new Map();
+  const producers = /* @__PURE__ */ new Map();
+  const planned = input2.records.filter((r) => r.runId !== "");
+  for (const record of planned) {
+    const found = input2.attributed.locate(record);
+    bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
+    producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
+  }
+  const effects = /* @__PURE__ */ new Map();
+  if (input2.states) {
+    const table = input2.states.map(({ route, stores }) => ({ route, stores }));
+    const known = new Set(table.map((r) => r.route));
+    for (const [run2, bound] of bounds) {
+      if (bound.state !== "verified") {
+        effects.set(run2, EVERY_STORE);
+        continue;
+      }
+      const reached = bound.routes.map((p) => `route:${p}`).filter((id) => known.has(id));
+      effects.set(run2, testEffects(table, reached));
+    }
+  }
+  const isolation = /* @__PURE__ */ new Map();
+  if (input2.isolation) {
+    const runOf = new Map(planned.map((r) => [r.testId, r.runId]));
+    for (const invocation of input2.invocations) {
+      if (!invocation.log) continue;
+      const tests = new Set(invocation.tests);
+      const windows = windowsOf(planned.filter((r) => tests.has(r.testId)));
+      for (const attempt of attemptIsolation(windows, invocation.log, { ...input2.isolation, confined: confinedBy(input2.states) })) {
+        const run2 = runOf.get(attempt.testId);
+        if (!run2) continue;
+        const list = isolation.get(run2) ?? [];
+        list.push({ retry: attempt.retry, repeatEachIndex: attempt.repeatEachIndex, flags: attempt.flags });
+        isolation.set(run2, list);
+      }
+    }
+  }
+  let contracts;
+  if (input2.inventory && input2.contractFiles) {
+    const files = new Set(input2.contractFiles);
+    const identities = input2.inventory.filter((identity2) => files.has(identity2.path));
+    contracts = [...new Set(planned.filter((r) => r.identity && identities.some((i) => sameIdentity(i, r.identity))).map((r) => r.runId))].sort();
+  }
+  const { cause, run } = input2.attributed.result.qualification;
+  return {
+    bounds,
+    producers,
+    isolation,
+    effects,
+    ...input2.inventory ? { inventory: input2.inventory } : {},
+    ...contracts ? { contracts } : {},
+    invocations: input2.attributed.result.invocations,
+    qualification: { cause, run, file: null }
+  };
 }
 
 // src/reach/index.ts
@@ -3314,7 +3406,8 @@ async function runReport(env, peeps) {
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
     const read = await boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list));
     const bounds = read ? Promise.resolve(read.bounds) : void 0;
-    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {} } } : {};
+    const v3 = bounds ? { inventory: whole ? bounded(inventoryOf(whole, rootDir)) : null, states: impact?.states ?? null, workers: list.config.workers ?? null, specFiles } : void 0;
+    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {}, ...v3 ? { v3 } : {} } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
     console.log(
@@ -3570,6 +3663,8 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       attributed = { result, bounds: got, locate };
     }
   }
+  const contracts = attributed && impact.v3 ? await workspaceContracts(env.workspace, impact.v3.specFiles) : null;
+  if (attributed && impact.v3 && (!contracts || contracts.contracts === null)) console.log("[peeps] the contract tests couldn't be read, so these footprints stay at version 2");
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
   const pgLog = process.env.PEEPS_PG_LOG;
   const tables = pgLog && impact.projects.some((p) => p.collect.tables) ? await collectTables(import_node_path17.default.resolve(env.workspace, pgLog)) : void 0;
@@ -3607,22 +3702,20 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server) {
       // A4's part of version 3: each member's bound and producers, the invocations and the
       // verdict, refusal included (review sol 17). The rest (A7, A9, A11) completes it; until
       // then the composer writes version 2.
-      ...attributed ? { v3: v3PartsOf(own, attributed) } : {}
+      ...attributed ? {
+        v3: composeV3Parts({
+          records: own,
+          attributed,
+          inventory: impact.v3?.inventory ?? null,
+          contractFiles: contracts?.contracts ?? null,
+          invocations: server?.invocations ?? [],
+          isolation: contracts ? { resetPath: contracts.resetPath, workers: impact.v3?.workers ?? null } : null,
+          states: impact.v3?.states ?? null
+        })
+      } : {}
     });
     if (ok) console.log(`[peeps] recorded what ${job.members.length} test(s) ran`);
   }
-}
-function v3PartsOf(records, attributed) {
-  const bounds = /* @__PURE__ */ new Map();
-  const producers = /* @__PURE__ */ new Map();
-  for (const record of records) {
-    if (record.runId === "") continue;
-    const found = attributed.locate(record);
-    bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
-    producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
-  }
-  const { cause, run } = attributed.result.qualification;
-  return { bounds, producers, isolation: /* @__PURE__ */ new Map(), effects: /* @__PURE__ */ new Map(), invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
 }
 var UNSHARD = "--shard=1/1";
 function selectionArgs(selection) {

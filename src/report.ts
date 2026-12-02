@@ -44,8 +44,9 @@ import { FILES_PER_RUN, recordServer, runAmbient, specFilter, type AmbientRun } 
 import { runInvocation } from "./evidence/server/lifecycle";
 import { attemptIsolation, confinedBy, isolationNeeded, windowsOf, type AttemptEvidence } from "./evidence/server/isolation";
 import type { RouteState } from "./evidence/server/bound-types";
-import { workspaceResetPath } from "./evidence/server/reset-route";
-import { announceSetsOf, completionFields, filterOf, legHarnessOf, legOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
+import { workspaceContracts, workspaceResetPath } from "./evidence/server/reset-route";
+import { announceSetsOf, bounded, completionFields, filterOf, inventoryOf, legHarnessOf, legOf, mergeSets, type IsolationEntry, type TerminalIdentity, type TestIdentity } from "./three-sets";
+import { composeV3Parts } from "./evidence/compose-v3";
 import { peepsTransport, uploadEvidence } from "./evidence/upload";
 import { computeReach } from "./reach";
 import { localRepository } from "./reach/git";
@@ -239,7 +240,9 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
     const read = await boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list));
     const bounds = read ? Promise.resolve(read.bounds) : undefined;
-    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}), ...(bounds ? { bounds } : {}) } } : {};
+    // A12: what the v3 footprints need beside the bounds: the whole inventory, the route states, the resolved workers, the specs.
+    const v3 = bounds ? { inventory: whole ? bounded(inventoryOf(whole, rootDir)) : null, states: impact?.states ?? null, workers: list.config.workers ?? null, specFiles } : undefined;
+    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}), ...(bounds ? { bounds } : {}), ...(v3 ? { v3 } : {}) } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
     console.log(
@@ -371,7 +374,7 @@ export async function executeAndReport(
     /** This job sent a reach: each batch's `complete` says what it ran. */
     executed?: Executed;
     /** Peeps took this job's fingerprint: record what its tests ran (`evidence/`), per project. */
-    impact?: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; coverage: boolean; server?: ServerPlan; bounds?: Promise<TestBounds | null> };
+    impact?: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; coverage: boolean; server?: ServerPlan; bounds?: Promise<TestBounds | null>; v3?: RecordingV3Context };
     /** Version 3 (A7): each batch's tests, so its completion carries its share of the effective plan and the terminals. */
     sets?: Array<{ batchId: string; tests: Array<{ path: string; titlePath: string; pwProject: string }> }>;
     /** A targeted run's per-attempt isolation evidence (A11): the negotiated codec, the resolved workers, the spec files (workspace-relative). */
@@ -584,7 +587,7 @@ async function boundsOf(env: RunnerEnv, specFiles: string[], list: PlaywrightLis
 async function recordEvidence(
   env: RunnerEnv,
   peeps: PeepsClient,
-  impact: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; bounds?: Promise<TestBounds | null> },
+  impact: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; bounds?: Promise<TestBounds | null>; v3?: RecordingV3Context },
   scratch: { read(prefix: string): unknown[] },
   collected: { coverage: boolean; har: boolean },
   server?: ServerEvidence,
@@ -623,6 +626,9 @@ async function recordEvidence(
       attributed = { result, bounds: got, locate };
     }
   }
+  // A12: the contract runs' files and the reset route, from the scanner, once for the job.
+  const contracts = attributed && impact.v3 ? await workspaceContracts(env.workspace, impact.v3.specFiles) : null;
+  if (attributed && impact.v3 && (!contracts || contracts.contracts === null)) console.log("[peeps] the contract tests couldn't be read, so these footprints stay at version 2");
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
   // The job's Postgres log, read once and only when a project asked: no line of it is printed.
   const pgLog = process.env.PEEPS_PG_LOG;
@@ -662,28 +668,30 @@ async function recordEvidence(
       // A4's part of version 3: each member's bound and producers, the invocations and the
       // verdict, refusal included (review sol 17). The rest (A7, A9, A11) completes it; until
       // then the composer writes version 2.
-      ...(attributed ? { v3: v3PartsOf(own, attributed) } : {}),
+      ...(attributed
+        ? {
+            v3: composeV3Parts({
+              records: own,
+              attributed,
+              inventory: impact.v3?.inventory ?? null,
+              contractFiles: contracts?.contracts ?? null,
+              invocations: server?.invocations ?? [],
+              isolation: contracts ? { resetPath: contracts.resetPath, workers: impact.v3?.workers ?? null } : null,
+              states: impact.v3?.states ?? null,
+            }),
+          }
+        : {}),
     });
     if (ok) console.log(`[peeps] recorded what ${job.members.length} test(s) ran`);
   }
 }
 
-/** What attribution gives the v3 footprints, by member run. */
-function v3PartsOf(
-  records: AttemptRecord[],
-  attributed: { result: ReturnType<typeof attribute>; locate: (record: { file?: string; line?: number }) => { bound: TestBound; producers: string[] } | undefined },
-): FootprintsV3Input {
-  const bounds = new Map<string, TestBound>();
-  const producers = new Map<string, string[]>();
-  for (const record of records) {
-    // An attempt Peeps never planned has no run to bound.
-    if (record.runId === "") continue;
-    const found = attributed.locate(record);
-    bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
-    producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
-  }
-  const { cause, run } = attributed.result.qualification;
-  return { bounds, producers, isolation: new Map(), effects: new Map(), invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
+/** What a recording reads for its v3 footprints beside the bounds (A12). */
+interface RecordingV3Context {
+  inventory: TestIdentity[] | null;
+  states: Array<{ route: string } & RouteState> | null;
+  workers: number | null;
+  specFiles: string[];
 }
 
 /** The tests Playwright runs: Peeps' grep and files; `unshard` when the config shards and Peeps chose from this shard. */

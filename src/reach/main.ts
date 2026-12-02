@@ -11,7 +11,7 @@ import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
 import { fromWire, type WireFingerprint } from "../evidence/fingerprint/wire";
 import { toWire } from "../evidence/fingerprint/wire";
 import { readTestSources } from "../footprint/test-trace";
-import { projectResetPath } from "../evidence/server/contract";
+import { contractFiles, projectResetPath } from "../evidence/server/contract";
 import { scan } from "./scan";
 import type { FileChange } from "./types";
 
@@ -69,7 +69,13 @@ if (input.kind === "fingerprint") {
       return null;
     }
   };
-  process.stdout.write(JSON.stringify({ resetPath: projectResetPath(input.specs, readOrNull) }));
+  const resetPath = projectResetPath(input.specs, readOrNull);
+  // The spec files whose own code calls the reset: the recording's contract runs (A12).
+  const sources = input.specs.flatMap((file) => {
+    const text = readOrNull(file);
+    return text === null ? [] : [{ file, text }];
+  });
+  process.stdout.write(JSON.stringify({ resetPath, contracts: sources.length === input.specs.length ? contractFiles(sources, resetPath) : null }));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

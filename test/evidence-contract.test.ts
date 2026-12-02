@@ -73,3 +73,22 @@ test("the project's reset route from its specs: each spec's fixture module, read
   assert.equal(projectResetPath(["bench-tests/fresh-state.spec.ts", "other/a.spec.ts"], (f) => other[f] ?? null), null);
   assert.equal(projectResetPath(["nowhere.spec.ts"], read), null);
 });
+
+test("the scanner answers the reset route and the contract files together, so the recording names its contract runs (A12)", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const nodePath = await import("node:path");
+  const { workspaceContracts } = await import("../src/evidence/server/reset-route");
+  const repo = mkdtempSync(nodePath.join(tmpdir(), "peeps-contracts-"));
+  const tree: Record<string, string> = {
+    "e2e/fixtures.ts": 'import { test as base } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request }, use) => { await request.post("/api/bench/test-reset"); await use(); }, { auto: true }] });\n',
+    "e2e/a.spec.ts": 'import { test } from "./fixtures";\ntest("a", async ({ page }) => { await page.goto("/x"); });\n',
+    "e2e/contract.spec.ts": 'import { test } from "./fixtures";\ntest("reset", async ({ request }) => { await request.post("/api/bench/test-reset"); });\n',
+  };
+  for (const [file, text] of Object.entries(tree)) {
+    mkdirSync(nodePath.dirname(nodePath.join(repo, file)), { recursive: true });
+    writeFileSync(nodePath.join(repo, file), text);
+  }
+  const got = await workspaceContracts(repo, ["e2e/a.spec.ts", "e2e/contract.spec.ts"], { scanner: nodePath.join(__dirname, "../dist/reach.js") });
+  assert.deepEqual(got, { resetPath: "/api/bench/test-reset", contracts: ["e2e/contract.spec.ts"] });
+});

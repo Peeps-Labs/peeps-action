@@ -280,7 +280,7 @@ test("v3 footprints: each member's bound, isolation, producers and effects, and 
   const identity = { path: "tests/a.spec.ts", titlePath: ["a"], project: "chromium", repeat: 0 };
   const v3 = {
     bounds: new Map([["r1", { state: "verified" as const, routes: ["/c/:id", "/api/x"] }], ["r2", { state: "all_routes" as const, cause: "script" as const }]]),
-    isolation: new Map([["r1", [{ retry: 0, repeatEachIndex: 0, flags: ["reset_first" as const] }]]]),
+    isolation: new Map([["r1", [{ retry: 0, repeatEachIndex: 0, flags: ["reset_first" as const] }]], ["r2", [{ retry: 0, repeatEachIndex: 0, flags: [] }]]]),
     producers: new Map([["r1", ["file:app/api/x/route.ts"]], ["r2", []]]),
     effects: new Map([["r1", { writes: ["store:process:*"], reads: ["store:db"] }], ["r2", { writes: [], reads: [] }]]),
     inventory: [identity],
@@ -298,6 +298,9 @@ test("v3 footprints: each member's bound, isolation, producers and effects, and 
   assert.deepEqual(blob.members.find((m) => m.run === "r2")!.bound, { state: "all_routes", cause: "script" });
   assert.deepEqual(blob.inventory, [identityToken(key, identity)]);
   assert.deepEqual(blob.invocations, [{ runs: ["r1", "r2"], excess: [tokenOf(key, "route:/api/x")], servedUnexplained: false }]);
+  // A member with no isolation evidence is a part missing: version 2, never "none" (A12).
+  const missing = compose(key, { layers: ["browser", "server"], measured: ["code", "route"], members, codecVersion: 3, v3: { ...v3, isolation: new Map([["r1", v3.isolation.get("r1")!]]) } });
+  assert.ok(missing.kind === "footprints" && !("inventory" in missing));
   // It encodes as version 3 once the writer is 3; with the writer at 2 it is refused, so the job sends v2.
   assert.equal(encodePayload(blob, 3, 3)[4], 3);
   // Missing a part, or one member's effects: no v3 sections at all, never an empty one read as none.
@@ -338,7 +341,7 @@ test("attribution's verdict reaches the upload: with a v3 writer and every part,
     bounds: new Map([["r1", { state: "verified" as const, routes: ["/a"] }]]),
     producers: new Map([["r1", []]]),
     effects: new Map([["r1", { writes: [], reads: [] }]]),
-    isolation: new Map(),
+    isolation: new Map([["r1", [{ retry: 0, repeatEachIndex: 0, flags: [] }]]]),
     inventory: [],
     contracts: [],
     invocations: [{ runs: ["r1"], excess: [], servedUnexplained: true }],
