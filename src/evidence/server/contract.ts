@@ -10,6 +10,7 @@
 import path from "node:path/posix";
 import ts from "typescript";
 import type { InventoryIdentity } from "./bound-types";
+import { surfaceMeetsPath } from "../../reach/match";
 
 export interface SpecSource {
   /** Repository-relative, as the inventory names it. */
@@ -25,7 +26,8 @@ const parse = ({ file, text }: SpecSource) => ts.createSourceFile(file, text, ts
 function strings(source: ts.SourceFile): Map<string, string> {
   const out = new Map<string, string>();
   for (const statement of source.statements) {
-    if (!ts.isVariableStatement(statement)) continue;
+    // A `const` only: a `let` or `var` may be reassigned (Fable N6).
+    if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
     for (const d of statement.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer && ts.isStringLiteralLike(d.initializer)) out.set(d.name.text, d.initializer.text);
   }
   return out;
@@ -40,7 +42,8 @@ const ANY = "\u0000";
 function pathPart(target: string): string {
   const cut = target.search(/[?#]/);
   const bare = cut >= 0 ? target.slice(0, cut) : target;
-  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i.exec(bare);
+  // An origin, its scheme or host unknown too (`${proto}://${host}`): up to the first `/` after `://`.
+  const origin = /^[^/]*:\/\/[^/]*/.exec(bare);
   return origin ? bare.slice(origin[0].length) || "/" : bare;
 }
 
@@ -61,10 +64,12 @@ function requests(source: ts.SourceFile): Array<{ verb: string; address: string;
       return first.head.text + first.templateSpans.map((span) => (ts.isIdentifier(span.expression) && consts.has(span.expression.text) ? consts.get(span.expression.text)! : ANY) + span.literal.text).join("");
     return ANY;
   };
+  // An init Peeps can't read, or one spread from elsewhere with no method of its own, may be a POST (Fable N2).
   const methodOf = (options: ts.Expression | undefined): string => {
-    if (!options || !ts.isObjectLiteralExpression(options)) return "get";
+    if (!options) return "get";
+    if (!ts.isObjectLiteralExpression(options)) return "unknown";
     for (const p of options.properties) if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "method") return ts.isStringLiteralLike(p.initializer) ? p.initializer.text.toLowerCase() : "unknown";
-    return "get";
+    return options.properties.some((p) => ts.isSpreadAssignment(p)) ? "unknown" : "get";
   };
   const visit = (node: ts.Node, inFixture: boolean) => {
     if (ts.isCallExpression(node)) {
@@ -72,6 +77,12 @@ function requests(source: ts.SourceFile): Array<{ verb: string; address: string;
         const verb = node.expression.name.text;
         out.push({ verb: verb === "fetch" ? methodOf(node.arguments[1]) : verb, address: target(node.arguments[0]), inFixture });
       } else if (ts.isIdentifier(node.expression) && node.expression.text === "fetch") out.push({ verb: methodOf(node.arguments[1]), address: target(node.arguments[0]), inFixture });
+      // `request[verb](…)`: a request whose method Peeps can't read (Fable N3).
+      else if (ts.isElementAccessExpression(node.expression) && !ts.isStringLiteralLike(node.expression.argumentExpression)) out.push({ verb: "unknown", address: target(node.arguments[0]), inFixture });
+      else if (ts.isElementAccessExpression(node.expression) && ts.isStringLiteralLike(node.expression.argumentExpression) && REQUEST_VERBS.has(node.expression.argumentExpression.text)) {
+        const verb = node.expression.argumentExpression.text;
+        out.push({ verb: verb === "fetch" ? methodOf(node.arguments[1]) : verb, address: target(node.arguments[0]), inFixture });
+      }
     }
     const inner = inFixture || isExtend(node);
     ts.forEachChild(node, (child) => visit(child, inner));
@@ -96,23 +107,74 @@ export function totalResetPath(fixtures: SpecSource): string | null {
 }
 
 /**
- * Whether the fixture extension, after it hands the test over (`use(`), closes the browser
- * contexts and disposes the request contexts a test left open (FINAL §3.3 point 3): both a
- * `.close(` and a `.dispose(` call after the `use(` call. Anything else proves no teardown.
+ * Whether the fixture extension, after it hands the test over (`use(`), closes every browser
+ * context and disposes every request context a test left open (FINAL §3.3 point 3; Fable B3):
+ * a `.close()` on each element of an enumeration of contexts (`browser.contexts()`,
+ * `_allContexts()`), and a `.dispose()` on each element of an enumeration of request contexts
+ * (`request._contexts`), by `map`/`forEach` or `for … of`. Closing a fixture argument (`context`,
+ * `page`, `request`) closes only what Playwright closes anyway: it proves nothing.
  */
 export function teardownProven(fixtures: SpecSource): boolean {
   let proven = false;
   const inFixture = (node: ts.Node): void => {
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      // Locals' initialisers, to read what an enumeration names (`const open = …_allContexts`).
+      const inits = new Map<string, ts.Expression>();
+      const collect = (inner: ts.Node): void => {
+        if (ts.isVariableDeclaration(inner) && ts.isIdentifier(inner.name) && inner.initializer) inits.set(inner.name.text, inner.initializer);
+        ts.forEachChild(inner, collect);
+      };
+      collect(node);
+      const names = (expression: ts.Node, seen = new Set<string>()): string => {
+        let text = expression.getText();
+        const visitIds = (inner: ts.Node): void => {
+          if (ts.isIdentifier(inner) && inits.has(inner.text) && !seen.has(inner.text)) {
+            seen.add(inner.text);
+            text += ` ${names(inits.get(inner.text)!, seen)}`;
+          }
+          ts.forEachChild(inner, visitIds);
+        };
+        visitIds(expression);
+        return text;
+      };
+      const enumerates = (receiver: ts.Node, what: RegExp) => what.test(names(receiver));
+      // A call `m(x)` closing or disposing its own parameter, applied over `receiver` (map/forEach), or a for-of body.
+      const overEach = (fn: ts.Node, method: string): boolean => {
+        if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length === 0 || !ts.isIdentifier(fn.parameters[0]!.name)) return false;
+        const param = fn.parameters[0]!.name.text;
+        let found = false;
+        const walk = (inner: ts.Node): void => {
+          if (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression) && inner.expression.name.text === method && ts.isIdentifier(inner.expression.expression) && inner.expression.expression.text === param) found = true;
+          ts.forEachChild(inner, walk);
+        };
+        walk(fn);
+        return found;
+      };
       let used = false;
       let closes = false;
       let disposes = false;
+      const CONTEXTS = /contexts\(\)|_allContexts/;
+      const REQUESTS = /_contexts\b/;
       const walk = (inner: ts.Node): void => {
-        if (ts.isCallExpression(inner)) {
-          const callee = inner.expression;
-          if (ts.isIdentifier(callee) && callee.text === "use") used = true;
-          else if (used && ts.isPropertyAccessExpression(callee) && callee.name.text === "close") closes = true;
-          else if (used && ts.isPropertyAccessExpression(callee) && callee.name.text === "dispose") disposes = true;
+        if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression) && inner.expression.text === "use") used = true;
+        else if (used && ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression) && ["map", "forEach"].includes(inner.expression.name.text) && inner.arguments[0]) {
+          const receiver = inner.expression.expression;
+          if (overEach(inner.arguments[0], "close") && enumerates(receiver, CONTEXTS)) closes = true;
+          if (overEach(inner.arguments[0], "dispose") && enumerates(receiver, REQUESTS)) disposes = true;
+        } else if (used && ts.isForOfStatement(inner) && ts.isVariableDeclarationList(inner.initializer) && ts.isIdentifier(inner.initializer.declarations[0]!.name)) {
+          const loopVar = inner.initializer.declarations[0]!.name.text;
+          let callsClose = false;
+          let callsDispose = false;
+          const scan = (n: ts.Node): void => {
+            if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === loopVar) {
+              if (n.expression.name.text === "close") callsClose = true;
+              if (n.expression.name.text === "dispose") callsDispose = true;
+            }
+            ts.forEachChild(n, scan);
+          };
+          scan(inner.statement);
+          if (callsClose && enumerates(inner.expression, CONTEXTS)) closes = true;
+          if (callsDispose && enumerates(inner.expression, REQUESTS)) disposes = true;
         }
         ts.forEachChild(inner, walk);
       };
@@ -126,21 +188,74 @@ export function teardownProven(fixtures: SpecSource): boolean {
     if (isExtend(node)) node.arguments.forEach(inFixture);
     else ts.forEachChild(node, visit);
   };
-  visit(parse(fixtures));
+  visit(parseWithParents(fixtures));
   return proven;
 }
 
+const parseWithParents = ({ file, text }: SpecSource) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+
+/** Whether an address could reach a total-reset target: a literal path, or a route pattern (`:id`, `*`, `**`). */
+function couldReach(address: string, target: string): boolean {
+  if (!/[:*[]/.test(target)) return couldBe(address, target);
+  // A route pattern: a literal address is matched against it; one with an unknown part could be anything it holds.
+  const literal = literalPath(address);
+  return literal === null || surfaceMeetsPath(target, literal);
+}
+
+/** A path's first directory: the tree a spec and its helpers share. */
+const topOf = (file: string): string => (file.includes("/") ? file.slice(0, file.indexOf("/")) : "");
+
+/** A spec's relative imports, each a repository-relative module path candidate list. */
+function relativeImports(source: ts.SourceFile): string[] {
+  const out: string[] = [];
+  for (const statement of source.statements) {
+    const spec = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null;
+    if (spec && spec.startsWith(".") && !(ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly)) out.push(spec);
+  }
+  return out;
+}
+
 /**
- * The spec files whose own code POSTs to the reset route, sorted. A POST, or a request whose
- * method Peeps can't read, counts when its address could be the reset route: its unknown parts
- * (a substitution, a URL Peeps can't read) match anything, so `${X}` alone still could; one with
- * a literal part the reset path can't hold (`/api/lab/devices/${id}/release`) is an ordinary
- * request.
+ * The spec files whose own code, or a helper module they import, POSTs to a total-reset route,
+ * sorted. A POST, or a request whose method Peeps can't read, counts when its address could be
+ * one of the reset targets (the fixture's reset path, or any route proven a total reset): its
+ * unknown parts (a substitution, a URL Peeps can't read) match anything, so `${X}` alone still
+ * could; one with a literal part a reset path can't hold (`/api/lab/devices/${id}/release`) is an
+ * ordinary request. Relative imports within the specs' own tree are followed to a fixed point
+ * (a fixture's `.extend` is still not the spec's own code; a module outside the tree is the
+ * app's, not a test helper); with `read`, a helper Peeps can't read may hold a reset, so its
+ * spec counts (Fable N1, N4).
  */
-export function contractFiles(specs: readonly SpecSource[], resetPath: string | null): string[] {
-  if (resetPath === null) return [];
+export function contractFiles(specs: readonly SpecSource[], reset: string | null | readonly string[], read?: (file: string) => string | null): string[] {
+  const targets = reset === null ? [] : typeof reset === "string" ? [reset] : [...reset];
+  if (targets.length === 0) return [];
+  const reaches = (source: ts.SourceFile) => requests(source).some((r) => !r.inFixture && (r.verb === "post" || r.verb === "unknown") && targets.some((target) => couldReach(r.address, target)));
+  // Each helper module, by its file: whether it, or anything it imports, reaches a reset; null while being read.
+  const helpers = new Map<string, boolean | null>();
+  const helperReaches = (from: string, spec: string, root: string): boolean => {
+    if (!read) return false;
+    const base = path.normalize(path.join(path.dirname(from), spec));
+    // A helper lives in the specs' own tree; a module outside it (`../lib/…`) is the app's code, not a test helper.
+    if (topOf(base) !== root) return false;
+    for (const candidate of FIXTURE_EXTENSIONS.map((ext) => base + ext)) {
+      const known = helpers.get(candidate);
+      if (known !== undefined) return known === true;
+      const text = read(candidate);
+      if (text === null) continue;
+      helpers.set(candidate, null);
+      const source = parse({ file: candidate, text });
+      const found = reaches(source) || relativeImports(source).some((next) => helperReaches(candidate, next, root));
+      helpers.set(candidate, found);
+      return found;
+    }
+    // A relative module Peeps can't read may hold the reset call.
+    return true;
+  };
   return specs
-    .filter((spec) => requests(parse(spec)).some((r) => !r.inFixture && (r.verb === "post" || r.verb === "unknown") && couldBe(r.address, resetPath)))
+    .filter((spec) => {
+      const source = parse(spec);
+      return reaches(source) || relativeImports(source).some((next) => helperReaches(spec.file, next, topOf(spec.file)));
+    })
     .map((spec) => spec.file)
     .sort();
 }
@@ -176,8 +291,9 @@ export function projectResetPath(specs: readonly string[], read: (file: string) 
 
 /**
  * The project's fixture facts from its specs: the total-reset route (as `projectResetPath`),
- * and whether every fixture module the specs take `test` from proves its teardown. None found
- * proves nothing.
+ * and whether every spec takes `test` from a readable fixture module that proves its teardown.
+ * One that doesn't (a package's `test`, a module Peeps can't read) runs no teardown of ours, so
+ * none is proven; none found proves nothing.
  */
 export function projectFixtureFacts(specs: readonly string[], read: (file: string) => string | null): { resetPath: string | null; teardownProven: boolean } {
   const found = new Set<string | null>();
@@ -186,17 +302,27 @@ export function projectFixtureFacts(specs: readonly string[], read: (file: strin
   for (const spec of specs) {
     const text = read(spec);
     const module = text === null ? null : fixtureModuleOf({ file: spec, text });
-    if (module === null) continue;
+    // A spec whose `test` isn't a readable fixture module's runs no teardown of ours (Fable B1).
+    if (module === null) {
+      teardown = false;
+      continue;
+    }
     const base = path.normalize(path.join(path.dirname(spec), module));
+    let readable = false;
     for (const candidate of FIXTURE_EXTENSIONS.map((ext) => base + ext)) {
-      if (seen.has(candidate)) break;
+      if (seen.has(candidate)) {
+        readable = true;
+        break;
+      }
       const source = read(candidate);
       if (source === null) continue;
+      readable = true;
       seen.add(candidate);
       found.add(totalResetPath({ file: candidate, text: source }));
       if (!teardownProven({ file: candidate, text: source })) teardown = false;
       break;
     }
+    if (!readable) teardown = false;
   }
   found.delete(null);
   const resetPath = found.size === 1 ? [...found][0]! : null;

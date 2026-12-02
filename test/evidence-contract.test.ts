@@ -129,3 +129,53 @@ test("an address Peeps can't read could be the reset: a POST to an unknown url, 
   assert.deepEqual(contractFiles([spec("method.spec.ts", `await request.fetch("${RESET}", { method: verb() });`)], RESET), ["method.spec.ts"]);
   assert.deepEqual(contractFiles([spec("method-other.spec.ts", `await request.fetch("/api/orders", { method: verb() });`)], RESET), []);
 });
+
+// Fable B3: teardown is proven only by closing an enumeration of open contexts and disposing an
+// enumeration of request contexts; closing a fixture argument closes nothing the test opened.
+test("teardown is proven only over enumerations of open contexts and request contexts", async () => {
+  const { teardownProven } = await import("../src/evidence/server/contract");
+  const fx = (body: string) => ({ file: "f.ts", text: `import { test as base } from "@playwright/test";\nexport const test = base.extend({ fresh: [async ({ request, context, page, playwright, browser }, use) => { await request.post("${RESET}"); await use(); ${body} }, { auto: true }] });\n` });
+  assert.equal(teardownProven(fx(`await context.close(); await request.dispose();`)), false, "the fixture's own arguments");
+  assert.equal(teardownProven(fx(`await page.close(); await request.dispose();`)), false);
+  assert.equal(teardownProven(fx(`for (const c of browser.contexts()) await c.close(); const rs = (playwright.request as any)._contexts; await Promise.all([...rs].map((r) => r.dispose()));`)), true);
+  assert.equal(teardownProven(fx(`await Promise.all(browser.contexts().map((c) => c.close())); await other.dispose();`)), false, "dispose not over request contexts");
+  assert.equal(teardownProven(source("fixtures.ts")), true, "the bench's");
+});
+
+// Fable B1: a spec whose `test` doesn't come from a readable relative fixture module never runs the teardown.
+test("a spec that doesn't take the project's fixture leaves teardown unproven for the project", async () => {
+  const { projectFixtureFacts } = await import("../src/evidence/server/contract");
+  const files: Record<string, string> = {
+    "bench-tests/fixtures.ts": source("fixtures.ts").text,
+    "bench-tests/fresh-state.spec.ts": source("fresh-state.spec.ts").text,
+    "bench-tests/bare.spec.ts": `import { test } from "@playwright/test";\ntest("x", async () => {});\n`,
+    "bench-tests/lost.spec.ts": `import { test } from "./missing";\ntest("y", async () => {});\n`,
+  };
+  const read = (f: string) => files[f] ?? null;
+  assert.equal(projectFixtureFacts(["bench-tests/fresh-state.spec.ts"], read).teardownProven, true);
+  assert.deepEqual(projectFixtureFacts(["bench-tests/fresh-state.spec.ts", "bench-tests/bare.spec.ts"], read), { resetPath: RESET, teardownProven: false });
+  assert.equal(projectFixtureFacts(["bench-tests/fresh-state.spec.ts", "bench-tests/lost.spec.ts"], read).teardownProven, false);
+});
+
+// Fable N1-N6: the ways a real reset call slipped past the contract glob.
+test("contracts: a reset in an imported helper, a fetch whose init Peeps can't read, request[verb], an unknown-scheme origin, another total-reset route; let strings aren't constants", () => {
+  const spec = (name: string, body: string, head = "") => ({ file: name, text: `import { test } from "./fixtures";\n${head}test("x", async ({ request }) => { ${body} });\n` });
+  const helpers: Record<string, string> = {
+    "helpers.ts": `export async function reset(request: any) { await request.post("${RESET}"); }\n`,
+    "chain.ts": `export { reset } from "./helpers";\n`,
+    "orders.ts": `export async function order(request: any) { await request.post("/api/orders"); }\n`,
+    // The fixture module: its reset sits in the extension, not the spec's own code.
+    "fixtures.ts": source("fixtures.ts").text,
+  };
+  const read = (f: string) => helpers[f] ?? null;
+  assert.deepEqual(contractFiles([spec("h.spec.ts", "await reset(request);", `import { reset } from "./helpers";\n`)], RESET, read), ["h.spec.ts"], "an imported helper");
+  assert.deepEqual(contractFiles([spec("c.spec.ts", "await reset(request);", `import { reset } from "./chain";\n`)], RESET, read), ["c.spec.ts"], "through a re-export");
+  assert.deepEqual(contractFiles([spec("u.spec.ts", "await go(request);", `import { go } from "./missing";\n`)], RESET, read), ["u.spec.ts"], "a helper Peeps can't read");
+  assert.deepEqual(contractFiles([spec("o.spec.ts", "await order(request);", `import { order } from "./orders";\n`)], RESET, read), [], "a helper that can't reach the reset");
+  assert.deepEqual(contractFiles([spec("i.spec.ts", `const init = { method: "POST" }; await fetch("${RESET}", init);`)], RESET), ["i.spec.ts"], "fetch with an init variable");
+  assert.deepEqual(contractFiles([spec("s.spec.ts", `const base = {}; await request.fetch("${RESET}", { ...base });`)], RESET), ["s.spec.ts"], "a spread init with no method");
+  assert.deepEqual(contractFiles([spec("v.spec.ts", `const verb = pick(); await request[verb]("${RESET}");`)], RESET), ["v.spec.ts"], "request[verb]");
+  assert.deepEqual(contractFiles([spec("p.spec.ts", "const proto = 'http', host = 'h'; await request.post(`${proto}://${host}" + RESET + "`);")], RESET), ["p.spec.ts"], "an unknown-scheme origin");
+  assert.deepEqual(contractFiles([spec("seed.spec.ts", `await request.post("/api/admin/seed");`)], [RESET, "/api/admin/seed"]), ["seed.spec.ts"], "another total-reset route");
+  assert.deepEqual(contractFiles([spec("l.spec.ts", "await request.post(WHERE);", `let WHERE = "/api/orders";\n`)], RESET), ["l.spec.ts"], "a let is no constant");
+});
