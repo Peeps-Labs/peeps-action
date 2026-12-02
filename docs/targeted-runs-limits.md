@@ -73,8 +73,11 @@ the test in, or runs everything.
   - If that code reads a forwarded or host header, and the test sends one, the test can
     observe any page and always runs. A test that only inspects such a link stays bounded.
   - When the possible values pass 64, the test can observe any page and always runs.
-- **Precision, not safety.** A route that logs through a logger or Sentry counts as writing
-  to an external service, so changes to it narrow less than they could.
+- **Workspace packages.** State effects are read through relative imports and the `@/`, `~/`
+  and `#` aliases. A module imported by a workspace package name (`@acme/x`) is treated as an
+  outside package, so its effects aren't read and the route counts as touching every store.
+- **Precision, not safety.** A route that calls a logger or Sentry counts as possibly starting
+  background work, so changes to it narrow less than they could.
 
 
 
