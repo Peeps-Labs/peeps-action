@@ -100,13 +100,22 @@ the test in, or runs everything.
   code read by name, the fixture files, the projects' `baseURL` and extra headers, and the
   resolved workers and retries.
   - A job's harness doesn't include its matrix values: two legs of one job that differ only
-    in a matrix value read as the same harness. They are still two legs: the action reads the
-    job's matrix entry (a hash of it, never its values) into the leg, so one entry's retry never
-    stands in for another's.
-  - A job in a reusable workflow can't see its caller's matrix. Without a `leg-key` it runs
-    as version 2 (no verified selection for it); set `leg-key` in the called workflow, for
-    example to `toJSON(inputs)`, so each caller entry is its own leg. A matrix job whose
-    matrix doesn't reach the action (an older runner) runs as version 2 the same way.
+    in a matrix value read as the same harness. They are still two legs: the action puts a hash
+    of the job's matrix entry (its values, keys sorted) into the leg, so one entry's retry never
+    stands in for another's. Only the hash goes to Peeps; values with little entropy could be
+    guessed from it. A dynamic matrix whose entries change from run to run (timing-based file
+    splits, timestamps) is a new leg every time, so its base recording is never found.
+  - Jobs in a reusable (called) workflow, and every job on GitHub Enterprise Server, need a
+    `leg-key` for verified selection: the action can't see a caller's matrix, and Enterprise
+    Server doesn't say which workflow file defines the job. Without one they record at version
+    2. Set `leg-key` to something that differs for every caller entry, for example
+    `toJSON(inputs)` in the called workflow; it adds to the job's own matrix, never replaces it.
+    A matrix the action can't read runs as version 2 the same way.
+  - Leave the action's hidden `leg-matrix`, `leg-job-total` and `leg-workflow-ref` inputs unset:
+    the runner fills them, and a value of your own can merge legs that are distinct.
+  - A matrix entry over about 128 KiB as JSON (a `fromJSON` matrix carrying a long file list)
+    can't start the action's step: Linux caps one environment value there, and the runner passes
+    the entry as one. Keep large lists out of the matrix, or pass them another way.
   - Code that reads the environment whole or by a computed name (`parse(process.env)`, a
     spread, `process.env[name]`) is logged and binds nothing: a difference visible only
     through such a read isn't bound. A name read over a constant list (`NAMES.filter((n) =>
