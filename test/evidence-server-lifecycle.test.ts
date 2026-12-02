@@ -455,7 +455,8 @@ test("requestLog: a registered process with no log, or a log that doesn't parse,
   assert.equal(requestLog([1], new Map<number, unknown>([[1, { lines: "nope" }]])).state, "request_log_lost");
   assert.equal(requestLog([1], new Map<number, unknown>([[1, { ...ok, uncounted: ["http2"] }]])).state, "transport_uncounted");
   assert.equal(requestLog([1], new Map<number, unknown>([[1, { ...ok, overflow: true }]])).state, "request_log_lost");
-  assert.equal(requestLog([], new Map()).state, "ok");
+  // No registered process: the app ran without the preload, so nothing says what it served (review B5).
+  assert.equal(requestLog([], new Map()).state, "request_log_lost");
 });
 
 test("an upgrade (a WebSocket) is one line, with no status, ended when its socket closes", async () => {
