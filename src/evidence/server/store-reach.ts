@@ -193,6 +193,35 @@ function bindingNamesOf(name: ts.BindingName, out: string[] = []): string[] {
 const mergeSummary = (into: Summary, from: Summary): void => {
   for (const [store, access] of from.effects) add(into.effects, store, access);
 };
+/** Raw-SQL methods on a db client: a read only when their SQL is provably read-only (`readOnlySql`). */
+const SQL_METHODS = new Set(["query", "query-template", "$queryRaw", "$queryRawUnsafe", "unsafe", "raw"]);
+/** Functions a read-only SELECT may call, and the keywords that read like calls. */
+const READ_FUNCTIONS = new Set(["count", "sum", "min", "max", "avg", "coalesce", "lower", "upper", "length", "abs", "round", "greatest", "least", "cast", "nullif", "in", "exists", "any", "all", "not", "and", "or", "on", "from", "join", "where", "select", "as", "using", "values", "over", "filter"]);
+
+/**
+ * Whether raw SQL is provably read-only: one SELECT (a trailing `;` at most), no comment, no
+ * `INTO`, no row lock, and no function Peeps can't classify (`nextval`, `pg_advisory_lock`, a
+ * user function). Anything else may write (a `TRUNCATE`, a CTE that deletes).
+ */
+export function readOnlySql(sql: string): boolean {
+  if (/--|\/\*/.test(sql)) return false;
+  // String literals' contents aren't SQL.
+  const bare = sql.replace(/'(?:[^']|'')*'/g, "''").trim().replace(/;\s*$/, "").toLowerCase();
+  if (!/^select\b/.test(bare) || bare.includes(";")) return false;
+  if (/\binto\b|\bfor\s+(?:update|share|no\s+key\s+update|key\s+share)\b|\block\b/.test(bare)) return false;
+  for (const call of bare.matchAll(/([a-z_][a-z0-9_.]*)\s*\(/g)) if (!READ_FUNCTIONS.has(call[1]!)) return false;
+  return true;
+}
+
+/** The SQL text a call's argument or tagged template gives, its substitutions as parameters; null when Peeps can't read it. */
+function sqlOf(node: ts.Node | undefined): string | null {
+  if (!node) return null;
+  const text = unwrap(node as ts.Expression);
+  if (ts.isStringLiteralLike(text)) return text.text;
+  if (ts.isTemplateExpression(text)) return text.head.text + text.templateSpans.map((span, i) => `$${i + 1}${span.literal.text}`).join("");
+  return null;
+}
+
 const storeOfClient = (spec: string): string | null => CLIENT_SPECS.find(([pattern]) => pattern.test(spec))?.[1] ?? null;
 
 const unwrap = (node: ts.Expression): ts.Expression => {
@@ -869,8 +898,9 @@ class FunctionWalk {
     if (ts.isTaggedTemplateExpression(expression)) {
       const tag = this.callee(expression.tag);
       this.evaluate(expression.template);
-      if (tag.kind === "package" && storeOfClient(tag.spec)) this.clientAccess(storeOfClient(tag.spec)!, "query-template");
-      else if (tag.kind === "method") for (const v of tag.receiver) if (v.kind === "store" && !v.store.startsWith("store:process:")) this.clientAccess(v.store, "query-template");
+      const sql = sqlOf(expression.template);
+      if (tag.kind === "package" && storeOfClient(tag.spec)) this.clientAccess(storeOfClient(tag.spec)!, "query-template", sql);
+      else if (tag.kind === "method") for (const v of tag.receiver) if (v.kind === "store" && !v.store.startsWith("store:process:")) this.clientAccess(v.store, "query-template", sql);
       return [];
     }
     if (ts.isNewExpression(expression)) {
@@ -1189,9 +1219,14 @@ class FunctionWalk {
     return [];
   }
 
-  /** One call on a client: a read where the method says so, else a write. */
-  private clientAccess(store: string, method: string): void {
-    if (store === DB) add(this.effects, DB, DB_READS.has(method) || /^(?:get|mget|hget|hgetall|exists|ttl|scan|keys|find|findOne|aggregate|query)$/.test(method) ? ACCESS.reader : ACCESS.writer);
+  /**
+   * One call on a client: a read where the method says so, else a write. Raw SQL (`query`, a
+   * tagged `sql` template, `$queryRaw`) is a read only when its SQL is a literal Peeps proves
+   * read-only; SQL it can't read may write.
+   */
+  private clientAccess(store: string, method: string, sql: string | null = null): void {
+    if (store === DB && SQL_METHODS.has(method)) add(this.effects, DB, sql !== null && readOnlySql(sql) ? ACCESS.reader : ACCESS.writer);
+    else if (store === DB) add(this.effects, DB, DB_READS.has(method) || /^(?:get|mget|hget|hgetall|exists|ttl|scan|keys|find|findOne|aggregate)$/.test(method) ? ACCESS.reader : ACCESS.writer);
     else if (store === EXTERNAL) add(this.effects, EXTERNAL, READ_VERBS.has(method) ? ACCESS.reader : ACCESS.writer);
     else if (store === FS) add(this.effects, FS, FS_READS.has(method) ? ACCESS.reader : ACCESS.writer);
     else add(this.effects, store, ACCESS.writer);
@@ -1248,7 +1283,7 @@ class FunctionWalk {
     const clients = receiver.filter((v): v is Extract<Val, { kind: "store" }> => v.kind === "store" && !v.store.startsWith("store:process:"));
     if (clients.length > 0) {
       if (CLIENT_SELF.has(name)) return [...out, ...clients.map((c) => ({ ...c, path: [] }))];
-      for (const client of clients) this.clientAccess(client.store, name);
+      for (const client of clients) this.clientAccess(client.store, name, sqlOf(nodes[0]));
       return out;
     }
     if (receiver.length === 0 && out.length > 0) return out;
