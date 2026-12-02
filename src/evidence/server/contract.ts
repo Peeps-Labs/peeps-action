@@ -33,37 +33,33 @@ function strings(source: ts.SourceFile): Map<string, string> {
 
 const isExtend = (node: ts.Node): node is ts.CallExpression => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "extend";
 
-/** A request target as a path: a full URL's pathname, without its query; null when it isn't one. */
-function pathOf(target: string): string | null {
-  const bare = target.replace(/[?#].*$/, "");
-  if (bare.startsWith("/")) return bare;
-  try {
-    return new URL(bare).pathname;
-  } catch {
-    return null;
-  }
+/** Where a glob's literal text and its unknown parts (`*`, any characters, `/` included) alternate. */
+const ANY = "\u0000";
+
+/** A target's path part: the query and fragment dropped, a full URL's origin removed. */
+function pathPart(target: string): string {
+  const cut = target.search(/[?#]/);
+  const bare = cut >= 0 ? target.slice(0, cut) : target;
+  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i.exec(bare);
+  return origin ? bare.slice(origin[0].length) || "/" : bare;
 }
 
 /**
- * Every request call in source order: its verb, its path (null when Peeps can't read it: a
- * computed URL), and whether it sits inside a `.extend(` fixture. A template keeps its literal
- * tail (`${BASE}/api/x` is `/api/x`); `fetch(url, { method })` is a request of that method.
+ * Every request call in source order: its verb, its address as a glob (literal text, module
+ * const strings resolved, any other part unknown), and whether it sits inside a `.extend(`
+ * fixture. `fetch(url, { method })` is a request of that method; one Peeps can't read is
+ * `unknown`.
  */
-function requests(source: ts.SourceFile): Array<{ verb: string; path: string | null; inFixture: boolean }> {
+function requests(source: ts.SourceFile): Array<{ verb: string; address: string; inFixture: boolean }> {
   const consts = strings(source);
-  const out: Array<{ verb: string; path: string | null; inFixture: boolean }> = [];
-  const target = (first: ts.Expression | undefined): string | null => {
-    if (!first) return null;
-    if (ts.isStringLiteralLike(first)) return pathOf(first.text);
-    if (ts.isIdentifier(first)) {
-      const text = consts.get(first.text);
-      return text === undefined ? null : pathOf(text);
-    }
-    if (ts.isTemplateExpression(first)) {
-      const tail = first.templateSpans[first.templateSpans.length - 1]!.literal.text;
-      return first.templateSpans.every((span, i) => i === first.templateSpans.length - 1 || span.literal.text === "") && first.head.text === "" && tail.startsWith("/") ? pathOf(tail) : null;
-    }
-    return null;
+  const out: Array<{ verb: string; address: string; inFixture: boolean }> = [];
+  const target = (first: ts.Expression | undefined): string => {
+    if (!first) return ANY;
+    if (ts.isStringLiteralLike(first)) return first.text;
+    if (ts.isIdentifier(first)) return consts.get(first.text) ?? ANY;
+    if (ts.isTemplateExpression(first))
+      return first.head.text + first.templateSpans.map((span) => (ts.isIdentifier(span.expression) && consts.has(span.expression.text) ? consts.get(span.expression.text)! : ANY) + span.literal.text).join("");
+    return ANY;
   };
   const methodOf = (options: ts.Expression | undefined): string => {
     if (!options || !ts.isObjectLiteralExpression(options)) return "get";
@@ -74,8 +70,8 @@ function requests(source: ts.SourceFile): Array<{ verb: string; path: string | n
     if (ts.isCallExpression(node)) {
       if (ts.isPropertyAccessExpression(node.expression) && REQUEST_VERBS.has(node.expression.name.text)) {
         const verb = node.expression.name.text;
-        out.push({ verb: verb === "fetch" ? methodOf(node.arguments[1]) : verb, path: target(node.arguments[0]), inFixture });
-      } else if (ts.isIdentifier(node.expression) && node.expression.text === "fetch") out.push({ verb: methodOf(node.arguments[1]), path: target(node.arguments[0]), inFixture });
+        out.push({ verb: verb === "fetch" ? methodOf(node.arguments[1]) : verb, address: target(node.arguments[0]), inFixture });
+      } else if (ts.isIdentifier(node.expression) && node.expression.text === "fetch") out.push({ verb: methodOf(node.arguments[1]), address: target(node.arguments[0]), inFixture });
     }
     const inner = inFixture || isExtend(node);
     ts.forEachChild(node, (child) => visit(child, inner));
@@ -84,9 +80,19 @@ function requests(source: ts.SourceFile): Array<{ verb: string; path: string | n
   return out;
 }
 
+/** The literal path an address names, or null when any part of it is unknown. */
+const literalPath = (address: string): string | null => (address.includes(ANY) ? null : pathPart(address));
+
+/** Whether an address could be this path: its unknown parts match any characters, `/` included. */
+function couldBe(address: string, path: string): boolean {
+  const pattern = pathPart(address).split(ANY).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*");
+  return new RegExp(`^${pattern}$`).test(path);
+}
+
 /** The project's total-reset route: the first POST made inside its fixture extension, or null. */
 export function totalResetPath(fixtures: SpecSource): string | null {
-  return requests(parse(fixtures)).find((r) => r.inFixture && r.verb === "post")?.path ?? null;
+  const reset = requests(parse(fixtures)).find((r) => r.inFixture && r.verb === "post");
+  return reset ? literalPath(reset.address) : null;
 }
 
 /**
@@ -125,14 +131,16 @@ export function teardownProven(fixtures: SpecSource): boolean {
 }
 
 /**
- * The spec files whose own code POSTs to the reset route, sorted. A POST (or a request of a
- * method Peeps can't read) whose path Peeps can't read may be that call: the file counts
- * (more contracts only keep edges).
+ * The spec files whose own code POSTs to the reset route, sorted. A POST, or a request whose
+ * method Peeps can't read, counts when its address could be the reset route: its unknown parts
+ * (a substitution, a URL Peeps can't read) match anything, so `${X}` alone still could; one with
+ * a literal part the reset path can't hold (`/api/lab/devices/${id}/release`) is an ordinary
+ * request.
  */
 export function contractFiles(specs: readonly SpecSource[], resetPath: string | null): string[] {
   if (resetPath === null) return [];
   return specs
-    .filter((spec) => requests(parse(spec)).some((r) => !r.inFixture && (r.verb === "post" || r.verb === "unknown") && (r.path === null || r.path === resetPath)))
+    .filter((spec) => requests(parse(spec)).some((r) => !r.inFixture && (r.verb === "post" || r.verb === "unknown") && couldBe(r.address, resetPath)))
     .map((spec) => spec.file)
     .sort();
 }
