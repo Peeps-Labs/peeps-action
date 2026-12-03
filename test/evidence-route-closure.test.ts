@@ -299,6 +299,15 @@ test("a request or navigation to a path no route or public file serves is an edg
   assert.deepEqual(route(withError, "route:/api/items").navigates, ["route:/_error"]);
   assert.deepEqual(route(withError, "route:/_error").consumers, ["route:/api/items"]);
   assert.deepEqual(route(withError, "route:/api/items").flags, []);
+  // A `/_next/data/<buildId>/<path>.json` request runs the page's data handler (Pages Router getServerSideProps/getStaticProps):
+  // it is a request to that page, `index.json` the root; one whose page can't be read is opaque. Other `/_next/*` is Next's own.
+  const data = withRequests(build(appNotFound), { paths: ["/_next/data/abc123/sso.json", "/_next/data/*+/w.json", "/_next/data/*+/index.json", "/_next/static/chunks/x.js"], navigations: [], opaque: false });
+  assert.deepEqual(route(data, "route:/sso").consumers, ["route:/api/items"]);
+  assert.deepEqual(route(data, "route:/w").consumers, ["route:/api/items"]);
+  assert.deepEqual(route(data, "route:/_not-found").consumers, ["route:/api/items"], "no root page: its data request is a 404");
+  assert.deepEqual(route(data, "route:/api/items").flags, []);
+  assert.deepEqual(route(withRequests(build(), { paths: ["/_next/data/*+"], navigations: [], opaque: false }), "route:/api/items").flags, ["opaque_dispatch"], "a data request whose page isn't read");
+  assert.deepEqual(route(withRequests(build(), { paths: ["/_next/data/abc123/sso"], navigations: [], opaque: false }), "route:/api/items").flags, ["opaque_dispatch"], "not .json: not the shape");
 });
 
 
