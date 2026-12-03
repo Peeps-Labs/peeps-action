@@ -601,6 +601,28 @@ test("allowlist, B3: the key's name must fit its keys (String over Symbols names
   total({ ...log, ...at(`import { logger } from "@/lib/log";\nexport async function POST() {\n  logger!.info(resetProcessState());\n  return Response.json({ ok: true });\n}\n`) });
 });
 
+// Fable re-check B5: the B3 family's two open shapes.
+test("allowlist, B5: a Symbol-key loop over string-keyed fills visits none, and a destructured parameter that binds the prefix name shadows it", () => {
+  // 1. `Object.getOwnPropertySymbols` (or `Symbol.keyFor`) over a registry filled as `slots[PREFIX + name]`: the reset visits no slot, answers 200.
+  const strings = (loop: string) => ({ "lib/process-state.ts": `const PREFIX = "peeps-bench.";\nconst slots = globalThis as unknown as Record<PropertyKey, unknown>;\nexport function processState<T>(name: string, create: () => T): T { return (slots[PREFIX + name] ??= create()) as T; }\nexport function resetProcessState(): string[] {\n${loop}\n  return [];\n}\n` });
+  assert.match(notTotal("getOwnPropertySymbols over string fills", strings(`  for (const key of Object.getOwnPropertySymbols(slots)) {\n    const name = Symbol.keyFor(key);\n    if (!name?.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }`)), /Symbol/);
+  notTotal("getOwnPropertySymbols over string fills, no filter", strings(`  for (const key of Object.getOwnPropertySymbols(slots)) delete slots[key];`));
+  // Reflect.ownKeys sees both kinds of key: total over string fills, as over Symbol fills.
+  const reflect = routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...strings(`  for (const key of Reflect.ownKeys(slots)) {\n    const name = String(key);\n    if (!name.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }`) }))[0]!;
+  assert.equal(reflect.totalReset, true, reflect.notTotal);
+  // 2. A parameter that binds `PREFIX` by destructuring (`{ PREFIX }`, `[PREFIX]`, with a default) shadows the module's constant.
+  const shadow = (params: string) => ({ "lib/process-state.ts": `const PREFIX = "peeps-bench.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function processState<T>(name: string, create: () => T): T { return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\nexport function resetProcessState(${params}): string[] {\n  for (const key of Object.getOwnPropertySymbols(slots)) {\n    const name = Symbol.keyFor(key);\n    if (!name?.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }\n  return [];\n}\n` });
+  const at = (body: string) => ({ "app/api/bench/test-reset/route.ts": `import { resetProcessState } from "@/lib/process-state";\n${body}` });
+  assert.match(notTotal("{ PREFIX }", { ...shadow("{ PREFIX }: { PREFIX: string }"), ...at(`export async function POST() { return Response.json({ cleared: resetProcessState({ PREFIX: "peeps-bench.counters." }) }); }\n`) }), /PREFIX/);
+  notTotal("{ PREFIX = \"x\" }", { ...shadow(`{ PREFIX = "peeps-bench.counters." }: { PREFIX?: string } = {}`), ...at(`export async function POST() { return Response.json({ cleared: resetProcessState() }); }\n`) });
+  notTotal("[PREFIX]", { ...shadow("[PREFIX]: [string]"), ...at(`export async function POST() { return Response.json({ cleared: resetProcessState(["peeps-bench.counters."]) }); }\n`) });
+  notTotal("{ scope: PREFIX }", { ...shadow("{ scope: PREFIX }: { scope: string }"), ...at(`export async function POST() { return Response.json({ cleared: resetProcessState({ scope: "peeps-bench.counters." }) }); }\n`) });
+  notTotal("PREFIX = default", { ...shadow(`PREFIX = "peeps-bench.counters."`), ...at(`export async function POST() { return Response.json({ cleared: resetProcessState() }); }\n`) });
+  // A parameter that binds another name leaves the constant alone.
+  const other = routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...shadow("{ dryRun }: { dryRun?: boolean } = {}"), ...at(`export async function POST() { return Response.json({ cleared: resetProcessState({}) }); }\n`) }))[0]!;
+  assert.equal(other.totalReset, true, other.notTotal);
+});
+
 // Fable final review (non-blocking 6): a listed file the tree can't read proves nothing about process state.
 test("a listed file the program can't read keeps the reset from being total, and the reason names it", () => {
   const tree = sourceTree(BENCH);

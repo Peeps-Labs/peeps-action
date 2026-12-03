@@ -30,7 +30,7 @@
 import path from "node:path/posix";
 import ts from "typescript";
 import { addressOf, fetchedPath, foreignHost, requestsIn } from "../reach/adapters/fetch";
-import { dataRoutePage, nextEntry } from "../reach/adapters/next";
+import { dataRoutePage, isMetadataFile, nextEntry } from "../reach/adapters/next";
 import { surfaceMeetsFetched } from "../reach/match";
 import { Resolver } from "../reach/text-graph";
 import type { AllRoutesCause, TestBound } from "../evidence/server/bound-types";
@@ -510,7 +510,8 @@ export function appGraph(input: TestBoundInput, producers?: Producers): RouteEdg
   const routes: RouteEdges[] = [];
   for (const file of input.files) {
     // App Router entries by name; every Pages Router module that is a route (review A5-9).
-    if (!ENTRY.test(path.basename(file)) && !(pagesDir(file) && /\.[cm]?[jt]sx?$/.test(file))) continue;
+    // App Router entries by name, metadata routes (robots, sitemap, icons; Fable re-check B4) included; every Pages Router module that is a route (review A5-9).
+    if (!ENTRY.test(path.basename(file)) && !isMetadataFile(path.basename(file)) && !(pagesDir(file) && /\.[cm]?[jt]sx?$/.test(file))) continue;
     // Bound by the URL a `%5F` folder serves (`/_bench`), the form its route record has (I6).
     const pattern = nextEntry(file, input.appRoots)?.replace(/%5F/gi, "_") ?? null;
     if (pattern === null) continue;
@@ -1556,6 +1557,10 @@ export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArr
   // The record Next answers a path no route serves with, as route-closure records it: the App Router's `/_not-found`
   // (always built when `app/` exists), else a Pages `/404` page, else `/_error`; none, the literal path (no record: unbounded).
   const notFound = notFoundRecordOf(input.files, input.appRoots);
+  // The mapping may replace only a path the source graph is complete for (Fable re-check B4): a metadata file under an app
+  // root the conventions can't place means a route the graph lacks, so every unmatched path keeps its literal form.
+  const metadataUnplaced = input.files.some((f) => input.appRoots.some((root) => (root === "" || f.startsWith(`${root}/`)) && /(?:^|\/)(?:src\/)?app\//.test(root === "" ? f : f.slice(root.length + 1))) && isMetadataFile(path.basename(f)) && nextEntry(f, input.appRoots) === null);
+  const hasExtension = (p: string) => /\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf("/") + 1));
   const shared = setupSeeds(ctx, input.globalSetups ?? []);
   if (input.hooksUnread) shared.causes.add("address");
   // A host header the config sets (`use.extraHTTPHeaders`) is sent by every test.
@@ -1585,8 +1590,9 @@ export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArr
         // A document the test opens that no route serves, unless a public file: what answered it is unknown (review A5-9).
         // An app edge to nowhere is a 404 the app renders, or a prefix variant (`/*+/x`) no route has.
         if (seeded && browser && !publicPaths.has(p)) unresolved = true;
-        // A 404 the app renders is the not-found record's (when the app has one); a public file or Next's own path is itself.
-        if (!p.startsWith("/*+")) bound.add(notFound === null || publicPaths.has(p) || p.startsWith("/_next/") ? p : notFound);
+        // A 404 the app renders is the not-found record's (when the app has one); a public file, Next's own path, or a path
+        // with a file extension (a generated sitemap entry the graph can't place) is itself: unbounded on the server, never a cut.
+        if (!p.startsWith("/*+")) bound.add(notFound === null || metadataUnplaced || publicPaths.has(p) || p.startsWith("/_next/") || hasExtension(p) ? p : notFound);
       }
       for (const r of hit) {
         bound.add(r.pattern);
