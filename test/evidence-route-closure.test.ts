@@ -308,6 +308,12 @@ test("a request or navigation to a path no route or public file serves is an edg
   assert.deepEqual(route(data, "route:/api/items").flags, []);
   assert.deepEqual(route(withRequests(build(), { paths: ["/_next/data/*+"], navigations: [], opaque: false }), "route:/api/items").flags, ["opaque_dispatch"], "a data request whose page isn't read");
   assert.deepEqual(route(withRequests(build(), { paths: ["/_next/data/abc123/sso"], navigations: [], opaque: false }), "route:/api/items").flags, ["opaque_dispatch"], "not .json: not the shape");
+  // Fable re-check B4: a dangling path whose last segment has a file extension may be a metadata route the records lack (a
+  // sitemap's generated `/sitemap/0.xml`): not a 404 to assume, so the route is opaque even with a not-found record.
+  const ext = withRequests(build(appNotFound), { paths: ["/sitemap/0.xml"], navigations: ["/report.csv"], opaque: false });
+  assert.deepEqual(route(ext, "route:/api/items").flags, ["opaque_dispatch"]);
+  assert.deepEqual(route(ext, "route:/_not-found").consumers, []);
+  assert.deepEqual(route(ext, "route:/api/items").navigates, []);
 });
 
 
