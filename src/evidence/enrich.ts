@@ -95,7 +95,10 @@ export function enrichNextDir(
   repoRoot: string,
   suite?: { config: string | null; specs: string[]; globalSetups: string[] },
   walkFiles?: () => string[],
+  /** The app's own hosts (`host[:port]`, `hostsOf`): a literal request to one is a request to this app (review Fable final, non-blocking 5). */
+  ownHosts?: readonly string[],
 ): Enrichment {
+  const own = new Set(ownHosts ?? []);
   const started = Date.now();
   // One walk of the repository for the consumers and the suite (review Fable A2 #10).
   let listed: string[] | undefined;
@@ -165,9 +168,9 @@ export function enrichNextDir(
       if (text === null) got = { paths: [], opaque: true };
       else {
         try {
-          const requests = requestsIn(source, text, importedClients(source, text), (address) => tracedPaths(source, address));
+          const requests = requestsIn(source, text, importedClients(source, text), (address) => tracedPaths(source, address), own);
           // Navigations by the test bound's reader, the one reader of them; a rewrite is a request (review sol P1, Opus B2).
-          const nav = navigationsIn(source, text, producersNow());
+          const nav = navigationsIn(source, text, producersNow(), own);
           got = { paths: [...new Set([...requests.paths, ...nav.rewrites])].sort(), navigations: nav.navigations, relative: nav.relative, opaque: requests.opaque || nav.opaque };
         } catch {
           // A source the parser can't take could request anything.

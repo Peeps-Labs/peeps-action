@@ -967,7 +967,12 @@ export class StoreProgram {
     for (const file of files ?? []) {
       if ("why" in out) break;
       if (!CODE_FILE.test(file) || /(?:^|\/)node_modules\//.test(file) || TEST_FILE.test(file)) continue;
-      const text = this.tree.read(file) ?? "";
+      // A listed file that can't be read proves nothing about process state (review Fable final, non-blocking 6).
+      const text = this.tree.read(file);
+      if (text === null) {
+        out = { why: `${file} can't be read` };
+        break;
+      }
       if (!/\bglobal(?:This)?\b/.test(text)) continue;
       const module = this.module(file);
       if (!module) {
@@ -1773,10 +1778,15 @@ class FunctionWalk {
       const decl = callee.module.decls.get(callee.name);
       // A module-level value (a store it holds, a client): what its initialiser gives.
       if (decl && !this.program.functionNode(decl) && !ts.isClassDeclaration(decl)) return this.bindingUse(callee);
-      // A module function handed on, not called here: it may run at any time, with anything.
+      // A module function handed on, not called here: it may run at any time, with anything, and
+      // never at load, however the module hands it on (`export default handler`, `export const GET =
+      // wrap(handler)`): its body is per call, not initialization (review Fable final B1).
       const outer = this.awaited;
+      const init = this.moduleInit;
       this.awaited = true;
+      this.moduleInit = false;
       this.apply(callee, [], []);
+      this.moduleInit = init;
       this.awaited = outer;
     } else if (callee.kind === "package") this.packageUse(callee, false);
     return [];

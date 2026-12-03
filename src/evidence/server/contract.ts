@@ -312,6 +312,10 @@ export function resetAnswerBlind(fixtures: SpecSource): boolean {
       // A statement reached first (`if (cleared.length)`, a call's own statement): it reaches more than text.
       // A conditional inside the description only picks its text.
       if (ts.isStatement(p)) return false;
+      // A call on the way to the description (`assertClean(cleared)`, `${expect(cleared).toBe(0)}`) can reach a
+      // verdict; only text formatting of the value itself is text (review Fable final, non-blocking 3).
+      if (ts.isCallExpression(p) && !formatsText(p, n)) return false;
+      if (ts.isTaggedTemplateExpression(p) || ts.isNewExpression(p) || ts.isAwaitExpression(p)) return false;
     }
     return false;
   };
@@ -341,6 +345,17 @@ export function resetAnswerBlind(fixtures: SpecSource): boolean {
     for (const name of names) if (!references(name).every(onlyDescribes)) return false;
   }
   return true;
+}
+
+/**
+ * A call that only formats `value` as text: `String(value)`, or `value.join(", ")`, `.toString()`, `.slice(…)`,
+ * `.sort()` with literal arguments. Any other call (`assertClean(value)`, `expect(value)`) may reach a verdict.
+ */
+function formatsText(call: ts.CallExpression, value: ts.Node): boolean {
+  const literalArgs = call.arguments.every((a) => ts.isStringLiteralLike(a) || ts.isNumericLiteral(a));
+  if (ts.isIdentifier(call.expression) && call.expression.text === "String") return call.arguments.length === 1 && call.arguments[0] === value;
+  const callee = call.expression;
+  return ts.isPropertyAccessExpression(callee) && callee === value && ["join", "toString", "slice", "sort"].includes(callee.name.text) && literalArgs;
 }
 
 /** Whether an address could reach a total-reset target: a literal path, or a route pattern (`:id`, `*`, `**`). */
