@@ -66,8 +66,8 @@ export interface Convention {
   isGlobalFile?(file: string): boolean;
   /** Reaching a symbol here can reach everything. */
   isGlobalSymbol?(file: string): boolean;
-  /** The surface a file is by its path alone, present or deleted. */
-  fileSurface?(file: string): string | null;
+  /** The surface(s) a file is by its path alone, present or deleted: one, several (a sitemap serves `/sitemap.xml` or `/sitemap/<id>.xml`), or none. */
+  fileSurface?(file: string): string | readonly string[] | null;
   /** What a change took away named a route no surface of the new tree can recover. */
   removesRoute?(removed: string[], added: string[]): boolean;
   /** Any node of a symbol. True when it has read that node whole. */
