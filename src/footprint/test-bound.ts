@@ -1512,6 +1512,25 @@ function publicPathsOf(input: TestBoundInput): Set<string> {
   return out;
 }
 
+/**
+ * A metadata file under an app root's `app/` (not in a `_private` or intercepting `(.)` segment, which Next never
+ * serves; robots, manifest and favicon at the app root only, as Next reads them) that the conventions can't place:
+ * a route the source graph lacks (Fable check 3).
+ */
+function metadataFileUnplaced(file: string, appRoots: string[]): boolean {
+  const name = path.basename(file);
+  if (!isMetadataFile(name)) return false;
+  return appRoots.some((root) => {
+    const rest = root === "" ? file : file.startsWith(`${root}/`) ? file.slice(root.length + 1) : null;
+    const under = rest === null ? null : /^(?:src\/)?app\/(.*)$/.exec(rest);
+    if (!under) return false;
+    const segments = under[1]!.split("/").slice(0, -1);
+    if (segments.some((part) => part.startsWith("_") || /^\(\.+\)/.test(part))) return false;
+    if (/^(?:robots|manifest|favicon)\b/.test(name) && segments.length > 0) return false;
+    return nextEntry(file, appRoots) === null;
+  });
+}
+
 /** The not-found record's route under the app roots: `/_not-found` with any `app/` file, else a Pages `/404` page, else `/_error`, else null. */
 function notFoundRecordOf(files: readonly string[], appRoots: readonly string[]): string | null {
   const under = (re: RegExp) => appRoots.some((root) => files.some((f) => re.test(root === "" ? f : f.startsWith(`${root}/`) ? f.slice(root.length + 1) : "")));
@@ -1559,7 +1578,7 @@ export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArr
   const notFound = notFoundRecordOf(input.files, input.appRoots);
   // The mapping may replace only a path the source graph is complete for (Fable re-check B4): a metadata file under an app
   // root the conventions can't place means a route the graph lacks, so every unmatched path keeps its literal form.
-  const metadataUnplaced = input.files.some((f) => input.appRoots.some((root) => (root === "" || f.startsWith(`${root}/`)) && /(?:^|\/)(?:src\/)?app\//.test(root === "" ? f : f.slice(root.length + 1))) && isMetadataFile(path.basename(f)) && nextEntry(f, input.appRoots) === null);
+  const metadataUnplaced = input.files.some((f) => metadataFileUnplaced(f, input.appRoots));
   const hasExtension = (p: string) => /\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf("/") + 1));
   const shared = setupSeeds(ctx, input.globalSetups ?? []);
   if (input.hooksUnread) shared.causes.add("address");

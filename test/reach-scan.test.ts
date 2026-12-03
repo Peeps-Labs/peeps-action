@@ -191,6 +191,55 @@ test("a route's file not known to Next's conventions has no entry", () => {
   global(run(tree, [lineChange("app/(.)photo/page.tsx", 1)]), "no_entry");
 });
 
+// Fable re-check 2, B6: metadata files Next injects into every page's <head> under their segment (icons, social images,
+// the manifest, favicon) reach the segment's layout surface on the reach path, never their own URL; robots and a plain
+// sitemap are their URL; a sitemap with generateSitemaps serves /sitemap/<id>.xml. A deleted file takes the surface
+// directly: a bounded ["/**"], which meets every footprint.
+test("B6: head-injected metadata files reach their segment's layout surface; robots and sitemap their URL; a generateSitemaps sitemap /sitemap/*", () => {
+  const tree: Record<string, string> = {
+    ...NEXT,
+    "lib/site.ts": 'export const SITE = "https://x.test";\n',
+    "components/Hero.tsx": "export function Hero() { return null; }\n",
+    "app/layout.tsx": "export default function L({ children }: any) { return children; }\n",
+    "app/page.tsx": 'import { SITE } from "../lib/site";\nexport default function Home() { return <a href={SITE}>home</a>; }\n',
+    "app/blog/page.tsx": "export default function Blog() { return null; }\n",
+    "app/blog/[slug]/page.tsx": "export default function Post() { return null; }\n",
+    "app/opengraph-image.tsx": 'import { Hero } from "../components/Hero";\nexport default function Image() { return <Hero />; }\n',
+    "app/blog/opengraph-image.tsx": "export default function Image() { return null; }\n",
+    "app/icon.tsx": "export default function Icon() { return null; }\n",
+    "app/favicon.ico": "ico-bytes",
+    "app/manifest.ts": 'export default function manifest() { return { name: "x" }; }\n',
+    "app/robots.ts": 'import { SITE } from "../lib/site";\nexport default function robots() { return { sitemap: SITE + "/sitemap.xml" }; }\n',
+    "app/sitemap.ts": "export async function generateSitemaps() { return [{ id: 0 }, { id: 1 }]; }\nexport default function sitemap({ id }: { id: number }) { return []; }\n",
+    "app/products/sitemap.ts": "export default function sitemap() { return []; }\n",
+  };
+  const without = (file: string) => Object.fromEntries(Object.entries(tree).filter(([f]) => f !== file));
+  const deleted = (file: string): FileChange => ({ path: file, status: "deleted", binary: false, hunks: [] });
+  const added = (file: string): FileChange => ({ path: file, status: "added", binary: false, hunks: [{ newStart: 1, newCount: 1, removed: [], added: [tree[file]!.split("\n")[0]!] }] });
+  const binary = (file: string): FileChange => ({ path: file, status: "modified", binary: true, hunks: [] });
+  bounded(run(tree, [editAt(tree, "app/robots.ts", "sitemap:")]), ["/robots.txt"]);
+  bounded(run(tree, [editAt(tree, "lib/site.ts", "SITE")]), ["/", "/robots.txt"]);
+  bounded(run(tree, [editAt(tree, "app/sitemap.ts", "export default")]), ["/sitemap/*"]);
+  bounded(run(tree, [editAt(tree, "app/products/sitemap.ts", "export default")]), ["/products/sitemap.xml"]);
+  // Injected into every page under the root: everything, as before the metadata entries.
+  global(run(tree, [editAt(tree, "app/manifest.ts", "export default")]), "global_surface");
+  global(run(tree, [editAt(tree, "app/opengraph-image.tsx", "export default")]), "global_surface");
+  global(run(tree, [editAt(tree, "components/Hero.tsx", "Hero")]), "global_surface");
+  global(run(tree, [editAt(tree, "app/icon.tsx", "export default")]), "global_surface");
+  global(run(tree, [binary("app/favicon.ico")]));
+  global(run(tree, [added("app/icon.tsx")]), "global_surface");
+  // Under a segment: that segment's pages (`/blog/hello` included), narrower than before and sound.
+  bounded(run(tree, [editAt(tree, "app/blog/opengraph-image.tsx", "export default")]), ["/blog/**"]);
+  // A deleted file takes the surface directly: bounded, and `/**` meets every footprint.
+  bounded(run(without("app/opengraph-image.tsx"), [deleted("app/opengraph-image.tsx")]), ["/**"]);
+  bounded(run(without("app/manifest.ts"), [deleted("app/manifest.ts")]), ["/**"]);
+  bounded(run(without("app/blog/opengraph-image.tsx"), [deleted("app/blog/opengraph-image.tsx")]), ["/blog/**"]);
+  bounded(run(without("app/robots.ts"), [deleted("app/robots.ts")]), ["/robots.txt"]);
+  // A deleted sitemap can't be read for generateSitemaps: neither /sitemap.xml nor /sitemap/* is safe alone, so everything, as before.
+  global(run(without("app/sitemap.ts"), [deleted("app/sitemap.ts")]), "deleted_file");
+  global(run(without("app/products/sitemap.ts"), [deleted("app/products/sitemap.ts")]), "deleted_file");
+});
+
 test("app/ without Next isn't a Next app: a plain file in it has no entry", () => {
   const tree = { "package.json": "{}\n", "app/page.js": "module.exports = function p() {};\n" };
   global(run(tree, [lineChange("app/page.js", 1)]), "no_entry");
