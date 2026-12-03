@@ -79,6 +79,9 @@ function patternOf(file: string): string | null {
   return literal === null ? null : literal.replace(/%5F/g, "_");
 }
 
+/** Whether a path's last segment carries a file extension (`/sitemap/0.xml`, `/report.csv`). */
+const hasExtension = (p: string): boolean => /\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf("/") + 1));
+
 function json(read: BuildInput["read"], file: string): { value: unknown; unreadable: boolean } {
   const text = read(file);
   if (text === null) return { value: undefined, unreadable: false };
@@ -390,7 +393,9 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     const hit = targets(p);
     if (hit.length > 0) for (const target of hit) edge(target);
     else if (!served(p)) {
-      if (notFound !== null) edge(notFound);
+      // A last segment with a file extension may be a metadata route the records lack (a sitemap's generated
+      // `/sitemap/0.xml`): no 404 to assume, so opaque (Fable re-check B4).
+      if (notFound !== null && !hasExtension(p)) edge(notFound);
       else opaque.add(id);
     }
   };
