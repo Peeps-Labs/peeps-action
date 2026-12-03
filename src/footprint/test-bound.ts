@@ -30,7 +30,7 @@
 import path from "node:path/posix";
 import ts from "typescript";
 import { addressOf, fetchedPath, foreignHost, requestsIn } from "../reach/adapters/fetch";
-import { nextEntry } from "../reach/adapters/next";
+import { dataRoutePage, nextEntry } from "../reach/adapters/next";
 import { surfaceMeetsFetched } from "../reach/match";
 import { Resolver } from "../reach/text-graph";
 import type { AllRoutesCause, TestBound } from "../evidence/server/bound-types";
@@ -1511,6 +1511,15 @@ function publicPathsOf(input: TestBoundInput): Set<string> {
   return out;
 }
 
+/** The not-found record's route under the app roots: `/_not-found` with any `app/` file, else a Pages `/404` page, else `/_error`, else null. */
+function notFoundRecordOf(files: readonly string[], appRoots: readonly string[]): string | null {
+  const under = (re: RegExp) => appRoots.some((root) => files.some((f) => re.test(root === "" ? f : f.startsWith(`${root}/`) ? f.slice(root.length + 1) : "")));
+  if (under(/^(?:src\/)?app\//)) return "/_not-found";
+  if (under(/^(?:src\/)?pages\/404\.[cm]?[jt]sx?$/)) return "/404";
+  if (under(/^(?:src\/)?pages\/_error\.[cm]?[jt]sx?$/)) return "/_error";
+  return null;
+}
+
 export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArray<{ pattern: string }>) => void): TestBoundResult[] {
   // This scan's own producers and tracer: nothing outlives the call, so a nested scan can't disturb it (review sol 10).
   const producers = new Producers({ files: input.files, read: input.read });
@@ -1544,6 +1553,9 @@ export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArr
   const results: TestBoundResult[] = [];
   // Files a document can open without a route: `public/`.
   const publicPaths = publicPathsOf(input);
+  // The record Next answers a path no route serves with, as route-closure records it: the App Router's `/_not-found`
+  // (always built when `app/` exists), else a Pages `/404` page, else `/_error`; none, the literal path (no record: unbounded).
+  const notFound = notFoundRecordOf(input.files, input.appRoots);
   const shared = setupSeeds(ctx, input.globalSetups ?? []);
   if (input.hooksUnread) shared.causes.add("address");
   // A host header the config sets (`use.extraHTTPHeaders`) is sent by every test.
@@ -1563,13 +1575,18 @@ export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArr
     const documents: RouteEdges[] = [];
     let unresolved = false;
     /** A request to a path: its routes serve it (their server work runs), and redirects send it on. */
-    const request = (p: string, follow: boolean, browser: boolean, seeded = false): void => {
+    const request = (requested: string, follow: boolean, browser: boolean, seeded = false): void => {
+      // A `/_next/data/<buildId>/<path>.json` request runs that page's data handler: the page's route; one whose page can't be read could be any page's.
+      const data = dataRoutePage(requested);
+      if (data === null) return void (unresolved = true);
+      const p = data ?? requested;
       const hit = matching(p);
       if (hit.length === 0) {
         // A document the test opens that no route serves, unless a public file: what answered it is unknown (review A5-9).
         // An app edge to nowhere is a 404 the app renders, or a prefix variant (`/*+/x`) no route has.
         if (seeded && browser && !publicPaths.has(p)) unresolved = true;
-        if (!p.startsWith("/*+")) bound.add(p);
+        // A 404 the app renders is the not-found record's (when the app has one); a public file or Next's own path is itself.
+        if (!p.startsWith("/*+")) bound.add(notFound === null || publicPaths.has(p) || p.startsWith("/_next/") ? p : notFound);
       }
       for (const r of hit) {
         bound.add(r.pattern);
