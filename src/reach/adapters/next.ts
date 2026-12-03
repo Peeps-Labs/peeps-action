@@ -60,6 +60,20 @@ export const next: ConventionFactory = ({ files, read }) => {
 };
 
 /** The surface of an entry file, or null when it isn't one. */
+/**
+ * The page a `/_next/data/<buildId>/<path>.json` request runs: Next serves a Pages Router page's
+ * getServerSideProps/getStaticProps data there, so it is a request to `/<path>` (`index.json` is
+ * `/`). `undefined` for any other path; `null` for a data path whose page can't be read (no page
+ * segment, not `.json`), which could be any page's.
+ */
+export function dataRoutePage(p: string): string | null | undefined {
+  if (!p.startsWith("/_next/data/")) return undefined;
+  const m = /^\/_next\/data\/[^/]+\/(.+)\.json$/.exec(p);
+  if (!m) return null;
+  const page = m[1]!;
+  return page === "index" ? "/" : `/${page.replace(/\/index$/, "")}`;
+}
+
 export function nextEntry(file: string, roots: string[]): string | null {
   for (const root of roots) {
     const prefix = root === "" ? "" : `${root}/`;
