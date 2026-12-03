@@ -129,6 +129,7 @@ export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: s
   return {
     appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
     webServer: singleWebServer(list.config.webServer),
+    webServerDir: list.config.configFile ? path.dirname(abs(list.config.configFile)) : null,
     extraEnv: [],
     env: { ...process.env, CI: "1" },
     // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
