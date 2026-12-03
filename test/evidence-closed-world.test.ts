@@ -42,3 +42,14 @@ test("a preload in the command's environment or the job's, another npx package, 
   assert.equal(closedWorld({ start: "npm run dev", scripts: lifecycle, admission: [] }), true, "a script with no lifecycle hooks of its own");
   assert.equal(closedWorld({ start: "next start", scripts: lifecycle, admission: [] }), true, "not through npm: the hooks don't run");
 });
+
+// Fable re-check: a package manager flag that picks another package's scripts, a preloaded library, or a conditions switch.
+test("a package manager run with a workspace, prefix, filter or cwd flag reads another package's scripts; LD_PRELOAD and --conditions wrap Node", () => {
+  for (const start of ["npm start --workspace=web", "npm -w web start", "npm --prefix apps/web start", "npm run start --prefix apps/web", "pnpm --filter web start", "pnpm -F web start", "pnpm -C apps/web start", "yarn --cwd apps/web start", "yarn workspace web start", "bun run --cwd apps/web start", "npm start --silent"]) assert.equal(of(start), false, start);
+  for (const start of ["LD_PRELOAD=./hook.so next start", "LD_PRELOAD=./hook.so npm start", "FOO=--conditions=react-server next start", "node --conditions=react-server .next/standalone/server.js"]) assert.equal(of(start), false, start);
+  const env = (vars: Record<string, string | undefined>) => closedWorld({ start: "next start", scripts, admission: [], env: vars });
+  assert.equal(env({ LD_PRELOAD: "./hook.so" }), false, "a preloaded library");
+  assert.equal(env({ NODE_OPTIONS: "--conditions=react-server" }), false);
+  assert.equal(env({ NODE_OPTIONS: "-C react-server" }), false);
+  assert.equal(env({ LD_PRELOAD: "" }), true, "empty is none");
+});
