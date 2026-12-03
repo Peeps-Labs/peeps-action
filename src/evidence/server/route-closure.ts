@@ -19,7 +19,7 @@
  * consumers, makes more routes affected, never fewer.
  */
 import path from "node:path/posix";
-import { nextEntry } from "../../reach/adapters/next";
+import { dataRoutePage, nextEntry } from "../../reach/adapters/next";
 import { surfaceMeetsFetched } from "../../reach/match";
 import type { BuildInput, Fingerprint, ScriptIndex } from "../fingerprint/rules";
 import type { AdmissionFlag, RouteBuild, RouteClosures, RouteFlag } from "./bound-types";
@@ -397,7 +397,11 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const recordIds = new Set(placed.map(([id]) => id));
   const notFound = ["route:/_not-found", "route:/404", "route:/_error"].find((id) => recordIds.has(id)) ?? null;
   const served = (p: string) => p.startsWith("/_next/") || staticRoutes.some((id) => surfaceMeetsFetched(id.slice("route:".length), p));
-  const reach = (id: string, p: string, edge: (target: string) => void) => {
+  const reach = (id: string, requested: string, edge: (target: string) => void) => {
+    // A `/_next/data/<buildId>/<path>.json` request runs that page's data handler: a request to the page; one whose page can't be read could be any page's.
+    const data = dataRoutePage(requested);
+    if (data === null) return void opaque.add(id);
+    const p = data ?? requested;
     const hit = targets(p);
     if (hit.length > 0) for (const target of hit) edge(target);
     else if (!served(p)) {
