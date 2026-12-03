@@ -54,16 +54,17 @@ export class SymbolGraph {
         if (!facts.has(file)) this.filesToRead.add(file);
       },
       addEdge: (from, to) => this.addEdge(from, to),
-      fileSurface: (file) => this.fileSurface(file),
+      fileSurface: (file) => this.fileSurfaces(file)[0] ?? null,
     };
   }
 
-  private fileSurface(file: string): string | null {
+  /** Every surface a file is by its path alone, from the first convention that places it. */
+  private fileSurfaces(file: string): string[] {
     for (const convention of this.conventions) {
       const surface = convention.fileSurface?.(file);
-      if (surface) return surface;
+      if (surface) return typeof surface === "string" ? [surface] : [...surface];
     }
-    return null;
+    return [];
   }
 
   private addEdge(from: Sym, to: Node) {
@@ -225,8 +226,7 @@ export class SymbolGraph {
     if (cached) return cached;
     const surfaces: string[] = [];
     let unknown = false;
-    const own = this.fileSurface(node.file);
-    if (own) surfaces.push(own);
+    surfaces.push(...this.fileSurfaces(node.file));
     for (const linked of this.linked) {
       const served = linked.surfacesOf?.(node);
       if (!served) continue;
