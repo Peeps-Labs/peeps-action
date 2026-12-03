@@ -733,12 +733,15 @@ test("on a fallback too, a selected test in an anonymous describe reports", asyn
   assert.deepEqual(shape(peeps.sent.get(" › plain")), ["run_start", "test_start", "passed#0", "run_end"]);
 });
 
-test("not narrowed, an anonymous describe announces and fails to report exactly as today", async (t) => {
+// Not narrowed, a test in an anonymous describe is announced with the describe's empty title and
+// its run now hears from the reporter too (orchestrator decision; it was "not planned" before).
+test("not narrowed, an anonymous describe announces and reports every test to its run", async (t) => {
   const root = await fixture(t, ANONYMOUS);
   const peeps = await fakePeeps(t, (tests) => ({ runs: tests }));
   const result = await runAction(root, peeps.url);
   assert.equal(result.code, 0, result.output);
   const announced = (peeps.announces[0]!.tests as Planned[]).map((v) => v.titlePath).sort();
   assert.deepEqual(announced, [" › named › deep", " › plain", "other"]);
-  assert.deepEqual([...peeps.sent.keys()], ["other"]);
+  assert.deepEqual([...peeps.sent.keys()].sort(), [" › named › deep", " › plain", "other"]);
 });
+

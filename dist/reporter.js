@@ -40,7 +40,9 @@ __export(reporter_exports, {
   narrowedOutcome: () => narrowedOutcome,
   physicalOf: () => physicalOf,
   planKey: () => planKey,
-  testFileOf: () => testFileOf
+  setIdentityOf: () => setIdentityOf,
+  testFileOf: () => testFileOf,
+  windowOf: () => windowOf
 });
 module.exports = __toCommonJS(reporter_exports);
 var import_node_crypto2 = require("node:crypto");
@@ -248,8 +250,8 @@ function isPrivate(raw) {
   return mixed && /^[A-Za-z]{16,}$/.test(segment);
 }
 function foldPath(path4) {
-  return path4.split("/").map((whole) => {
-    const segment = whole.split(";")[0];
+  return path4.split("/").map((whole2) => {
+    const segment = whole2.split(";")[0];
     return segment !== "" && isPrivate(segment) ? ":id" : segment;
   }).join("/");
 }
@@ -646,6 +648,35 @@ var PeepsClient = class {
   }
 };
 
+// src/three-sets.ts
+var THREE_SETS_LIMITS = {
+  identities: 2e4,
+  path: 600,
+  titlePath: 2e3,
+  /** Segments in one title path. */
+  titleSegments: 50,
+  /** One list, serialized, in UTF-8 bytes. */
+  listBytes: 4 * 1024 * 1024,
+  project: 200,
+  repeat: 1e3,
+  retries: 100
+};
+var MAX_BODY_BYTES = 8 * 1024 * 1024;
+var identityKey = (identity) => JSON.stringify([identity.path, identity.titlePath, identity.project, identity.repeat]);
+var TERMINAL_STATUSES = ["passed", "failed", "timedOut", "skipped", "interrupted"];
+var EXPECTED_STATUSES = ["passed", "failed", "skipped"];
+var whole = (n, max) => Number.isInteger(n) && n >= 0 && n <= max;
+var fits = (identity) => typeof identity === "object" && identity !== null && typeof identity.path === "string" && identity.path.length >= 1 && identity.path.length <= THREE_SETS_LIMITS.path && Array.isArray(identity.titlePath) && identity.titlePath.length <= THREE_SETS_LIMITS.titleSegments && identity.titlePath.every((title) => typeof title === "string") && identity.titlePath.reduce((n, title) => n + title.length, 0) <= THREE_SETS_LIMITS.titlePath && typeof identity.project === "string" && identity.project.length <= THREE_SETS_LIMITS.project && whole(identity.repeat, THREE_SETS_LIMITS.repeat) && (!("retries" in identity) || TERMINAL_STATUSES.includes(identity.status) && EXPECTED_STATUSES.includes(identity.expectedStatus) && whole(identity.retries, THREE_SETS_LIMITS.retries));
+function bounded(identities, keyOf = identityKey, fit = fits) {
+  const why = identities.length > THREE_SETS_LIMITS.identities ? `${identities.length} identities, past ${THREE_SETS_LIMITS.identities}` : !identities.every(fit) ? "an identity past Peeps' bounds" : new Set(identities.map(keyOf)).size !== identities.length ? "an identity twice" : Buffer.byteLength(JSON.stringify(identities)) > THREE_SETS_LIMITS.listBytes ? `past ${THREE_SETS_LIMITS.listBytes} bytes` : null;
+  if (why === null) return [...identities];
+  console.log(`[peeps] not sending a list of ${identities.length} test(s): ${why}, so Peeps would read it as none`);
+  return null;
+}
+function terminalOf(identity, last, expectedStatus) {
+  return { ...identity, status: last.status, expectedStatus, retries: last.retry };
+}
+
 // src/reporter.ts
 function testFileOf(test) {
   for (let suite = test.parent; suite; suite = suite.parent) if (suite.type === "file" && suite.location) return suite.location.file;
@@ -666,8 +697,38 @@ function identityOf(test, rootDirAbs, rootDirRepo) {
     pwProject: projectName
   };
 }
+function setIdentityOf(test, rootDirAbs, rootDirRepo) {
+  const id = identityOf(test, rootDirAbs, rootDirRepo);
+  const titles = [test.title];
+  for (let suite = test.parent; suite?.type === "describe"; suite = suite.parent) titles.unshift(suite.title);
+  return { path: id.path, titlePath: titles, project: id.pwProject, repeat: test.repeatEachIndex ?? 0 };
+}
 function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
+}
+function invocationIndex() {
+  const n = Number(process.env.PEEPS_INVOCATION_INDEX);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+function windowOf(test, result) {
+  const start = result.startTime instanceof Date ? result.startTime.getTime() : null;
+  const slotEnd = start !== null && typeof result.duration === "number" ? start + result.duration : null;
+  let stepEnd = Number.NEGATIVE_INFINITY;
+  const walk = (steps) => {
+    for (const step of steps ?? []) {
+      if (step.startTime instanceof Date && typeof step.duration === "number" && step.duration >= 0) stepEnd = Math.max(stepEnd, step.startTime.getTime() + step.duration);
+      walk(step.steps);
+    }
+  };
+  walk(result.steps);
+  return {
+    repeatEachIndex: test.repeatEachIndex,
+    status: result.status,
+    workerStartMs: start,
+    workerEndMs: slotEnd === null ? null : Math.max(slotEnd, stepEnd),
+    workerSlotEndMs: slotEnd,
+    parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null
+  };
 }
 function physicalOf(footprint, result, repeated, hidden) {
   if (result.status === "skipped" && result.duration === 0) return { requests: [], captured: true };
@@ -690,6 +751,10 @@ var PeepsCiReporter = class {
   rootDirAbs = "";
   queues = /* @__PURE__ */ new Map();
   started = /* @__PURE__ */ new Set();
+  /** When each attempt began, by `TestCase.id` and retry. */
+  began = /* @__PURE__ */ new Map();
+  /** Each identity's latest attempt, planned or not (PQA-3201 A7). */
+  terminals = /* @__PURE__ */ new Map();
   pending = [];
   /** Attach mode: where attach-finish looks, and the plan request in flight. */
   attachDir;
@@ -718,6 +783,7 @@ var PeepsCiReporter = class {
   }
   onBegin(config, suite) {
     this.rootDirAbs = config.rootDir;
+    if (this.plan?.sets) this.writeSet("effective.json", suite.allTests().map((test) => this.setIdentity(test)));
     if (this.attachDir) {
       try {
         this.reportDir = htmlReportDir(config);
@@ -741,8 +807,9 @@ var PeepsCiReporter = class {
     console.log(`[peeps] reporting ${this.entries.size} planned run(s) to ${this.plan.peepsUrl}`);
   }
   // The time is taken here, not on replay, so a buffered event keeps when it happened.
-  onTestBegin(test) {
+  onTestBegin(test, result) {
     const at = Date.now();
+    this.began.set(`${test.id}\0${result?.retry ?? 0}`, at);
     if (this.buffered) this.buffered.push(() => this.testBegan(test, at));
     else this.guard(() => this.testBegan(test, at));
   }
@@ -818,23 +885,66 @@ var PeepsCiReporter = class {
     }
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
+  /** A test's identity as the three sets name it (`setIdentityOf`). */
+  setIdentity(test) {
+    return setIdentityOf(test, this.rootDirAbs, this.plan.rootDir);
+  }
+  /** A set, once per identity, within Peeps' bounds; past them, none is written, and the action sends none. */
+  writeSet(name, identities) {
+    if (!this.plan.sets) return;
+    const list = bounded(identities);
+    try {
+      (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.sets.dir, `${name.replace(/\.json$/, "")}-${process.pid}-${Date.now()}.json`), JSON.stringify(list), { mode: 384, flag: "wx" });
+    } catch (error) {
+      console.log(`[peeps] could not record ${name}: ${String(error)}`);
+    }
+  }
+  /**
+   * The one record of an attempt, planned or not (A4, A7, A11): its v2 footprint as today; on a
+   * physical recording its requests and their capture (review Fable B11, B12); its window,
+   * worker slot and identity for isolation and the three sets.
+   */
+  recordAttempt(test, result, now, runId, footprint, hidden) {
+    if (!this.plan.evidence) return;
+    const sent = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: hidden }) : void 0;
+    const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, hidden) : null;
+    const v2 = runId !== "" && sent ? { paths: sent.paths, complete: sent.complete } : null;
+    const record = {
+      testId: test.id,
+      runId,
+      ...runId === "" ? { unplanned: true } : {},
+      retry: result.retry,
+      passed: result.status === "passed",
+      har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : v2,
+      file: testFileOf(test),
+      line: test.location?.line,
+      beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
+      // Its identity as the three sets name it, for the completion's isolation entries (A7).
+      identity: this.setIdentity(test),
+      ...windowOf(test, result),
+      endMs: now,
+      // Which recording invocation ran it: a setup project's test runs in every one (Fable B1).
+      ...invocationIndex() !== null ? { invocation: invocationIndex() } : {}
+    };
+    const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
+    try {
+      (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
+    } catch (error) {
+      console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
+    }
+  }
   testEnded(test, result, now) {
+    if (this.plan.sets) {
+      const identity = this.setIdentity(test);
+      this.terminals.set(JSON.stringify(identity), terminalOf(identity, { status: result.status, retry: result.retry }, test.expectedStatus));
+    }
     const footprint = this.plan.footprints || this.plan.evidence?.physical ? takeFootprint(
       { attachments: result.attachments ?? [], status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
       test.parent.project()?.use ?? {},
       this.plan.footprints?.origins ?? []
     ) : void 0;
     const entry = this.entryFor(test);
-    if (!entry && this.plan.evidence?.physical) {
-      const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : void 0;
-      const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line };
-      try {
-        (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 384, flag: "wx" });
-      } catch (error2) {
-        console.log(`[peeps] could not record what this attempt ran: ${String(error2)}`);
-      }
-    }
+    if (!entry && this.plan.evidence) this.recordAttempt(test, result, now, "", footprint, false);
     if (!entry) {
       if (this.attachDir && this.batches.length === 0) return;
       console.log(`[peeps] not planned, not reported: ${test.titlePath().join(" \u203A ")} (${result.status})`);
@@ -846,17 +956,7 @@ var PeepsCiReporter = class {
       repeatEach: test.parent.project()?.repeatEach ?? 1,
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
-    if (this.plan.evidence) {
-      const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false) : null;
-      const har = physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null;
-      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har, file: testFileOf(test), line: test.location?.line };
-      const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
-      try {
-        (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
-      } catch (error2) {
-        console.log(`[peeps] could not record what this attempt ran: ${String(error2)}`);
-      }
-    }
+    if (this.plan.evidence) this.recordAttempt(test, result, now, entry.runId, footprint, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false);
     const narrowed = this.plan.narrowed === true;
     const outcome = narrowed ? narrowedOutcome(test, result) : null;
     const error = outcome ? outcome.error : result.errors[0];
@@ -880,6 +980,7 @@ var PeepsCiReporter = class {
   }
   async onEnd() {
     if (this.planned) await this.planned;
+    if (this.plan?.sets) this.writeSet("terminals.json", [...this.terminals.values()]);
     for (const runId of this.awaitingRetry) {
       const entry = this.plan.runs.find((r) => r.runId === runId);
       if (entry) this.enqueue(entry, { type: "run_end", timestamp: Date.now() });
@@ -980,5 +1081,7 @@ function htmlReportDir(config) {
   narrowedOutcome,
   physicalOf,
   planKey,
-  testFileOf
+  setIdentityOf,
+  testFileOf,
+  windowOf
 });

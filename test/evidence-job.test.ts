@@ -248,6 +248,29 @@ test("a route evidence scan that throws or runs out of time still uploads today'
   }
 });
 
+test("the build's route states come back with the prepared impact, for a targeted run's confinement (PQA-3201 A7)", async (t) => {
+  const { app, sha } = await repository(t);
+  const states = [{ route: "route:/c/cleanup/shared-draft/save", stores: [{ id: "store:process:draft", access: "writer" as const }], guards: [] }];
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const enrich: PrepareInput["enrich"] = async (d, p, fp, extras) => ({ ...enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), states, statesMs: 0 });
+  const impact = await prepare(
+    { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: transport(), fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich, harness: HARNESS, writer: 3 },
+    () => {},
+  );
+  assert.deepEqual(impact?.states, states);
+});
+
+test("each prepared project carries its harness digests, for the announce's leg; none when the scan couldn't read the harness (PQA-3201 A7)", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const base = { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], transport: transport(), fingerprint: async (d: string, p: string) => fingerprintNextDir(d, p), harness: HARNESS, writer: 3 };
+  const read = await prepare({ ...base, repository: await localRepository(app), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite) }, () => {});
+  const digests = read?.projects[0]?.harness;
+  assert.ok(digests && digests.length > 0 && digests.some((d) => d.component === "matrix"), JSON.stringify(digests));
+  const unread = await prepare({ ...base, repository: await localRepository(app), enrich: async () => null }, () => {});
+  assert.equal(unread?.projects[0]?.harness, null);
+});
+
 test("suite paths through a symlinked workspace are read repository-relative, as the realpath'd root is (Fable A2 #6)", async (t) => {
   const { symlink, mkdtemp: mk } = await import("node:fs/promises");
   const { realpathSync } = await import("node:fs");
@@ -269,4 +292,27 @@ test("suite paths through a symlinked workspace are read repository-relative, as
   const rel = path.relative(await (await localRepository(app)).git("rev-parse", "--show-toplevel").then((s) => realpathSync(s.trim())), root).split(path.sep).join("/");
   const under = (file: string) => (rel ? `${rel}/${file}` : file);
   assert.deepEqual(suite, { config: under("playwright.config.ts"), specs: [under("e2e/a.spec.ts")], globalSetups: [under("setup.ts")] });
+});
+
+// Review (sol 12): the recording's upload label is the announce's leg at version 3, shard included,
+// so two shards of one job keep their own exact bases; writer 2 keeps GITHUB_JOB.
+test("at version 3 the fingerprint goes up under the hashed leg, shard included, and the announce gets the same; writer 2 keeps the job's name", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const legParts = (current: number) => ({ job: "e2e", platform: "linux", arch: "x64", node: "22.1.0", shard: { current, total: 2 } });
+  const labels: string[] = [];
+  const legs: Array<string | null | undefined> = [];
+  for (const [writer, current] of [[3, 1], [3, 2], [2, 1]] as const) {
+    const sink = transport();
+    const impact = await prepare(
+      { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness: HARNESS, states: everyState, writer, legParts: legParts(current) },
+      () => {},
+    );
+    labels.push(new URLSearchParams(sink.sent[0]!.path.split("?")[1] ?? "").get("leg") ?? "");
+    legs.push(impact?.leg);
+  }
+  assert.match(labels[0]!, /^[0-9a-f]{64}$/);
+  assert.notEqual(labels[0], labels[1], "two shards, two legs");
+  assert.equal(labels[2], "e2e", "writer 2 keeps the job's name");
+  assert.equal(legs[0], labels[0], "the announce's leg is the upload's");
 });

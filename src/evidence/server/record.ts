@@ -122,7 +122,8 @@ export interface RecordServerInput {
   /** Run Playwright on these test files, or on none (null) for the ambient invocation. */
   runTests: (files: string[] | null, index: number) => Promise<number>;
   /** Every attempt the reporter has recorded so far: its test id, and the real path of the test's file. */
-  attempts: () => Array<{ testId: string; file: string | null }>;
+  /** Every attempt record so far; an unplanned one (run "") is in its invocation's tests but holds no footprint. */
+  attempts: () => Array<{ testId: string; file: string | null; unplanned?: boolean }>;
   invoke?: Invoke;
   /** The build directory between runs (`build-dir.ts`); by default the real `nextDir`. */
   buildDir?: BuildDir;
@@ -160,6 +161,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     const coverage = ambientRun.read();
     served("ambient", coverage);
     ambientInvocation.log = coverage.requests ?? null;
+    ambientInvocation.problems = [...coverage.problems];
     ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
@@ -170,11 +172,11 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   };
   const byTest = new Map<string, ServerFootprint>();
   // The ambient run first: no tests, so everything it served must be a known route or a static asset (review sol 11).
-  const ambientInvocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: ambientRun.rewrote };
+  const ambientInvocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: ambientRun.rewrote, index: 0 };
   const invocations: NonNullable<ServerEvidence["invocations"]> = [ambientInvocation];
   const counts = () => {
-    const out = new Map<string, { count: number; file: string | null }>();
-    for (const { testId, file } of input.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });
+    const out = new Map<string, { count: number; file: string | null; unplanned: boolean }>();
+    for (const { testId, file, unplanned } of input.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file, unplanned: unplanned === true });
     return out;
   };
   for (const [i, files] of groupsOf(input.specs, input.perRun).entries()) {
@@ -205,7 +207,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     const rewrote = settleBuild(input.buildDir ?? ambientRun.build);
     if (rewrote) tainted = true;
     const servedTainted = tainted;
-    const invocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: servedTainted };
+    const invocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: servedTainted, index: i + 1 };
     invocations.push(invocation);
     const read = run.read ?? (() => run.coverage!);
     flush();
@@ -213,11 +215,18 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
       const coverage = read();
       served(label, coverage);
       invocation.log = coverage.requests ?? null;
+      // The app's lifecycle problems: a log from an app the action can't prove it owned proves no isolation (A12).
+      invocation.problems = [...coverage.problems];
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say(`${label}: server evidence partial (${own.reasons.join(", ")})`);
-      for (const [id, { count, file }] of after) {
+      for (const [id, { count, file, unplanned }] of after) {
         if (count === (before.get(id)?.count ?? 0)) continue;
+        // An attempt Peeps never planned ran here: attribution checks its requests as all-routes, and its window bounds isolation.
+        if (unplanned) {
+          invocation.tests.push(id);
+          continue;
+        }
         // Each attempt is recorded once (the reporter never overwrites one), so a test that ran in the
         // wrong invocation is caught where it first ran, and stays unknown.
         byTest.set(id, file !== null && files.includes(file) && !byTest.has(id) ? own : elsewhere);

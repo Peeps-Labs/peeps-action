@@ -490,6 +490,22 @@ test("next/image of an own-host path keeps its url in the request log, as the HA
   assert.deepEqual(coverage.requests!.lines.map((l) => l.path), ["/_next/image?url=/api/photo", "/_next/image"]);
 });
 
+test("a targeted run starts the app with the request log only: every request logged, no V8 coverage taken or asked for (A11)", async () => {
+  const command = await loggingCommand(`require("node:fs").writeFileSync("v8.txt", String(process.env.NODE_V8_COVERAGE ?? "unset"));`);
+  const base = command.readyUrl.replace("/ready", "");
+  const dir = path.join(command.cwd, "cov");
+  const { coverage } = await runOnce(command, { dir, preload: PRELOAD, kind: "targeted", coverage: false, probe: true }, async () => {
+    for (const p of ["/api/bench/test-reset", "/work", "/missing"]) await (await fetch(base + p)).text();
+    return 0;
+  });
+  assert.equal(readFileSync(path.join(command.cwd, "v8.txt"), "utf8"), "unset");
+  const log = coverage.requests!;
+  assert.equal(log.state, "ok", JSON.stringify(log));
+  assert.deepEqual(log.lines.map((l) => [l.path, l.status]).slice(0, 3), [["/api/bench/test-reset", 200], ["/work", 200], ["/missing", 404]]);
+  assert.equal(coverage.started.length, 1, "the app's process registered");
+  assert.deepEqual([coverage.taken, coverage.covered, coverage.files.length], [[], [], 0], "no coverage taken or written");
+});
+
 // A12 replay group A: a request the client gave up on, whose handler still finished, is drained; one whose handler never ends isn't.
 test("an aborted request records when its handler ended the response, if it did: the connection's close is its end, the handler's end is apart", async () => {
   const command = await loggingCommand();

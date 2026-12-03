@@ -22,6 +22,62 @@ import { envNamesIn } from "./harness-env";
 import { harnessSources } from "./harness-sources";
 import { factor, type Enrichment } from "./enrich-wire";
 import { routeClosures, type RouteRequests } from "./server/route-closure";
+import type { RouteClosures } from "./server/bound-types";
+import { routeStateOf, worstRouteState, type ActionRouteState } from "./server/state-guards";
+import { routeEntries, StoreProgram, type SourceTree } from "./server/store-reach";
+
+/** How long route states may take in the enrichment's 60 s, from its start: the rest stays for the answer. */
+const STATES_DEADLINE_MS = 40_000;
+
+
+/**
+ * The build's route states, under the caller's deadline (BUILD-PLAN §10, A-final carry-over):
+ * each route walked while there is time, every one after it every store and every guard; a
+ * walk that throws, the same. Never none, which would drop the fingerprint to version 1: only
+ * middleware or a proxy, which refuse route mode, read no state.
+ */
+export function routeStatesUnder(closures: RouteClosures, tree: SourceTree, late: () => boolean): ActionRouteState[] | null {
+  if (closures.admission.some((flag) => flag === "middleware" || flag === "proxy")) return null;
+  let program: StoreProgram;
+  try {
+    // The deadline is checked inside each route's walk too: one that runs past it is the worst state (review sol 8).
+    program = new StoreProgram(tree, { late });
+  } catch (error) {
+    return closures.routes.map((r) => worstRouteState(r.id, `the route states couldn't start: ${String(error).slice(0, 120)}`));
+  }
+  // Each route's whole action state (its why and lateRegistration too, for the logs and A11's drained bit).
+  return closures.routes.map((build) => {
+    if (late()) return worstRouteState(build.id, "the route states' deadline passed");
+    try {
+      return routeStateOf(program, routeEntries(build));
+    } catch (error) {
+      return worstRouteState(build.id, `the walk failed: ${String(error).slice(0, 120)}`);
+    }
+  });
+}
+
+/**
+ * The repository's own packages, by the names their `package.json` give: an import of one is
+ * the repository's code, which the walk reads or, unresolved, counts as touching every store
+ * (BUILD-PLAN §10, A-final carry-over). By default a relative, absolute or aliased path.
+ */
+export function workspaceLocal(files: readonly string[], read: (file: string) => string): (spec: string) => boolean {
+  const names = new Set<string>();
+  for (const file of files) {
+    if (!/(?:^|\/)package\.json$/.test(file) || /(?:^|\/)node_modules\//.test(file)) continue;
+    try {
+      const name = (JSON.parse(read(file)) as { name?: unknown }).name;
+      if (typeof name === "string" && name !== "") names.add(name);
+    } catch {
+      // A manifest that can't be read names nothing.
+    }
+  }
+  return (spec) => {
+    if (names.has(spec)) return true;
+    for (const name of names) if (spec.startsWith(`${name}/`)) return true;
+    return false;
+  };
+}
 
 /**
  * A module id the bundler made, never a repository file: a dependency (Next's templates included,
@@ -149,5 +205,34 @@ export function enrichNextDir(
     }
   }
   const harness = suite && listFiles ? harnessSources({ files: listFiles(), read: fromRepo, ...suite }) : undefined;
-  return { closures: factor(closures), traceOnly: traceOnly.sort(), envNames: [...names].sort(), wholeEnv: wholeEnv.sort(), ...(harness ? { harness } : {}), ms: Date.now() - started };
+  const ms = Date.now() - started;
+  // Each route's stores and guards (A9, A10) over the repository's sources as the app resolves them;
+  // none when middleware or a proxy refuses route mode.
+  const statesStarted = Date.now();
+  if (resolver === undefined) resolver = listFiles ? new Resolver(new Set(listFiles()), fromRepo) : null;
+  const tree = resolver
+    ? {
+        read: (file: string) => {
+          try {
+            return fromRepo(file);
+          } catch {
+            return null;
+          }
+        },
+        resolve: (from: string, spec: string) => resolver!.resolve(from, spec),
+        // Every creator of a store's key, wherever it is: a first-use registration is proven fresh only then.
+        files: () => listFiles!(),
+        local: listFiles ? workspaceLocal(listFiles(), fromRepo) : undefined,
+      }
+    : null;
+  const states = tree ? routeStatesUnder(closures, tree, () => Date.now() - started > STATES_DEADLINE_MS) : null;
+  return {
+    closures: factor(closures),
+    traceOnly: traceOnly.sort(),
+    envNames: [...names].sort(),
+    wholeEnv: wholeEnv.sort(),
+    ...(harness ? { harness } : {}),
+    ms,
+    ...(tree ? { states, statesMs: Date.now() - statesStarted } : {}),
+  };
 }

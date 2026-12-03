@@ -33,6 +33,7 @@ import { eventBatches, sentFootprint, type SentFootprint } from "./footprint/rul
 import { takeFootprint } from "./footprint/trace-file";
 import { gitBlobSha } from "./inventory";
 import { PeepsClient } from "./peeps";
+import { bounded, terminalOf, type TerminalIdentity, type TestIdentity } from "./three-sets";
 
 /**
  * The test file a test belongs to: its file suite, which Playwright's file filters select.
@@ -63,6 +64,8 @@ export interface PlanFile {
   /** Peeps asked to record what the tests ran: each attempt's record goes to this scratch directory (`evidence/members.ts`). */
   /** `physical`: keep each attempt's physical HAR requests, for v3 attribution (PQA-3201 A4). */
   evidence?: { dir: string; physical?: boolean };
+  /** Negotiated codec 3 (PQA-3201 A7): the effective plan and every terminal go to this directory, for the completion call. */
+  sets?: { dir: string };
 }
 
 interface PeepsEvent {
@@ -112,6 +115,18 @@ export function identityOf(
   };
 }
 
+/**
+ * A test's identity as the three sets name it, as the `--list` JSON does (`inventoryOf`): each
+ * describe's title apart, an anonymous one's `""` kept, then its own; its repeat. Playwright's
+ * `titlePath()` leaves an anonymous describe out, so the titles come from its describe suites.
+ */
+export function setIdentityOf(test: TestCase, rootDirAbs: string, rootDirRepo: string): TestIdentity {
+  const id = identityOf(test, rootDirAbs, rootDirRepo);
+  const titles = [test.title];
+  for (let suite: Suite | undefined = test.parent; suite?.type === "describe"; suite = suite.parent) titles.unshift(suite.title);
+  return { path: id.path, titlePath: titles, project: id.pwProject, repeat: test.repeatEachIndex ?? 0 };
+}
+
 /** A plan entry's key: project, path and title path joined by NUL (written as an escape, so git reads this file as text). */
 export function planKey(id: { path: string; titlePath: string; pwProject: string }) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
@@ -121,11 +136,44 @@ export function planKey(id: { path: string; titlePath: string; pwProject: string
  * Attach mode's bounds. Planning and the last flushes are all Peeps adds to the customer's
  * run, and a Peeps that hangs (none of PeepsClient's calls time out) must not hold it open.
  */
+
+/** The recording invocation this Playwright process is (`PEEPS_INVOCATION_INDEX`, 1-based), or null outside one. */
+function invocationIndex(): number | null {
+  const n = Number(process.env.PEEPS_INVOCATION_INDEX);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /**
- * An attempt's physical requests and whether their capture is whole: every trace read in
- * full, whatever paths it holds. A test Playwright skipped before it started (no fixture, no
- * body: duration 0) made none. Repeats and hidden requests can't be told apart: never whole.
+ * An attempt's window on its worker's clock (A11): its start before its fixtures, its end, its
+ * status and the worker slot that ran it. Every attempt that ran against the app has one,
+ * planned or not: an unplanned attempt between two planned ones bounds their isolation (A12
+ * review: sol 2). Playwright's `duration` is the time charged to its timeout slots, truncated,
+ * not wall time: fixture work in other slots falls outside it (A12 replay #7–#10). So the end is
+ * the later of start + duration and the last step's end (each step's own wall start and
+ * duration, on the same clock), never anything the worker didn't measure; the slot end is kept
+ * beside it, for an end that would reach the next attempt.
  */
+export function windowOf(test: Pick<TestCase, "repeatEachIndex">, result: Pick<TestResult, "status" | "startTime" | "duration" | "parallelIndex"> & { steps?: TestResult["steps"] }) {
+  const start = result.startTime instanceof Date ? result.startTime.getTime() : null;
+  const slotEnd = start !== null && typeof result.duration === "number" ? start + result.duration : null;
+  let stepEnd = Number.NEGATIVE_INFINITY;
+  const walk = (steps: ReadonlyArray<{ startTime?: unknown; duration?: unknown; steps?: unknown }> | undefined) => {
+    for (const step of steps ?? []) {
+      if (step.startTime instanceof Date && typeof step.duration === "number" && step.duration >= 0) stepEnd = Math.max(stepEnd, step.startTime.getTime() + step.duration);
+      walk(step.steps as typeof steps);
+    }
+  };
+  walk(result.steps as never);
+  return {
+    repeatEachIndex: test.repeatEachIndex,
+    status: result.status,
+    workerStartMs: start,
+    workerEndMs: slotEnd === null ? null : Math.max(slotEnd, stepEnd),
+    workerSlotEndMs: slotEnd,
+    parallelIndex: typeof result.parallelIndex === "number" ? result.parallelIndex : null,
+  };
+}
+
 export function physicalOf(footprint: { requests?: Array<{ path: string; method?: string; cached?: boolean }>; captured?: boolean } | undefined, result: { status: string; duration: number }, repeated: boolean, hidden: boolean): { requests: Array<{ path: string; method?: string; cached?: boolean }>; captured: boolean } {
   if (result.status === "skipped" && result.duration === 0) return { requests: [], captured: true };
   return { requests: footprint?.requests ?? [], captured: footprint?.captured === true && !repeated && !hidden };
@@ -157,6 +205,10 @@ export default class PeepsCiReporter implements Reporter {
   private rootDirAbs = "";
   private queues = new Map<string, PeepsEvent[]>();
   private started = new Set<string>();
+  /** When each attempt began, by `TestCase.id` and retry. */
+  private began = new Map<string, number>();
+  /** Each identity's latest attempt, planned or not (PQA-3201 A7). */
+  private terminals = new Map<string, TerminalIdentity>();
   private pending: Promise<void>[] = [];
   /** Attach mode: where attach-finish looks, and the plan request in flight. */
   private readonly attachDir: string | null;
@@ -188,6 +240,8 @@ export default class PeepsCiReporter implements Reporter {
 
   onBegin(config: FullConfig, suite: Suite): void {
     this.rootDirAbs = config.rootDir;
+    // What Playwright will run, after grep, file filters and fallback, dependency projects included.
+    if (this.plan?.sets) this.writeSet("effective.json", suite.allTests().map((test) => this.setIdentity(test)));
     if (this.attachDir) {
       try {
         this.reportDir = htmlReportDir(config);
@@ -213,8 +267,10 @@ export default class PeepsCiReporter implements Reporter {
   }
 
   // The time is taken here, not on replay, so a buffered event keeps when it happened.
-  onTestBegin(test: TestCase): void {
+  onTestBegin(test: TestCase, result?: TestResult): void {
     const at = Date.now();
+    // When each attempt began: its record's window, for the isolation evidence (PQA-3201 A11).
+    this.began.set(`${test.id}\0${result?.retry ?? 0}`, at);
     if (this.buffered) this.buffered.push(() => this.testBegan(test, at));
     else this.guard(() => this.testBegan(test, at));
   }
@@ -297,7 +353,70 @@ export default class PeepsCiReporter implements Reporter {
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
 
+  /** A test's identity as the three sets name it (`setIdentityOf`). */
+  private setIdentity(test: TestCase): TestIdentity {
+    return setIdentityOf(test, this.rootDirAbs, this.plan.rootDir);
+  }
+
+  /** A set, once per identity, within Peeps' bounds; past them, none is written, and the action sends none. */
+  private writeSet(name: string, identities: TestIdentity[]): void {
+    if (!this.plan.sets) return;
+    // Past the bounds: `null`, so the action sends none rather than the other invocations' part.
+    const list = bounded(identities);
+    try {
+      // One file per Playwright process: a server recording runs several, and the action reads them all.
+      writeFileSync(path.join(this.plan.sets.dir, `${name.replace(/\.json$/, "")}-${process.pid}-${Date.now()}.json`), JSON.stringify(list), { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      console.log(`[peeps] could not record ${name}: ${String(error)}`);
+    }
+  }
+
+  /**
+   * The one record of an attempt, planned or not (A4, A7, A11): its v2 footprint as today; on a
+   * physical recording its requests and their capture (review Fable B11, B12); its window,
+   * worker slot and identity for isolation and the three sets.
+   */
+  private recordAttempt(test: TestCase, result: TestResult, now: number, runId: string, footprint: ReturnType<typeof takeFootprint> | undefined, hidden: boolean): void {
+    if (!this.plan.evidence) return;
+    const sent = footprint
+      ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: hidden })
+      : undefined;
+    const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, hidden) : null;
+    // A planned attempt keeps v2's footprint as today; an unplanned one has none unless physical.
+    const v2 = runId !== "" && sent ? { paths: sent.paths, complete: sent.complete } : null;
+    const record = {
+      testId: test.id,
+      runId,
+      ...(runId === "" ? { unplanned: true } : {}),
+      retry: result.retry,
+      passed: result.status === "passed",
+      har: physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : v2,
+      file: testFileOf(test),
+      line: test.location?.line,
+      beginMs: this.began.get(`${test.id}\0${result.retry}`) ?? null,
+      // Its identity as the three sets name it, for the completion's isolation entries (A7).
+      identity: this.setIdentity(test),
+      ...windowOf(test, result),
+      endMs: now,
+      // Which recording invocation ran it: a setup project's test runs in every one (Fable B1).
+      ...(invocationIndex() !== null ? { invocation: invocationIndex() } : {}),
+    };
+    // One record per Playwright process: a test that runs in several invocations leaves one in each (Fable B1).
+    const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
+    try {
+      writeFileSync(path.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      // No record is no member: Peeps reads that test as not recorded, and runs it.
+      console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
+    }
+  }
+
   private testEnded(test: TestCase, result: TestResult, now: number): void {
+    // Every test Playwright ends has a terminal, planned or not: the latest attempt stands.
+    if (this.plan.sets) {
+      const identity = this.setIdentity(test);
+      this.terminals.set(JSON.stringify(identity), terminalOf(identity, { status: result.status, retry: result.retry }, test.expectedStatus));
+    }
     // Before anything else: a test Peeps didn't plan was recorded too.
     // Footprints asked, or v3's physical capture: either way the trace Peeps recorded is read, then pruned to the customer's own policy.
     const footprint = this.plan.footprints || this.plan.evidence?.physical
@@ -308,17 +427,10 @@ export default class PeepsCiReporter implements Reporter {
         )
       : undefined;
     const entry = this.entryFor(test);
-    if (!entry && this.plan.evidence?.physical) {
-      // An attempt Peeps never planned still ran against the app: attribution must see its requests (review sol 11).
-      const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : undefined;
-      const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
-      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line };
-      try {
-        writeFileSync(path.join(this.plan.evidence.dir, `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 0o600, flag: "wx" });
-      } catch (error) {
-        console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
-      }
-    }
+    // An attempt Peeps never planned (a setup project, an unmatched or run-time test) still ran
+    // against the app: its window lets A11 check what it left running (Fable B2), and on a
+    // physical recording its requests are checked as all-routes (review sol 11). One record.
+    if (!entry && this.plan.evidence) this.recordAttempt(test, result, now, "", footprint, false);
     if (!entry) {
       // An attached run Peeps never planned has said so once already; it reports nothing.
       if (this.attachDir && this.batches.length === 0) return;
@@ -334,21 +446,9 @@ export default class PeepsCiReporter implements Reporter {
           hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false,
         })
       : undefined;
-    if (this.plan.evidence) {
-      // Skipped before it started (no fixture, no body ran): it made no request, so its HAR is whole and empty.
-      // v2's footprint as today; the physical requests and their capture only when v3 asked (review Fable B11, B12).
-      const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false) : null;
-      const har = physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null;
-      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har, file: testFileOf(test), line: test.location?.line };
-      const name = `att-${createHash("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
-      try {
-        writeFileSync(path.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 0o600, flag: "wx" });
-      } catch (error) {
-        // No record is no member: Peeps reads that test as not recorded, and runs it.
-        console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
-      }
-    }
+    if (this.plan.evidence) this.recordAttempt(test, result, now, entry.runId, footprint, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false);
     const narrowed = this.plan.narrowed === true;
+
     const outcome = narrowed ? narrowedOutcome(test, result) : null;
     const error = outcome ? outcome.error : result.errors[0];
     this.enqueue(entry, {
@@ -373,6 +473,7 @@ export default class PeepsCiReporter implements Reporter {
 
   async onEnd(): Promise<void> {
     if (this.planned) await this.planned;
+    if (this.plan?.sets) this.writeSet("terminals.json", [...this.terminals.values()]);
     // The run ended first (maxFailures, a global timeout): those retries won't come.
     for (const runId of this.awaitingRetry) {
       const entry = this.plan.runs.find((r) => r.runId === runId);

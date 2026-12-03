@@ -141,11 +141,13 @@ function footprintsV3(key: Buffer, members: RecordedMember[], input: FootprintsV
     const bound = input.bounds.get(member.run);
     const producers = input.producers.get(member.run);
     const effects = input.effects.get(member.run);
-    if (!bound || !producers || !effects || member.partialLayers === undefined) return null;
+    // Every part per member, isolation included: a run with none is evidence missing, never "none" (A12).
+    const isolation = input.isolation.get(member.run);
+    if (!bound || !producers || !effects || !isolation || member.partialLayers === undefined) return null;
     out.push({
       ...member,
       bound: bound.state === "verified" ? { state: "verified", routes: bound.routes.map(route) } : bound,
-      isolation: (input.isolation.get(member.run) ?? []).map((a) => ({ ...a, flags: [...a.flags] })),
+      isolation: isolation.map((a) => ({ ...a, flags: [...a.flags] })),
       producers: producers.map((f) => tokenOf(key, f)),
       effects: { writes: effects.writes.map((s) => tokenOf(key, s)), reads: effects.reads.map((s) => tokenOf(key, s)) },
       landedOnRecorded: input.landed.get(member.run) === true,

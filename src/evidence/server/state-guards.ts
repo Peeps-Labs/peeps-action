@@ -12,8 +12,8 @@
  *
  * A route whose entry can't be read trips all three. Pure.
  */
-import { GUARD_FLAGS, type GuardFlag, type RouteState } from "./bound-types";
-import { ALL_STORES, reachRoute, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
+import { GUARD_FLAGS, type GuardFlag, type RouteClosures, type RouteState } from "./bound-types";
+import { ALL_STORES, reachRoute, routeEntries, StoreProgram, type SourceTree, type StoreReachRoute } from "./store-reach";
 
 export function stateGuards(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string; guards: GuardFlag[] }> {
   return routeStates(routes, tree, options).map(({ route, guards }) => ({ route, guards }));
@@ -66,4 +66,14 @@ export function routeStateOf(program: StoreProgram, route: StoreReachRoute): Act
 export function routeStates(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number; late?: () => boolean } = {}): ActionRouteState[] {
   const program = new StoreProgram(tree, options);
   return routes.map((route) => routeStateOf(program, route));
+}
+
+/**
+ * The build's route states (fingerprint v3 `routes[].stores`, `guards`): every route's, from
+ * the entries its closure holds. None when middleware or a proxy refuses route mode: every
+ * test runs there, so no state is read and nothing is walked (A2 reads no closure either).
+ */
+export function routeStatesFor(closures: RouteClosures, tree: SourceTree, options: { maxWalks?: number } = {}): Array<{ route: string } & RouteState> | null {
+  if (closures.admission.some((flag) => flag === "middleware" || flag === "proxy")) return null;
+  return routeStates(closures.routes.map(routeEntries), tree, options);
 }

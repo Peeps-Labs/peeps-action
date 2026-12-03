@@ -2325,34 +2325,8 @@ export function callStores(tree: SourceTree, file: string, name: string): { stor
   };
 }
 
-/**
- * A test's effects from the routes it reaches, its fixtures', hooks' and teardown's included
- * (A5 says which), and the stores its own code touches directly (a fixture writing a file).
- * Writer and handle are writes; a registration only read is a read (its membership write is
- * the route record's `registers`). Every store it touches is also a read: a write
- * can depend on what was there (Dispatch Board advances the counter it read). A route not in
- * the table is unbounded.
- */
-export function testEffects(routes: readonly RouteStores[], reached: readonly string[], direct: TestEffects = { writes: [], reads: [] }): TestEffects {
-  const table = new Map(routes.map((r) => [r.route, r.stores]));
-  const writes = new Set<string>(direct.writes);
-  const reads = new Set<string>([...direct.reads, ...direct.writes]);
-  for (const id of reached) {
-    const stores = table.get(id);
-    if (!stores) {
-      writes.add(ALL_STORES);
-      reads.add(ALL_STORES);
-      continue;
-    }
-    // A registration only read writes membership, not the value: it is a read here, and the
-    // route record keeps `registers` for Peeps to tell membership apart (BUILD-PLAN §10).
-    for (const { id: store, access } of stores) {
-      reads.add(store);
-      if (access !== ACCESS.reader && access !== ACCESS.registers) writes.add(store);
-    }
-  }
-  return { writes: [...writes].sort(), reads: [...reads].sort() };
-}
+// A test's effects live in `test-effects.ts`, parser-free, so the action's own process can compose them (A12).
+export { testEffects } from "./test-effects";
 
 /** The app's own code a route runs: any file under `app/` or `pages/`, whatever its name (`robots.ts`, `pages/api/x.ts`). */
 const ENTRY_DIR = /(?:^|\/)(?:app|pages)\//;

@@ -36,3 +36,29 @@ test("the plan knows which files git tracks, by real absolute path; outside a re
   assert.equal(plan.tracked(path.join(dir, "a.spec.ts")), true);
   assert.equal(plan.tracked(path.join(dir, "untracked.js")), false);
 });
+
+// A12 review (sol 7): a sharded recording reaches the composer when lifting the shard runs exactly this shard's tests.
+const listOf = (files: Record<string, string[]>) => ({
+  config: { projects: [{ name: "chromium" }] },
+  suites: Object.entries(files).map(([file, titles]) => ({ file, title: file, specs: titles.map((title) => ({ file, title, tests: [{ projectName: "chromium" }] })), suites: [] })),
+});
+
+test("a shard that holds every test of each of its files records server evidence, each file run with its shard lifted; one that holds part of a file records none", async () => {
+  const { shardHoldsWholeFiles } = await import("../src/report");
+  const whole = listOf({ "a.spec.ts": ["a1", "a2"], "b.spec.ts": ["b1", "b2"] });
+  assert.equal(shardHoldsWholeFiles(listOf({ "a.spec.ts": ["a1", "a2"] }) as never, whole as never, "."), true);
+  assert.equal(shardHoldsWholeFiles(listOf({ "a.spec.ts": ["a1", "a2"], "b.spec.ts": ["b1"] }) as never, whole as never, "."), false, "b is split across shards");
+  assert.equal(shardHoldsWholeFiles(listOf({ "a.spec.ts": ["a1"] }) as never, null, "."), false, "the whole list unread");
+  const dir = app();
+  const plan = serverPlanOf(envOf(dir), recorded, dir, ["a.spec.ts"], { current: 1, total: 2 }, true);
+  assert.ok(plan && plan.unshard === true);
+  assert.equal(serverPlanOf(envOf(dir), recorded, dir, ["a.spec.ts"], { current: 1, total: 2 }, false), null);
+  assert.equal(serverPlanOf(envOf(dir), recorded, dir, ["a.spec.ts"], null)?.unshard, undefined, "no shard: nothing to lift");
+});
+
+test("a recording invocation of a sharded config lifts the shard before its file filter", async () => {
+  const { invocationArgs } = await import("../src/report");
+  assert.deepEqual(invocationArgs({ files: ["/r/a.spec.ts"], blobFile: null, unshard: true }).slice(0, 1), ["--shard=1/1"]);
+  assert.ok(!invocationArgs({ files: ["/r/a.spec.ts"], blobFile: null }).includes("--shard=1/1"));
+  assert.ok(!invocationArgs({ files: null, blobFile: null, unshard: true }).includes("--shard=1/1"), "ambient runs no test: no shard to lift");
+});

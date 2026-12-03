@@ -241,6 +241,31 @@ test("past its walk budget every guard trips", () => {
   assert.deepEqual(stateGuards([route("/x", "app/api/x/route.ts")], sourceTree(files), { maxWalks: 2 })[0]!.guards, EVERY);
 });
 
+test("the build's route states: every route's, from its closure's entries; none at all when middleware or a proxy refuses route mode", async () => {
+  const { routeStatesFor } = await import("../src/evidence/server/state-guards");
+  const routes = [
+    { id: "route:/c/timing/dispatch-board", closure: ["file:app/c/timing/dispatch-board/page.tsx", "file:lib/request-counter.ts"], outputs: [], consumers: [], flags: [] },
+    { id: "route:/c/timing/fleet-status", closure: ["file:app/c/timing/fleet-status/page.tsx"], outputs: [], consumers: [], flags: ["prerendered" as const] },
+  ];
+  const tree = sourceTree(BENCH);
+  assert.deepEqual(routeStatesFor({ routes, admission: [], closureBudgetExceeded: false, unplaced: [] } as never, tree), [
+    { route: "route:/c/timing/dispatch-board", stores: [{ id: "store:process:request-counters", access: "writer" }], guards: [] },
+    { route: "route:/c/timing/fleet-status", stores: [{ id: "store:cache", access: "reader" }], guards: [] },
+  ]);
+  // Every route runs on a refused build: no store is read for it, and nothing is walked.
+  let reads = 0;
+  const counting = { ...tree, read: (file: string) => (reads++, tree.read(file)) };
+  assert.equal(routeStatesFor({ routes, admission: ["proxy"], closureBudgetExceeded: false, unplaced: [] } as never, counting), null);
+  assert.equal(reads, 0);
+});
+
+test("the job sends each route's state by its id; a refused build's none", async () => {
+  const { statesOf } = await import("../src/evidence/job");
+  const states = [{ route: "route:/a", stores: [{ id: "store:db", access: "reader" as const }], guards: ["shared_state" as const] }];
+  assert.deepEqual([...statesOf({ states })], [["route:/a", { stores: [{ id: "store:db", access: "reader" }], guards: ["shared_state"] }]]);
+  assert.equal(statesOf({ states: null }).size, 0);
+});
+
 // ---- Review round 2 (review-code-1-fable.md): each probe as a test. ----
 
 test("fable B3: an async IIFE left running, an async callback to forEach, an async map kept and never awaited are background work", () => {
