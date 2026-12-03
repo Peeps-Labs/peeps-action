@@ -1443,7 +1443,8 @@ function footprintsV3(key, members, input2) {
       bound: bound.state === "verified" ? { state: "verified", routes: bound.routes.map(route) } : bound,
       isolation: (input2.isolation.get(member.run) ?? []).map((a) => ({ ...a, flags: [...a.flags] })),
       producers: producers.map((f) => tokenOf(key, f)),
-      effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) }
+      effects: { writes: effects.writes.map((s2) => tokenOf(key, s2)), reads: effects.reads.map((s2) => tokenOf(key, s2)) },
+      landedOnRecorded: input2.landed.get(member.run) === true
     });
   }
   return {
@@ -3523,7 +3524,9 @@ function v3PartsOf(records, attributed) {
     producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
   }
   const { cause, run } = attributed.result.qualification;
-  return { bounds, producers, isolation: /* @__PURE__ */ new Map(), effects: /* @__PURE__ */ new Map(), invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
+  const verdicts = attributed.result.landed;
+  const landed = new Map([...bounds.keys()].map((run2) => [run2, Object.hasOwn(verdicts, run2) && verdicts[run2] === true]));
+  return { bounds, producers, isolation: /* @__PURE__ */ new Map(), effects: /* @__PURE__ */ new Map(), landed, invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
 }
 async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, physical = false) {
   const reporterPath = import_node_path16.default.join(__dirname, "reporter.js");

@@ -286,6 +286,7 @@ test("v3 footprints: each member's bound, isolation, producers and effects, and 
     isolation: new Map([["r1", [{ retry: 0, repeatEachIndex: 0, flags: ["reset_first" as const] }]]]),
     producers: new Map([["r1", ["file:app/api/x/route.ts"]], ["r2", []]]),
     effects: new Map([["r1", { writes: ["store:process:*"], reads: ["store:db"] }], ["r2", { writes: [], reads: [] }]]),
+    landed: new Map([["r1", true], ["r2", false]]),
     inventory: [identity],
     contracts: ["r2"],
     invocations: [{ runs: ["r1", "r2"], excess: ["/api/x"], servedUnexplained: false }],
@@ -298,6 +299,8 @@ test("v3 footprints: each member's bound, isolation, producers and effects, and 
   assert.deepEqual(r1.bound, { state: "verified", routes: [tokenOf(key, "route:/c/:id"), tokenOf(key, "route:/api/x")] });
   assert.deepEqual(r1.producers, [tokenOf(key, "file:app/api/x/route.ts")]);
   assert.deepEqual(r1.effects, { writes: [tokenOf(key, "store:process:*")], reads: [tokenOf(key, "store:db")] });
+  assert.equal(r1.landedOnRecorded, true);
+  assert.equal(blob.members.find((m) => m.run === "r2")!.landedOnRecorded, false);
   assert.deepEqual(blob.members.find((m) => m.run === "r2")!.bound, { state: "all_routes", cause: "script" });
   assert.deepEqual(blob.inventory, [identityToken(key, identity)]);
   assert.deepEqual(blob.invocations, [{ runs: ["r1", "r2"], excess: [tokenOf(key, "route:/api/x")], servedUnexplained: false }]);
@@ -341,6 +344,7 @@ test("attribution's verdict reaches the upload: with a v3 writer and every part,
     bounds: new Map([["r1", { state: "verified" as const, routes: ["/a"] }]]),
     producers: new Map([["r1", []]]),
     effects: new Map([["r1", { writes: [], reads: [] }]]),
+    landed: new Map([["r1", false]]),
     isolation: new Map(),
     inventory: [],
     contracts: [],

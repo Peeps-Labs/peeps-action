@@ -632,7 +632,10 @@ function v3PartsOf(
     producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
   }
   const { cause, run } = attributed.result.qualification;
-  return { bounds, producers, isolation: new Map(), effects: new Map(), invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
+  // Attribution's verdict per member: every own-host request landed on a recorded route; a run it never saw didn't.
+  const verdicts = attributed.result.landed;
+  const landed = new Map([...bounds.keys()].map((run) => [run, Object.hasOwn(verdicts, run) && verdicts[run] === true]));
+  return { bounds, producers, isolation: new Map(), effects: new Map(), landed, invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
 }
 
 async function runPlaywright(
