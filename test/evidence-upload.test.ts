@@ -299,6 +299,8 @@ test("v3 footprints: each member's bound, isolation, producers and effects, and 
   assert.deepEqual(r1.bound, { state: "verified", routes: [tokenOf(key, "route:/c/:id"), tokenOf(key, "route:/api/x")] });
   assert.deepEqual(r1.producers, [tokenOf(key, "file:app/api/x/route.ts")]);
   assert.deepEqual(r1.effects, { writes: [tokenOf(key, "store:process:*")], reads: [tokenOf(key, "store:db")] });
+  assert.equal(r1.landedOnRecorded, true);
+  assert.equal(blob.members.find((m) => m.run === "r2")!.landedOnRecorded, false);
   assert.deepEqual(blob.members.find((m) => m.run === "r2")!.bound, { state: "all_routes", cause: "script" });
   assert.deepEqual(blob.inventory, [identityToken(key, identity)]);
   assert.deepEqual(blob.invocations, [{ runs: ["r1", "r2"], excess: [tokenOf(key, "route:/api/x")], servedUnexplained: false }]);
