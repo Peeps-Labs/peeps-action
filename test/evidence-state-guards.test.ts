@@ -546,6 +546,44 @@ test("allowlist, the program: an unreadable fill key (a literal, a template, an 
   notTotal("second registry, a second prefix", { "lib/other-state.ts": `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function otherState<T>(name: string, create: () => T): T { return (slots[Symbol.for("other." + name)] ??= create()) as T; }\n` });
 });
 
+// Fable final review B3: four shapes the allowlist admitted that drop nothing, or not all.
+test("allowlist, B3: the key's name must fit its keys (String over Symbols names none, Symbol.keyFor over strings throws), a parameter can't shadow the prefix constant, and an optional chain anywhere on the call path may skip the reset", () => {
+  const at = (body: string) => ({ "app/api/bench/test-reset/route.ts": `import { resetProcessState } from "@/lib/process-state";\n${body}` });
+  const total = (files: Record<string, string>) => {
+    const state = routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], sourceTree({ ...BENCH, ...files }))[0]!;
+    assert.equal(state.totalReset, true, state.notTotal);
+  };
+  // 1. `String(sym)` is "Symbol(peeps-bench.x)": no key starts with the prefix, so none is dropped.
+  assert.match(notTotal("String(key) over Symbol keys", probeRegistry(`  for (const key of Object.getOwnPropertySymbols(slots)) {\n    const name = String(key);\n    if (!name.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }`)), /name/);
+  assert.match(notTotal("String(key) over Reflect.ownKeys", probeRegistry(`  for (const key of Reflect.ownKeys(slots)) {\n    const name = String(key);\n    if (!name.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }`)), /name/);
+  // `Symbol.keyFor` of a string throws: the route 500s with every slot in place.
+  const strings = (name: string) => ({ "lib/process-state.ts": `const PREFIX = "peeps-bench.";\nconst slots = globalThis as unknown as Record<string, unknown>;\nexport function processState<T>(name: string, create: () => T): T { return (slots[PREFIX + name] ??= create()) as T; }\nexport function resetProcessState(): string[] {\n  for (const key of Object.keys(slots)) {\n    const name = ${name};\n    if (!name?.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }\n  return [];\n}\n` });
+  assert.match(notTotal("Symbol.keyFor over string keys", strings("Symbol.keyFor(key as never)")), /name/);
+  notTotal("key.description over string keys", strings("(key as any).description"));
+  total(strings("String(key)"));
+  total(probeRegistry(`  for (const key of Object.getOwnPropertySymbols(slots)) {\n    const name = key.description;\n    if (!name?.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }`));
+  // 2. A parameter named like the module's constant shadows it: the proof read "peeps-bench.", the call cleared one sub-prefix.
+  const shadow = { "lib/process-state.ts": `const PREFIX = "peeps-bench.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nexport function processState<T>(name: string, create: () => T): T { return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\nexport function resetProcessState(PREFIX: string): string[] {\n  for (const key of Object.getOwnPropertySymbols(slots)) {\n    const name = Symbol.keyFor(key);\n    if (!name?.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }\n  return [];\n}\n` };
+  assert.match(notTotal("a parameter shadows PREFIX", { ...shadow, ...at(`export async function POST() { return Response.json({ cleared: resetProcessState("peeps-bench.counters.") }); }\n`) }), /PREFIX/);
+  notTotal("a parameter shadows PREFIX, called with the whole prefix", { ...shadow, ...at(`export async function POST() { return Response.json({ cleared: resetProcessState("peeps-bench.") }); }\n`) });
+  notTotal("the key's name shadows PREFIX", probeRegistry(`  for (const key of Object.getOwnPropertySymbols(slots)) {\n    const PREFIX = Symbol.keyFor(key);\n    if (!PREFIX?.startsWith(PREFIX)) continue;\n    delete slots[key];\n  }`));
+  // 3. An optional chain on the call path: when the receiver is nullish the whole chain short-circuits and the reset never runs.
+  const log = { "lib/log.ts": `export const logger: { info(v: unknown): void; child: { info(v: unknown): void } } | undefined = undefined;\n` };
+  for (const call of ["logger?.info(resetProcessState())", "logger?.child.info(resetProcessState())", "(logger?.info)(resetProcessState())", "logger?.child?.info(resetProcessState())"]) {
+    assert.match(notTotal(call, { ...log, ...at(`import { logger } from "@/lib/log";\nexport async function POST() {\n  ${call};\n  return Response.json({ ok: true });\n}\n`) }), /condition/);
+    notTotal(`const r = await ${call}`, { ...log, ...at(`import { logger } from "@/lib/log";\nexport async function POST() {\n  const r = await ${call};\n  return Response.json({ r });\n}\n`) });
+  }
+  total({ ...log, ...at(`import { logger } from "@/lib/log";\nexport async function POST() {\n  logger!.info(resetProcessState());\n  return Response.json({ ok: true });\n}\n`) });
+});
+
+// Fable final review (non-blocking 6): a listed file the tree can't read proves nothing about process state.
+test("a listed file the program can't read keeps the reset from being total, and the reason names it", () => {
+  const tree = sourceTree(BENCH);
+  const state = routeStates([route("/api/bench/test-reset", "app/api/bench/test-reset/route.ts")], { ...tree, files: () => [...tree.files!(), "lib/ghost.ts"] })[0]!;
+  assert.equal(state.totalReset, undefined);
+  assert.match(state.notTotal ?? "", /lib\/ghost\.ts can't be read/);
+});
+
 test("a registry get() or reset() that bumps a module counter trips shared_state; the plain accessor doesn't", () => {
   const reg = (getBody: string) => ({ "lib/reg.ts": `const PREFIX = "x.";\nconst slots = globalThis as unknown as Record<symbol, unknown>;\nconst audit = { n: 0 };\nexport function get<T>(name: string, create: () => T): T { ${getBody} return (slots[Symbol.for(PREFIX + name)] ??= create()) as T; }\n`, "app/api/x/route.ts": `import { get } from "@/lib/reg";\nexport function GET() { return Response.json({ d: get("draft", () => ({ t: "" })).t }); }\n` });
   assert.ok(one(reg("audit.n++;"), "app/api/x/route.ts")!.includes("shared_state"));
@@ -609,4 +647,26 @@ test("module initialization: a displayName set at the top level, a let reassigne
   assert.ok(flags(`let on = false;\nexport function x() { on = true; return on; }\n`, "x()").includes("shared_state"));
   assert.ok(flags(`import pino from "pino";\nconst PATHS = ["authorization"];\nexport function x() { return pino({ redact: { paths: PATHS } }); }\n`, "x()").includes("shared_state"));
   assert.ok(flags(`let n = 0;\nsetInterval(() => { n++; }, 1000);\nexport const x = () => n;\n`, "x()").includes("shared_state"));
+});
+
+// Fable final review B1: a function value handed on at module scope never runs at load; only code
+// that runs at load is initialization. The pushed dec6ff7 tripped every one of these.
+test("module initialization exempts no handler handed on: export default handler, export default withX(handler), export const GET = handler and export const GET = wrap(handler) trip shared_state as a direct export does", () => {
+  const wrap = { "lib/wrap.ts": `export function wrap<T>(fn: T): T { return fn; }\n` };
+  const app = `let hits = 0;\nasync function handler() { hits++; return Response.json({ hits }); }`;
+  const pages = `let hits = 0;\nasync function handler(req: any, res: any) { hits++; res.json({ hits }); }`;
+  const shapes: Array<[string, string, string, Record<string, string>]> = [
+    ["export const GET = handler", "app/api/x/route.ts", `${app}\nexport const GET = handler;\n`, {}],
+    ["export const GET = wrap(handler)", "app/api/x/route.ts", `import { wrap } from "@/lib/wrap";\n${app}\nexport const GET = wrap(handler);\n`, wrap],
+    ["export default handler", "pages/api/x.ts", `${pages}\nexport default handler;\n`, {}],
+    ["export default wrap(handler)", "pages/api/x.ts", `import { wrap } from "@/lib/wrap";\n${pages}\nexport default wrap(handler);\n`, wrap],
+    ["a const arrow handed on", "app/api/x/route.ts", `let hits = 0;\nconst handler = async () => { hits++; return Response.json({ hits }); };\nexport const GET = handler;\n`, {}],
+    ["a Map written by a handler handed on", "app/api/x/route.ts", `const cache = new Map<string, number>();\nasync function handler() { cache.set("a", 1); return Response.json({}); }\nexport const GET = handler;\n`, {}],
+    ["a package wrapper", "pages/api/x.ts", `import { withSentry } from "@sentry/nextjs";\n${pages}\nexport default withSentry(handler);\n`, {}],
+    ["handed on through a module the route imports", "app/api/x/route.ts", `import { handler } from "@/lib/h";\nexport const GET = handler;\n`, { "lib/h.ts": `let hits = 0;\nexport async function handler() { hits++; return Response.json({ hits }); }\n` }],
+  ];
+  for (const [label, file, text, extra] of shapes) assert.ok(one({ ...extra, [file]: text }, file)!.includes("shared_state"), label);
+  // What does run at load stays initialization: the wrapper's own counter, a handed-on function's displayName.
+  assert.ok(!one({ "lib/wrap.ts": `let wraps = 0;\nexport function wrap<T>(fn: T): T { wraps++; return fn; }\n`, "app/api/x/route.ts": `import { wrap } from "@/lib/wrap";\nexport const GET = wrap(async () => Response.json({ ok: true }));\n` }, "app/api/x/route.ts")!.includes("shared_state"), "the wrapper's body runs once, at load");
+  assert.ok(!one({ "pages/api/x.ts": `async function handler(req: any, res: any) { res.json({ ok: true }); }\nhandler.displayName = "x";\nexport default handler;\n` }, "pages/api/x.ts")!.includes("shared_state"), "a property set at load on the handler");
 });
