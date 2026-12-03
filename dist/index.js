@@ -1430,7 +1430,7 @@ function segmentsOf(route) {
 }
 function encodeMatcher(key, route) {
   const out = segmentsOf(route).map((segment) => {
-    if (segment === "*" || segment === "**") return segment;
+    if (segment === "*" || segment === "**" || segment === "*+") return segment;
     if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
     if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
     if (segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment)) return ":id";
@@ -2397,7 +2397,7 @@ var isNumOrNull = (v) => v === null || isNum(v);
 function rawLine(v) {
   if (typeof v !== "object" || v === null) return false;
   const l = v;
-  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs);
+  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs) && (l.handlerEndMs === void 0 || isNum(l.handlerEndMs));
 }
 function rawLog(v) {
   if (typeof v !== "object" || v === null) return false;
@@ -2811,6 +2811,7 @@ async function recordServer(input2) {
 function surfaceMeetsPath(surface, path26) {
   const want = segments(surface);
   const have = segments(path26);
+  if (want.includes(MANY)) return manyMeet(want, have);
   for (let i = 0; i < want.length; i++) {
     const segment = want[i];
     if (segment === "**") return true;
@@ -2832,6 +2833,34 @@ function readable(segment) {
   } catch {
     return null;
   }
+}
+var MANY = "*+";
+function segmentMeets(segment, had) {
+  if (segment.startsWith(":") || had === ":id") return true;
+  const wanted = readable(segment);
+  const read = readable(had);
+  return wanted === null || read === null || wanted === read;
+}
+function manyMeet(want, have) {
+  const memo = /* @__PURE__ */ new Map();
+  const meet = (i, j) => {
+    const key = i * (have.length + 1) + j;
+    const held = memo.get(key);
+    if (held !== void 0) return held;
+    let result;
+    if (i === want.length) result = j === have.length;
+    else {
+      const segment = want[i];
+      if (segment === "**") result = true;
+      else if (segment === "*") result = j < have.length;
+      else if (j >= have.length) result = false;
+      else if (segment === MANY) result = meet(i, j + 1) || meet(i + 1, j + 1);
+      else result = segmentMeets(segment, have[j]) && meet(i + 1, j + 1);
+    }
+    memo.set(key, result);
+    return result;
+  };
+  return meet(0, 0);
 }
 
 // src/evidence/server/isolation.ts

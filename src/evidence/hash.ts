@@ -12,7 +12,7 @@
  * - a route is hashed per segment (8 bytes, `route-segment\0<segment>`), so the server's
  *   segment matcher still meets `/orders/7` with `/orders/:id`. Per segment: split on
  *   `/`, strip `;…`, drop empty segments, decode (an undecodable escape is `:id`), then
- *   classify before lowercasing. A matcher keeps `*` and `**`, writes any `:x` as `:id`,
+ *   classify before lowercasing. A matcher keeps `*`, `**` and `*+`, writes any `:x` as `:id`,
  *   and reads Next's `[x]`, `[...x]` and `[[...x]]` as `:id`, `*` and `**`; a path's only
  *   marker is an exact `:id`.
  *   Every other segment is lowercased and hashed.
@@ -83,7 +83,8 @@ function segmentsOf(route: string): string[] {
 /** A route matcher, as the server's `segmentsMeet` reads its `want` side. */
 export function encodeMatcher(key: Buffer, route: string): string {
   const out = segmentsOf(route).map((segment) => {
-    if (segment === "*" || segment === "**") return segment;
+    // `*+` (PQA-3201 A3): one or more whole segments, then the rest; Peeps' encodeRoute keeps it too.
+    if (segment === "*" || segment === "**" || segment === "*+") return segment;
     if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
     if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
     // A parameter's name says nothing the matcher needs: every one leaves as `:id`.

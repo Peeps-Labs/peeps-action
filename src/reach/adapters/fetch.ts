@@ -6,7 +6,7 @@
 import ts from "typescript";
 import type { ConventionFactory, Node } from "../convention";
 import type { FileFacts, Sym } from "../graph";
-import { surfaceMeetsPath } from "../match";
+import { surfaceMeetsFetched } from "../match";
 import { staticChain } from "../syntax";
 import { hostsOf } from "./hosts";
 
@@ -17,17 +17,6 @@ const CLIENT = new Set(["axios", "ky", "got", "ofetch", "superagent", "$fetch"])
 const VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "request"]);
 const GLOBALS = new Set(["globalThis", "global", "window", "self"]);
 const MENTIONS_REQUEST = /\b(?:fetch|ofetch|got|ky|axios|superagent)\b|\.(?:get|post|put|patch|delete|head|options|request)\(/;
-/** Navigation (S4b review, Fable B1): a link, a form, the router, a redirect, a revalidation, each sends the browser (or Next) to a route. */
-const MENTIONS_NAVIGATION = /\b(?:href|action|redirect|permanentRedirect|revalidatePath|push|replace|prefetch)\b/;
-/** Calls that navigate to their first argument: `redirect` and `permanentRedirect` (next/navigation), `revalidatePath` (next/cache). */
-const NAVIGATING_CALLS = new Set(["redirect", "permanentRedirect", "revalidatePath"]);
-/** `NextResponse.redirect(url)`, `Response.redirect(url)`. */
-const REDIRECTING_RESPONSES = new Set(["NextResponse", "Response"]);
-/** The router's navigations: `router.push/replace/prefetch(url)` on a `useRouter()` binding. */
-const ROUTER_METHODS = new Set(["push", "replace", "prefetch"]);
-/** Elements whose attribute names a route: a Link's or an anchor's href, a form's action. */
-const NAVIGATING_ATTRIBUTES: Record<string, string> = { Link: "href", a: "href", form: "action" };
-
 /** Hosts that are this machine: a URL on one may be the app's own. */
 const LOOPBACK_HOSTS = /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0(?:\.0\.0\.0)?|\[::1?\])(?::[^/]*)?$/i;
 /**
@@ -57,25 +46,24 @@ interface Marks {
 
 /**
  * Every request one source makes, for a route's consumer edges (PQA-3201 A2): each direct
- * request's path, and apart from them each navigation's (a link, a form, the router, a redirect),
- * or opaque when an address can't be read. A `x.get(…)` with a literal path
+ * request's path, or opaque when an address can't be read. A `x.get(…)` with a literal path
  * counts too (an extra edge only widens); one with an unread address is left out unless `x`
- * is a known client, as the reach leaves a binding it can't prove is one.
+ * is a known client, as the reach leaves a binding it can't prove is one. Navigations are the
+ * test bound's reader's (`navigationsIn`), the one reader of them (review sol P1, Opus B2).
  */
 export function requestsIn(
   file: string,
   text: string,
   importedClients: ReadonlySet<string> = new Set(),
-  /** `navigation: false` reads the code's own requests only (a test's bound follows links and redirects by its own rules, A5); `ownHosts`: the app's own, as `hostsOf` gives them. */
-  options: { navigation?: boolean; ownHosts?: ReadonlySet<string> } = {},
-): { paths: string[]; navigations: string[]; opaque: boolean } {
-  const navigation = options.navigation !== false;
-  const foreign = (address: string) => foreignHost(address, options.ownHosts);
-  // Where the code sends the browser (or Next) apart from what it requests: the server follows them callee-ward only (orchestrator ruling 1).
-  const navigations = new Set<string>();
+  /** The paths an address the syntax alone can't read can only be, or null (the scanner's producer trace: `fetch(ownHost("/api/health"))`, BUILD-PLAN §10). */
+  resolve?: (address: ts.Expression) => string[] | null,
+  /** The app's own hosts, as `hostsOf` gives them: a literal URL on one is a request to this app (review Fable final, non-blocking 5). */
+  ownHosts: ReadonlySet<string> = NO_HOSTS,
+): { paths: string[]; opaque: boolean } {
+  const foreign = (address: string) => foreignHost(address, ownHosts);
   const paths = new Set<string>();
   let opaque = false;
-  if (!MENTIONS_REQUEST.test(text) && !(navigation && MENTIONS_NAVIGATION.test(text))) return { paths: [], navigations: [], opaque };
+  if (!MENTIONS_REQUEST.test(text)) return { paths: [], opaque };
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(file) ? ts.ScriptKind.TSX : undefined);
   // A client a factory makes here (`const api = axios.create(…)`), or one imported that another module made.
   const clients = new Set(importedClients);
@@ -87,68 +75,39 @@ export function requestsIn(
     ts.forEachChild(node, findClients);
   };
   findClients(source);
-  // `const router = useRouter()`: its push, replace and prefetch navigate.
-  const routers = new Set<string>();
-  const findRouters = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isCallExpression(node.initializer) && ts.isIdentifier(node.initializer.expression) && node.initializer.expression.text === "useRouter") routers.add(node.name.text);
-    ts.forEachChild(node, findRouters);
-  };
-  findRouters(source);
-  // A navigation's target: a path when it can be read, opaque when it can't; one that isn't this app's (`#top`, `mailto:`) is no edge.
-  const navigate = (target: ts.Expression | undefined): void => {
-    const address = addressOf(target);
-    if (address === null) {
-      opaque = true;
-      return;
-    }
-    if (foreign(address)) return;
-    const path = fetchedPath(address);
-    if (path !== null) navigations.add(path.path);
-  };
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       const request = requestOf(node);
       if (request) {
         const client = request.direct || (request.root !== undefined && clients.has(request.root));
         const address = addressOf(node.arguments[0]);
-        const path = address === null ? null : fetchedPath(address);
         if (address !== null && foreign(address)) {
           // Another host's: no edge, and nothing unread.
-        } else if (path !== null) paths.add(path.path);
-        else if (client) opaque = true;
-      }
-      const callee = node.expression;
-      if (!navigation) {
-        // The code's own requests only.
-      } else if (ts.isIdentifier(callee) && NAVIGATING_CALLS.has(callee.text)) navigate(node.arguments[0]);
-      else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
-        if (callee.name.text === "redirect" && REDIRECTING_RESPONSES.has(callee.expression.text)) navigate(node.arguments[0]);
-        else if (ROUTER_METHODS.has(callee.name.text) && routers.has(callee.expression.text)) navigate(node.arguments[0]);
-      }
-    }
-    if (navigation && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
-      const attribute = ts.isIdentifier(node.tagName) ? NAVIGATING_ATTRIBUTES[node.tagName.text] : undefined;
-      for (const prop of attribute ? node.attributes.properties : []) {
-        if (!ts.isJsxAttribute(prop) || !ts.isIdentifier(prop.name) || prop.name.text !== attribute) continue;
-        const init = prop.initializer;
-        if (!init) continue;
-        if (ts.isStringLiteral(init)) navigate(init);
-        else if (ts.isJsxExpression(init) && init.expression) {
-          const value = init.expression;
-          // A form's action given a function is a server action, tied apart (route-closure.ts), not a URL.
-          if (attribute === "action" && (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value) || ts.isArrowFunction(value) || ts.isFunctionExpression(value))) continue;
-          // A Link's href object: its pathname.
-          if (ts.isObjectLiteralExpression(value)) {
-            const pathname = value.properties.find((p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "pathname") as ts.PropertyAssignment | undefined;
-            navigate(pathname?.initializer);
-          } else navigate(value);
+        } else {
+          const path = address === null ? null : fetchedPath(address);
+          if (path !== null) paths.add(path.path);
+          else if (client) {
+            const traced = node.arguments[0] && resolve ? resolve(node.arguments[0]) : null;
+            if (traced === null) opaque = true;
+            else for (const p of traced) paths.add(p);
+          }
         }
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { paths: [...paths].sort(), navigations: [...navigations].sort(), opaque };
+  return { paths: [...paths].sort(), opaque };
+}
+
+/** The own-host fetched paths a surface meets through the index the reach uses (tests, A3). */
+export function meetingPaths(paths: readonly string[], surface: string): string[] {
+  const index = new PathIndex<string>();
+  for (const p of paths) {
+    const fetched = fetchedPath(p);
+    if (fetched) index.add(fetched, p);
+  }
+  return index.meeting(surface);
 }
 
 /** The names a module exports that a client factory made (`export const api = axios.create(…)`). */
@@ -162,22 +121,41 @@ const marksOf = (sym: Sym): Marks => (sym.marks.fetch ??= {}) as Marks;
 const clientsOf = (facts: FileFacts): Set<string> => (facts.data.fetchClients ??= new Set<string>()) as Set<string>;
 
 /**
- * A fetched address as a footprint would read it: no host, no query, and `${id}` as a
- * folded segment. A server fetching its own absolute URL is the same route, whatever the
- * host. Null with no path to read.
+ * A fetched address as a footprint would read it: no host, no query, dot segments resolved
+ * as the URL standard does, and a segment holding `${x}` as `*+`, one or more segments of
+ * anything (PQA-3201 A3: a value may hold `/`, so one `:id` could miss a deeper route). A
+ * server fetching its own absolute URL is the same route, whatever the host. Null with no
+ * path to read.
  */
-function fetchedPath(literal: string): Fetched | null {
+export function fetchedPath(literal: string): Fetched | null {
   const address = literal.replace(/^(?:https?:)?\/\/[^/]*/, "").replace(/^\$\{x\}(?=\/)/, "");
   if (!address.startsWith("/")) return null;
-  const path = address.split(/[?#]/)[0]!.replace(/\$\{x\}/g, ":id");
+  const raw = address.split(/[?#]/)[0]!;
+  const resolved = raw.includes("${x}") ? raw : dotless(raw);
+  const path = resolved
+    .split("/")
+    .map((segment) => (segment.includes("${x}") ? "*+" : segment))
+    .join("/");
   return { path: path.length > 1 ? path.replace(/\/+$/, "") : path, own: literal.startsWith("/") && !literal.startsWith("//") };
 }
 
+/** `.` and `..` segments resolved, as a request resolves them (`/c/../status` is `/status`). */
+function dotless(path: string): string {
+  const out: string[] = [];
+  for (const segment of path.split("/").slice(1)) {
+    if (segment === ".") continue;
+    if (segment === "..") out.pop();
+    else out.push(segment);
+  }
+  return `/${out.join("/")}`;
+}
+
 /** The address in a call's first argument, however it's written, with `${x}` for what's computed. */
-function addressOf(node: ts.Expression | undefined): string | null {
+export function addressOf(node: ts.Expression | undefined): string | null {
   if (!node) return null;
   if (ts.isStringLiteralLike(node)) return node.text;
-  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => `\${x}${span.literal.text}`).join("");
+  // A literal interpolation is its text (`${""}`, `${"../status"}`); anything else is `${x}`.
+  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => `${ts.isStringLiteralLike(span.expression) ? span.expression.text : "${x}"}${span.literal.text}`).join("");
   if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL") return addressOf(node.arguments?.[0]);
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
     const left = addressOf(node.left) ?? "${x}";
@@ -213,12 +191,16 @@ const pathOf = (call: ts.CallExpression): Fetched | null => {
  * share a word with the route: `${GITHUB}/repos/${o}/${r}/${id}` isn't `/:org/settings/:p`.
  */
 function bridges(surface: string, path: string, ownPath: boolean): boolean {
-  if (!surfaceMeetsPath(surface, path)) return false;
+  if (!surfaceMeetsFetched(surface, path)) return false;
   const have = path.split("/").filter(Boolean);
   if (have.length === 0) return true;
-  if (ownPath) return have.some((segment) => !segment.startsWith(":"));
+  const word = (segment: string) => !segment.startsWith(":") && segment !== "*+";
+  if (ownPath) return have.some(word);
   const want = surface.split("/").filter(Boolean);
-  return want.some((segment, i) => !/^(?::|\*)/.test(segment) && have[i] !== undefined && !have[i]!.startsWith(":") && segment.toLowerCase() === have[i]!.toLowerCase());
+  const literal = (segment: string) => !/^(?::|\*)/.test(segment);
+  // After a `*+` positions shift: any word in common, which the positional rule implies.
+  if (have.includes("*+")) return want.some((segment) => literal(segment) && have.some((h) => word(h) && segment.toLowerCase() === h.toLowerCase()));
+  return want.some((segment, i) => literal(segment) && have[i] !== undefined && !have[i]!.startsWith(":") && segment.toLowerCase() === have[i]!.toLowerCase());
 }
 
 /** Fetched paths by their segments, so a surface finds what might meet it without trying them all. */
@@ -249,14 +231,22 @@ class PathIndex<T> {
       for (const child of node.children.values()) collect(child);
     };
     const visit = (node: TrieNode<T>, at: number) => {
+      // A fetched `*+` takes one or more of the surface's segments: everything beneath it, checked whole.
+      const many = node.children.get("*+");
+      if (many && at < want.length) collect(many);
       if (at === want.length) {
         for (const entry of node.values) if (bridges(surface, entry.fetched.path, entry.fetched.own)) found!.push(entry.value);
         return;
       }
       const segment = want[at]!;
       if (segment === "*" || segment === "**") return collect(node);
+      // One or more segments, then the rest: everything beneath, which `bridges` then checks whole.
+      if (segment === "*+") {
+        for (const child of node.children.values()) collect(child);
+        return;
+      }
       if (segment.startsWith(":")) {
-        for (const child of node.children.values()) visit(child, at + 1);
+        for (const [key, child] of node.children) if (key !== "*+") visit(child, at + 1);
         return;
       }
       for (const key of new Set([normal(segment), ":id"])) {
@@ -265,6 +255,7 @@ class PathIndex<T> {
       }
     };
     visit(this.root, 0);
+    found = [...new Set(found)];
     this.memo.set(surface, found);
     return found;
   }

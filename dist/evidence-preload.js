@@ -87,6 +87,13 @@ if (dir && (process.env.NODE_V8_COVERAGE === dir || requestsOnly) && require("no
     };
     if (!upgrade) res.once("finish", () => end(true));
     res.once("close", () => end(false));
+    if (!upgrade && typeof res.end === "function") {
+      const realEnd = res.end;
+      res.end = function(...args) {
+        if (line.handlerEndMs === void 0) line.handlerEndMs = Date.now();
+        return realEnd.apply(this, args);
+      };
+    }
   };
   const net = require("node:net");
   const emit = net.Server.prototype.emit;
