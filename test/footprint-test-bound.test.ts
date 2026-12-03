@@ -472,6 +472,46 @@ test("public file", async ({ request }) => { await request.get("/robots.txt"); }
   assert.deepEqual(pagesOnly({}), ["/nowhere"]);
 });
 
+// Fable re-check B4: the not-found mapping may replace only a path the source graph is complete for. Metadata routes
+// (robots, sitemap, manifest, favicon, icons, social images) are entries at the URL Next serves them; a path whose last
+// segment has a file extension (a sitemap's generated `/sitemap/0.xml`) keeps its literal path, as d210dc5 bound it.
+test("a metadata route binds as itself (robots.txt, sitemap.xml, manifest, icons, social images, a page's link to robots.txt); a generated sitemap entry or any path with an extension keeps its literal path", () => {
+  const metadata = {
+    "app/robots.ts": "export default function robots() { return { rules: [] }; }\n",
+    "app/sitemap.ts": "export async function generateSitemaps() { return [{ id: 0 }]; }\nexport default function sitemap() { return []; }\n",
+    "app/manifest.ts": "export default function manifest() { return { name: \"x\" }; }\n",
+    "app/opengraph-image.tsx": "export default function Image() { return null; }\n",
+    "app/icon.tsx": "export default function Icon() { return null; }\n",
+    "app/favicon.ico": "ico",
+    "app/page.tsx": 'export default function Home() { return <a href="/robots.txt">robots</a>; }\n',
+  };
+  const got = run(
+    {
+      "bench-tests/q18.spec.ts": spec(`test("robots", async ({ request }) => { await request.get("/robots.txt"); });
+test("sitemap", async ({ request }) => { await request.get("/sitemap.xml"); });
+test("manifest", async ({ request }) => { await request.get("/manifest.webmanifest"); });
+test("images", async ({ request }) => { await request.get("/opengraph-image"); await request.get("/icon"); await request.get("/favicon.ico"); });
+test("generated sitemap", async ({ request }) => { await request.get("/sitemap/0.xml"); });
+test("report", async ({ request }) => { await request.get("/exports/report.csv"); });
+test("home links robots", async ({ page }) => { await page.goto("/"); });`),
+    },
+    metadata,
+  );
+  const of = (title: string) => routesOf(got.get(title)).filter((r) => r !== "/api/bench/test-reset");
+  assert.deepEqual(of("robots"), ["/robots.txt"]);
+  assert.deepEqual(of("sitemap"), ["/sitemap.xml"]);
+  assert.deepEqual(of("manifest"), ["/manifest.webmanifest"]);
+  assert.deepEqual(of("images"), ["/favicon.ico", "/icon", "/opengraph-image"]);
+  assert.deepEqual(of("generated sitemap"), ["/sitemap/0.xml"], "an extension: the literal path, unbounded on the server");
+  assert.deepEqual(of("report"), ["/exports/report.csv"]);
+  assert.deepEqual(of("home links robots"), ["/", "/robots.txt"]);
+  // Without the files, a path with an extension still keeps its literal path; one without goes to the not-found record.
+  const bare = run({ "bench-tests/q19.spec.ts": spec(`test("robots", async ({ request }) => { await request.get("/robots.txt"); });
+test("nowhere", async ({ request }) => { await request.get("/nowhere"); });`) });
+  assert.deepEqual(routesOf(bare.get("robots")).filter((r) => r !== "/api/bench/test-reset"), ["/robots.txt"]);
+  assert.deepEqual(routesOf(bare.get("nowhere")).filter((r) => r !== "/api/bench/test-reset"), ["/_not-found"]);
+});
+
 test("A5-10: fixtures through a re-export, a spec-local extend, module-level helpers, top-level hooks of a fixture module, and named hook callbacks", () => {
   const got = run({
     "bench-tests/fx-base.ts": `import { test as base } from "@playwright/test";
