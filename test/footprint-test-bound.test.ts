@@ -40,14 +40,14 @@ const APP: Record<string, string> = {
   "app/raw/route.ts": 'import { NextResponse } from "next/server";\nexport async function GET(req) { return NextResponse.redirect(new URL("/done", req.url)); }\n',
 };
 
-function run(specs: Record<string, string>, app: Record<string, string> = {}): Map<string, TestBoundResult> {
+function run(specs: Record<string, string>, app: Record<string, string> = {}, extra: { ownHosts?: string[] } = {}): Map<string, TestBoundResult> {
   const tree: Record<string, string> = { ...APP, ...app, "bench-tests/fixtures.ts": FIXTURES, ...specs };
   const read = (file: string) => {
     const text = tree[file];
     if (text === undefined) throw new Error(`ENOENT ${file}`);
     return text;
   };
-  const results = testBounds({ files: Object.keys(tree), read, specs: Object.keys(specs), appRoots: [""] });
+  const results = testBounds({ files: Object.keys(tree), read, specs: Object.keys(specs), appRoots: [""], ...extra });
   return new Map(results.map((r) => [r.title, r]));
 }
 
@@ -527,6 +527,11 @@ test("the bounds request carries the suite's global setups and teardowns and its
   const unread = { config: { configFile: "/repo/apps/web/playwright.config.ts", globalSetup: "/repo/apps/web/setup.ts" }, suites: [] } as never;
   assert.equal(boundsRequestOf(env, [], unread, []).globalSetups.length, 0);
   assert.equal(boundsRequestOf(env, [], unread, []).hooksUnread, true);
+  // The app's own hosts, from the app-start's ready URL and each project's baseURL (review Fable final, non-blocking 5); none known, none sent.
+  const named = { config: { configFile: "/repo/apps/web/playwright.config.ts", projects: [{ name: "a", use: { baseURL: "https://web.internal:8443/" } }, { name: "b" }] }, suites: [] } as never;
+  const withApp = { workspace: "/repo", workingDirectory: "/repo/apps/web", app: { start: "next start", readyUrl: "http://app:3000/health", reset: null } } as never;
+  assert.deepEqual(boundsRequestOf(withApp, [], named, []).ownHosts, ["app:3000", "web.internal:8443"]);
+  assert.equal("ownHosts" in boundsRequestOf(env, [], list, []), false);
   const tree: Record<string, string> = { "app/x/page.tsx": "export default function P() { return null; }\n", "a.spec.ts": 'import { test } from "@playwright/test";\ntest("a", async ({ page }) => { await page.goto("/x"); });\n' };
   const [result] = testBounds({ files: Object.keys(tree), read: (f) => tree[f]!, specs: ["a.spec.ts"], appRoots: [""], hooksUnread: true });
   assert.deepEqual(result!.bound, { state: "all_routes", cause: "address" });
@@ -716,4 +721,11 @@ test("a route's request to a literal URL on another host bounds nothing; one to 
     },
   );
   assert.deepEqual(routesOf(got.get("mail")), ["/api/bench/test-reset", "/api/mail", "/api/save", "/done"]);
+  // Review Fable final (non-blocking 5): the app's own host under another name is this app when the job names it (`ownHosts`).
+  const named = {
+    "app/api/mail/route.ts": 'import { send } from "../../../lib/send";\nexport async function POST() { await send(); return Response.json({}); }\n',
+    "lib/send.ts": 'export async function send() { await fetch("http://app:3000/api/save", { method: "POST" }); }\n',
+  };
+  assert.deepEqual(routesOf(run({ "bench-tests/m.spec.ts": spec(`test("mail", async ({ request }) => { await request.post("/api/mail"); });`) }, named).get("mail")), ["/api/bench/test-reset", "/api/mail"], "unnamed: another host");
+  assert.deepEqual(routesOf(run({ "bench-tests/m.spec.ts": spec(`test("mail", async ({ request }) => { await request.post("/api/mail"); });`) }, named, { ownHosts: ["app:3000"] }).get("mail")), ["/api/bench/test-reset", "/api/mail", "/api/save", "/done"], "named: this app's");
 });

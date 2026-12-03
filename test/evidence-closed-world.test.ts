@@ -23,3 +23,22 @@ test("a custom server, a wrapper, a shell construct or anything unread is not; n
   assert.equal(of("next start", ["proxy"]), false);
   assert.equal(of("next start", ["routing_config"]), true, "another admission flag says nothing about who serves");
 });
+
+// Review Fable final (non-blocking 1): a preload is a start wrapper; a package another than Next's, a
+// newline, and npm's pre/post lifecycle scripts run code this reader doesn't see.
+test("a preload in the command's environment or the job's, another npx package, a newline, or a pre/post lifecycle script is not a closed world", () => {
+  for (const start of ["NODE_OPTIONS=--require=./hook.cjs next start", "NODE_OPTIONS=--import=./hook.mjs next start", "NODE_OPTIONS=--max-old-space-size=4096 next start", "NODE_PATH=./shims next start", "FOO=--require=./hook.cjs next start", "npx --package=evil-next next start", "npx --package evil-next next start", "npx -p evil-next next start", "npx -c 'next start'", "next start\nnode proxy.js", "next start -p 3001\r\nnode proxy.js --listen 3000 --to 3001", "node proxy.js &\nnext start"]) assert.equal(of(start), false, JSON.stringify(start));
+  // The job's own environment, which the app inherits: a preload there wraps the start too; a memory flag doesn't.
+  const env = (vars: Record<string, string | undefined>, start = "next start") => closedWorld({ start, scripts, admission: [], env: vars });
+  for (const options of ["--require ./hook.cjs", "--require=./hook.cjs", "-r ./hook.cjs", "--import ./hook.mjs", "--import=./hook.mjs", "--loader ts-node/esm", "--experimental-loader=./l.mjs", "--max-old-space-size=4096 --require ./hook.cjs"]) assert.equal(env({ NODE_OPTIONS: options }), false, options);
+  assert.equal(env({ NODE_PATH: "./shims" }), false, "NODE_PATH");
+  assert.equal(env({ NODE_OPTIONS: "--max-old-space-size=4096" }), true, "a memory flag wraps nothing");
+  assert.equal(env({ NODE_OPTIONS: "", NODE_PATH: "" }), true, "empty is none");
+  assert.equal(env({ NODE_OPTIONS: undefined }), true);
+  assert.equal(env({ NODE_OPTIONS: "--require ./hook.cjs" }, "node .next/standalone/server.js"), false, "the standalone server is Node too");
+  // npm runs `pre<name>` and `post<name>` beside the script (yarn classic, pnpm and bun may too): unread code around the start.
+  const lifecycle = { start: "next start", prestart: "node proxy.js &", serve: "next start", postserve: "node after.js", dev: "next dev", build: "next build", both: "npm run build && npm run serve" };
+  for (const start of ["npm start", "npm run start", "yarn start", "pnpm start", "bun run start", "npm run serve", "pnpm run serve", "npm run both"]) assert.equal(closedWorld({ start, scripts: lifecycle, admission: [] }), false, start);
+  assert.equal(closedWorld({ start: "npm run dev", scripts: lifecycle, admission: [] }), true, "a script with no lifecycle hooks of its own");
+  assert.equal(closedWorld({ start: "next start", scripts: lifecycle, admission: [] }), true, "not through npm: the hooks don't run");
+});

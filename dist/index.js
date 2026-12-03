@@ -1327,8 +1327,11 @@ var referencesOf = (factored) => factored.routes.reduce((n, r) => n + r.closure.
 
 // src/evidence/closed-world.ts
 var MAX_DEPTH = 4;
-var SHELL = /[|&;<>()$`\\'"*?[\]{}~!#]/;
+var SHELL = /[|&;<>()$`\\'"*?[\]{}~!#\n\r]/;
 var ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=[^\s]*$/;
+var NODE_ASSIGNMENT = /^(?:NODE_OPTIONS|NODE_PATH)=|--(?:require|import|loader)\b/;
+var PRELOAD = /^(?:-r|--require|--import|--loader|--experimental-loader)(?:=|$)/;
+var NPX_PASSIVE = /* @__PURE__ */ new Set(["--no-install", "--yes", "-y", "--no", "--quiet", "-q", "--prefer-offline", "--prefer-online"]);
 var STANDALONE = /^(?:\.\/)?(?:[\w@.-]+\/)*\.next\/standalone\/server\.js$/;
 function kindOf2(command, scripts, depth) {
   if (depth > MAX_DEPTH) return null;
@@ -1340,12 +1343,16 @@ function kindOf2(command, scripts, depth) {
 }
 function simpleKind(words, scripts, depth) {
   let rest = words;
-  while (rest.length > 0 && ENV_ASSIGNMENT.test(rest[0])) rest = rest.slice(1);
+  while (rest.length > 0 && ENV_ASSIGNMENT.test(rest[0])) {
+    if (NODE_ASSIGNMENT.test(rest[0])) return null;
+    rest = rest.slice(1);
+  }
   const [head, ...args] = rest;
   if (head === void 0) return null;
   if (head === "npx") {
     const at = args.findIndex((word) => !word.startsWith("-"));
-    return at < 0 ? null : simpleKind(args.slice(at), scripts, depth);
+    if (at < 0 || args.slice(0, at).some((flag2) => !NPX_PASSIVE.has(flag2))) return null;
+    return simpleKind(args.slice(at), scripts, depth);
   }
   if (head === "next") return args[0] === "start" || args[0] === "dev" ? "server" : args[0] === "build" ? "build" : null;
   if (head === "node") return args.length >= 1 && STANDALONE.test(args[0]) && !args[0].split("/").includes("..") ? "server" : null;
@@ -1353,12 +1360,32 @@ function simpleKind(words, scripts, depth) {
   if (head === "npm") name = args[0] === "start" ? "start" : args[0] === "run" || args[0] === "run-script" ? args[1] : void 0;
   else if (head === "pnpm" || head === "yarn" || head === "bun") name = args[0] === "run" ? args[1] : head === "bun" ? void 0 : args[0];
   if (name === void 0 || scripts === null) return null;
+  if (Object.hasOwn(scripts, `pre${name}`) || Object.hasOwn(scripts, `post${name}`)) return null;
   const script = Object.hasOwn(scripts, name) ? scripts[name] : void 0;
   return typeof script === "string" ? kindOf2(script, scripts, depth + 1) : null;
 }
+function preloaded(env) {
+  if (!env) return false;
+  if ((env.NODE_PATH ?? "") !== "") return true;
+  return (env.NODE_OPTIONS ?? "").split(/\s+/).some((word) => PRELOAD.test(word));
+}
 function closedWorld(input2) {
   if (input2.start === null || input2.admission.includes("middleware") || input2.admission.includes("proxy")) return false;
+  if (preloaded(input2.env)) return false;
   return kindOf2(input2.start, input2.scripts, 0) === "server";
+}
+
+// src/reach/adapters/hosts.ts
+function hostsOf(urls) {
+  const out = /* @__PURE__ */ new Set();
+  for (const url of urls) {
+    try {
+      const host = new URL(url).host.toLowerCase();
+      if (host !== "") out.add(host);
+    } catch {
+    }
+  }
+  return out;
 }
 
 // src/evidence/hash.ts
@@ -1668,6 +1695,10 @@ async function uploadEvidence(transport, input2, log = say) {
 
 // src/evidence/job.ts
 var toolchain = (codecVersion = RECORDING_CODEC_VERSION) => `peeps-action@${ACTION_VERSION}/codec${codecVersion}/routes${ROUTE_ENCODER_VERSION}`;
+function ownHostsOf(harness) {
+  if (!harness) return [];
+  return [...hostsOf([...harness.appStart ? [harness.appStart.readyUrl] : [], ...(harness.projects ?? []).flatMap((p) => p.use?.baseURL === void 0 ? [] : [p.use.baseURL])])];
+}
 function harnessInputOf(job, enriched, read) {
   const sources = enriched.harness;
   let fixtures = "unreadable";
@@ -1764,7 +1795,7 @@ async function prepareImpact(input2, log = say2) {
       repoRootAbs = repoRoot;
       const rel = (file) => import_node_path7.default.relative(repoRoot, realOf(file)).split(import_node_path7.default.sep).join("/");
       const suite = input2.harness ? { config: input2.harness.suite.config === null ? null : rel(input2.harness.suite.config), specs: input2.harness.suite.specs.map(rel), globalSetups: input2.harness.suite.globalSetups.map(rel) } : void 0;
-      enriched = await (input2.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...suite ? { suite } : {} });
+      enriched = await (input2.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...suite ? { suite } : {}, ownHosts: ownHostsOf(input2.harness) });
     } catch {
       enriched = null;
     }
@@ -1788,7 +1819,8 @@ async function prepareImpact(input2, log = say2) {
   const closures = enriched ? unfactor(enriched.closures) : null;
   const digests = new Map(asked.map((collect) => [collect.projectId, harnessInput ? harnessDigests(collect.key, harnessInput) : null]));
   const leg = input2.legParts ? legOf({ ...input2.legParts, harness: asked.map((collect) => ({ projectId: collect.projectId, digests: digests.get(collect.projectId) ?? null })) }) : null;
-  const world = closures !== null && closedWorld({ start: input2.harness ? input2.harness.appStart?.start ?? input2.harness.webServer ?? null : null, scripts: packageScripts(input2.appDir), admission: closures.admission });
+  const serving = input2.harness?.appStart ? { start: input2.harness.appStart.start, dir: input2.appDir } : input2.harness?.webServer ? { start: input2.harness.webServer, dir: input2.harness.webServerDir ?? null } : null;
+  const world = closures !== null && closedWorld({ start: serving?.start ?? null, scripts: serving?.dir ? packageScripts(serving.dir) : null, admission: closures.admission, env: input2.harness?.env ?? null });
   if (closures) log(`route evidence: ${world ? "Next itself serves the app (a closed world)" : "not proven that Next itself serves the app, so no closed world"}`);
   const projects = [];
   for (const collect of asked) {
@@ -3583,6 +3615,7 @@ function harnessJobOf(env, list, rootDirAbs, specFiles) {
   return {
     appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
     webServer: singleWebServer(list.config.webServer),
+    webServerDir: list.config.configFile ? import_node_path17.default.dirname(abs(list.config.configFile)) : null,
     extraEnv: [],
     env: { ...process.env, CI: "1" },
     // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
@@ -3919,6 +3952,7 @@ function boundsRequestOf(env, specFiles, list, files) {
   const rel = (file) => import_node_path17.default.relative(env.workspace, file).split(import_node_path17.default.sep).join("/");
   const appRoot = rel(env.workingDirectory);
   const hooks = [...list.config.globalSetups ?? [], ...list.config.globalTeardowns ?? []];
+  const ownHosts = [...hostsOf([...env.app ? [env.app.readyUrl] : [], ...(list.config.projects ?? []).flatMap((p) => p.use?.baseURL === void 0 ? [] : [p.use.baseURL])])];
   return {
     kind: "testBounds",
     root: env.workspace,
@@ -3928,7 +3962,9 @@ function boundsRequestOf(env, specFiles, list, files) {
     globalSetups: hooks.map(rel),
     // Hooks the --list couldn't list while the config names one: what they do is unknown.
     ...list.config.globalSetups === void 0 && (list.config.globalSetup || list.config.globalTeardown) ? { hooksUnread: true } : {},
-    ...list.config.configFile ? { config: rel(list.config.configFile) } : {}
+    ...list.config.configFile ? { config: rel(list.config.configFile) } : {},
+    // The app's own hosts (the ready URL, a project's baseURL): a literal URL on one is this app's edge (review Fable final, non-blocking 5).
+    ...ownHosts.length > 0 ? { ownHosts } : {}
   };
 }
 async function boundsOf(env, specFiles, list) {

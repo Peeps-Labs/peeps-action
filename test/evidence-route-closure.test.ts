@@ -251,6 +251,61 @@ test("Next's handlers are route records (/_not-found, /_global-error, /_error), 
   assert.ok(route(all, "route:/_not-found").closure.includes("file:src/app/not-found.tsx"), route(all, "route:/_not-found").closure.join(", "));
 });
 
+// Fable final review B2: a target no route or public file serves is answered by Next's not-found
+// handler, so the edge goes there; with no such record the route is opaque, never nothing.
+test("a request or navigation to a path no route or public file serves is an edge to the not-found record (/_not-found, else a Pages /404 or /_error); with none the route is opaque; a public file or /_next is neither", () => {
+  const handler = (f: Map<string, string>, file: string, source: string) => {
+    const built = chunk([{ source, code: "function Handler() {\n  return 1;\n}" }], "h.js.map");
+    f.set(`server/${file}`, built.code);
+    f.set(`server/${file}.map`, built.map);
+    f.set(`server/${file}.nft.json`, JSON.stringify({ version: 1, files: [] }));
+  };
+  const withRequests = (files: Map<string, string>, requests: RouteRequests) => {
+    const read = (file: string) => files.get(file) ?? null;
+    const fingerprint = fingerprintBuild({ files: [...files.keys()], read, sourcePrefix: "" });
+    return routeClosures({ files: [...files.keys()], read, sourcePrefix: "", fingerprint, requests: new Map([["src/app/api/items/route.ts", requests]]), publicFiles: [{ path: "/robots.txt", file: "public/robots.txt" }] });
+  };
+  const dangling: RouteRequests = { paths: ["/api/missing", "/c/*+/edit"], navigations: ["/missing"], opaque: false };
+  const appNotFound = (f: Map<string, string>) => {
+    f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js", "/_not-found/page": "app/_not-found/page.js" }));
+    handler(f, "app/_not-found/page.js", `${P}src/app/not-found.tsx`);
+  };
+  const app = withRequests(build(appNotFound), dangling);
+  assert.deepEqual(route(app, "route:/api/items").navigates, ["route:/_not-found"]);
+  assert.deepEqual(route(app, "route:/_not-found").consumers, ["route:/api/items"]);
+  assert.deepEqual(route(app, "route:/api/items").flags, [], "the target is known, so nothing is opaque");
+  assert.deepEqual(route(app, "route:/sso").consumers, []);
+  // No not-found record: the route whose target is unknown is opaque.
+  const none = withRequests(build(), dangling);
+  assert.deepEqual(route(none, "route:/api/items").flags, ["opaque_dispatch"]);
+  assert.deepEqual(route(none, "route:/api/items").navigates, []);
+  assert.deepEqual(withRequests(build(), { paths: [], navigations: ["/missing"], opaque: false }).routes.find((r) => r.id === "route:/api/items")!.flags, ["opaque_dispatch"], "a navigation alone");
+  // A public file no route claims, Next's own /_next, and a route the build has: served, so no edge and nothing opaque.
+  const benign = withRequests(build(appNotFound), { paths: ["/robots.txt", "/_next/image", "/sso"], navigations: ["/robots.txt", "/_next/static/chunks/x.js"], opaque: false });
+  assert.deepEqual(route(benign, "route:/api/items").flags, []);
+  assert.deepEqual(route(benign, "route:/api/items").navigates, []);
+  assert.deepEqual(route(benign, "route:/_not-found").consumers, []);
+  assert.deepEqual(route(benign, "route:/sso").consumers, ["route:/api/items"]);
+  // A relative target resolves against the route's own path first (A5): one no route serves reaches the not-found record too.
+  const relative = withRequests(build(appNotFound), { paths: [], navigations: [], relative: ["missing", "../robots.txt", "../sso"], opaque: false });
+  assert.deepEqual(route(relative, "route:/api/items").navigates, ["route:/_not-found", "route:/sso"]);
+  assert.deepEqual(route(relative, "route:/api/items").flags, []);
+  assert.deepEqual(route(withRequests(build(), { paths: [], navigations: [], relative: ["missing"], opaque: false }), "route:/api/items").flags, ["opaque_dispatch"]);
+  // Pages Router: a `/404` page with code is the app's not-found; else `/_error`.
+  const pages = (manifest: Record<string, string>) =>
+    build((f) => {
+      f.set("server/pages-manifest.json", JSON.stringify(manifest));
+      for (const [key, file] of Object.entries(manifest)) if (file.endsWith(".js")) handler(f, file, `${P}src/pages${key}.tsx`);
+    });
+  const with404 = withRequests(pages({ "/_app": "pages/_app.js", "/_error": "pages/_error.js", "/404": "pages/404.js" }), dangling);
+  assert.deepEqual(route(with404, "route:/api/items").navigates, ["route:/404"]);
+  assert.deepEqual(route(with404, "route:/404").consumers, ["route:/api/items"]);
+  const withError = withRequests(pages({ "/_app": "pages/_app.js", "/_error": "pages/_error.js", "/404": "pages/404.html" }), dangling);
+  assert.deepEqual(route(withError, "route:/api/items").navigates, ["route:/_error"]);
+  assert.deepEqual(route(withError, "route:/_error").consumers, ["route:/api/items"]);
+  assert.deepEqual(route(withError, "route:/api/items").flags, []);
+});
+
 
 test("under a proxy no closure is read at all: a route's unreadable trace isn't even opened (fingerprint budget)", () => {
   let traces = 0;
@@ -620,6 +675,16 @@ test("requestsIn: a literal URL on another host is no request or navigation; a l
   assert.deepEqual(requestsIn("m.ts", foreign), { paths: [], opaque: false });
   const own = `export async function GET() { await fetch("http://127.0.0.1:3000/api/a"); await fetch("http://localhost/api/b"); await fetch(\`\${process.env.BASE}/api/c\`); }`;
   assert.deepEqual(requestsIn("o.ts", own), { paths: ["/api/a", "/api/b", "/api/c"], opaque: false });
+  // Review Fable final (non-blocking 5): the app's own host under another name (`http://app:3000`, a container) is this app, when the job names it.
+  const named = `export async function GET() { await fetch("http://app:3000/api/a"); await fetch("https://API.Postmarkapp.com/email"); redirect("http://host.docker.internal:3000/sso"); await fetch("http://127.0.0.2:3000/api/d"); }`;
+  assert.deepEqual(requestsIn("n.ts", named), { paths: ["/api/d"], opaque: false }, "unnamed, another host; any 127.x is this machine");
+  const hosts = new Set(["app:3000", "host.docker.internal:3000"]);
+  assert.deepEqual(requestsIn("n.ts", named, new Set(), undefined, hosts), { paths: ["/api/a", "/api/d"], opaque: false });
+  const { navigationsIn } = require("../src/footprint/test-bound") as typeof import("../src/footprint/test-bound");
+  assert.deepEqual(navigationsIn("n.ts", named), { navigations: [], rewrites: [], relative: [], opaque: false }, "a redirect to another host is no navigation of this app");
+  assert.deepEqual(navigationsIn("n.ts", named, undefined, hosts), { navigations: ["/sso"], rewrites: [], relative: [], opaque: false }, "to the app's own host, it is");
+  const { hostsOf } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  assert.deepEqual([...hostsOf(["http://App:3000/health", "https://web.internal:8443/", "http://localhost:3000", "not a url", "/relative"])], ["app:3000", "web.internal:8443", "localhost:3000"]);
 });
 
 // I6 (bench /robots.txt): a public file no route claims is a static route, its closure the file, no code run.
