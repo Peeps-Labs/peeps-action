@@ -52,20 +52,22 @@ export async function isModule(file: string): Promise<boolean> {
  * snapshots holds requests. The customer's own options stay, so an attempt their
  * policy keeps is the trace they'd have had; the reporter deletes the rest, and reads
  * the policy from \`peepsCustomerTrace\`, per project. A mode this doesn't know (from a
- * later Playwright) is left alone.
+ * later Playwright) is left alone, unless v3 records physical requests (below).
  */
 /**
  * When v3 records each attempt's physical requests (`physical`), every trace keeps snapshots,
  * whatever the customer's options say: without them the trace holds no request, and a whole,
  * empty trace would pass the HAR check with nothing to check (review Fable re-check B11-R).
- * A trace whose snapshots the customer turned off is read and then deleted, never kept
+ * A trace whose snapshots the customer turned off, or whose mode this doesn't know (Peeps can't
+ * tell which attempts it would keep), is read and then deleted, never kept
  * (`peepsCustomerSnapshots`, `takeFootprint`).
  */
 const recordTraces = (physical: boolean) => `const recordTrace = (use) => {
   const trace = use?.trace;
   const mode = (typeof trace === "string" ? trace : trace?.mode) ?? "off";
   const physical = ${physical ? "true" : "false"};
-  if (!physical && !["off", "retain-on-failure", "on-first-retry", "retry-with-trace", "on-all-retries", "retain-on-first-failure", "retain-on-failure-and-retries"].includes(mode))
+  const known = ["off", "retain-on-failure", "on-first-retry", "retry-with-trace", "on-all-retries", "retain-on-first-failure", "retain-on-failure-and-retries"].includes(mode);
+  if (!physical && !known)
     return { ...use, peepsCustomerTrace: mode };
   return {
     ...use,
@@ -73,8 +75,10 @@ const recordTraces = (physical: boolean) => `const recordTrace = (use) => {
     trace: mode === "off"
       ? { mode: "on", snapshots: true, screenshots: false, sources: false }
       : { ...(typeof trace === "object" ? trace : {}), mode: "on", ...(physical ? { snapshots: true } : {}) },
-    // Snapshots the customer turned off and Peeps turned on: the reporter reads the trace, then deletes it.
-    ...(physical && typeof trace === "object" && trace?.snapshots === false ? { peepsCustomerSnapshots: false } : {}),
+    // Set on every use rewritten, so a project's own value wins over the top level's it inherits. Snapshots the
+    // customer turned off and Peeps turned on, or a mode this doesn't know (which attempts it keeps is unknown):
+    // the reporter reads the trace, then deletes it.
+    ...(physical ? { peepsCustomerSnapshots: (known || mode === "on") && !(typeof trace === "object" && trace?.snapshots === false) } : {}),
   };
 };
 withEvidence.use = recordTrace(withEvidence.use);

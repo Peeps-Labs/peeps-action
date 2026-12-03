@@ -95,7 +95,7 @@ export function takeFootprint(
   const baseUrls = [process.env.BASE_URL, use.baseURL].filter((url): url is string => typeof url === "string" && url !== "");
   const footprint = footprintFromTrace(traces.map((a) => a.path!), { baseUrls, origins });
   const policy = typeof use.peepsCustomerTrace === "string" ? use.peepsCustomerTrace : undefined;
-  // A trace with snapshots the customer turned off is Peeps' alone: never kept as theirs (security review on B11-R).
+  // A trace with snapshots the customer turned off, or forced over a mode Peeps doesn't know, is Peeps' alone: never kept as theirs (security review on B11-R).
   if (use.peepsCustomerSnapshots === false || !keepsTrace(policy, attempt)) {
     for (const trace of traces) {
       attempt.attachments.splice(attempt.attachments.indexOf(trace), 1);

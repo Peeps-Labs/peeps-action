@@ -275,7 +275,8 @@ function withRequests(footprint: Footprint, requests: Array<{ path: string; meth
  * Whether the customer's own policy would have kept this attempt's trace, from
  * Playwright's `_shouldCaptureTrace` and `_shouldAbandonTrace`. With no policy the
  * wrapper didn't apply, and a mode from a later Playwright was left alone: neither
- * recording is ours to delete.
+ * recording is ours to delete. A physical recording forces such a mode on, and deletes
+ * that trace by `peepsCustomerSnapshots` instead.
  */
 export function keepsTrace(
   policy: string | undefined,

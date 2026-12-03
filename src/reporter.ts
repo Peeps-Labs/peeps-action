@@ -360,7 +360,7 @@ export default class PeepsCiReporter implements Reporter {
       error: error?.message?.slice(0, 4000),
       errorStack: error?.stack?.slice(0, 8000),
       retry: result.retry,
-      ...(sent ? { footprint: sent } : {}),
+      ...(sent && this.plan.footprints ? { footprint: sent } : {}),
     });
     // Retries: only the final attempt closes the run.
     if (narrowed ? isLastAttempt(test, result) : result.retry >= test.retries || result.status === "passed") {

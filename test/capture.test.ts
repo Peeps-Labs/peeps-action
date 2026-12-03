@@ -427,7 +427,7 @@ test("a physical recording remembers that the customer turned snapshots off, so 
   try {
     const config = ((await require(capture.configPath)) as { default: { use?: Record<string, unknown>; projects?: Array<{ use?: Record<string, unknown> }> } }).default;
     assert.equal(config.use?.peepsCustomerSnapshots, false);
-    assert.equal(config.projects?.[0]?.use?.peepsCustomerSnapshots, undefined, "their own \"on\" has snapshots by default: kept as theirs");
+    assert.equal(config.projects?.[0]?.use?.peepsCustomerSnapshots, true, "their own \"on\" has snapshots by default: kept as theirs, over the top level's false");
   } finally {
     await capture.cleanup();
   }

@@ -75,7 +75,7 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
     const query = p.indexOf("?");
     let bare = query === -1 ? p : p.slice(0, query);
     // `next/image` of an own-host path is a request to that route: keep its url (BUILD-PLAN §10).
-    if (bare === "/_next/image" && query !== -1) {
+    if (bare.endsWith("/_next/image") && query !== -1) {
       try {
         const url = new URLSearchParams(p.slice(query + 1)).get("url");
         if (url && url.startsWith("/") && !url.startsWith("//")) bare = `${bare}?url=${url}`;

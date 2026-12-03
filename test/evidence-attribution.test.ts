@@ -246,7 +246,7 @@ test("the caller's clock stops attribution part way, and it refuses (sol 16)", (
 });
 
 test("an unplanned attempt is in its invocation as all-routes: its HAR is still checked, and a missing one refuses (review sol 11)", () => {
-  const log = (paths: string[]) => ({ state: "complete" as const, lines: paths.map((p) => ({ method: "GET", path: p, status: 200 })), probes: 0, inFlight: 0, overflow: false });
+  const log = (paths: string[]) => ({ state: "ok" as const, lines: paths.map((p) => line(p)), probes: 0, inFlight: 0, overflow: false });
   const gathered = (har: { complete: boolean; requests: Array<{ path: string }> } | null) => ({
     invocations: [{ log: log(["/a", "/b"]), tests: ["t1", "u1"], buildChanged: false }],
     records: [
@@ -258,9 +258,9 @@ test("an unplanned attempt is in its invocation as all-routes: its HAR is still 
     staticAssets: new Set<string>(),
     buildId: "b",
   });
-  const ok = attribute(attributionInputOf(gathered({ complete: true, requests: [{ path: "/b" }] }) as never));
+  const ok = attribute(attributionInputOf(gathered({ complete: true, requests: [{ path: "/b" }] })));
   assert.equal(ok.qualification.cause, null, JSON.stringify(ok.qualification));
-  const missing = attribute(attributionInputOf(gathered(null) as never));
+  const missing = attribute(attributionInputOf(gathered(null)));
   assert.equal(missing.qualification.cause, "exact_base_incomplete");
 });
 
@@ -291,7 +291,7 @@ test("the join is by where a test is written: every project's and repeat's attem
   assert.deepEqual(byLocation.get("e2e/a.spec.ts:9")?.bound, { state: "all_routes", cause: "address" });
   // Chromium's and Firefox's attempts of one declaration: different test ids, one location, one bound.
   const gathered = {
-    invocations: [{ log: { state: "complete" as const, lines: [{ method: "GET", path: "/a", status: 200 }, { method: "GET", path: "/b", status: 200 }], probes: 0, inFlight: 0, overflow: false }, tests: ["chromium-id", "firefox-id"], buildChanged: false }],
+    invocations: [{ log: { state: "ok" as const, lines: [line("/a"), line("/b")], probes: 0, inFlight: 0, overflow: false }, tests: ["chromium-id", "firefox-id"], buildChanged: false }],
     records: [
       { testId: "chromium-id", runId: "r1", retry: 0, file: "e2e/a.spec.ts", line: 3, har: { complete: true, requests: [{ path: "/a" }] } },
       { testId: "firefox-id", runId: "r2", retry: 0, file: "e2e/a.spec.ts", line: 3, har: { complete: true, requests: [{ path: "/b" }] } },
@@ -301,7 +301,7 @@ test("the join is by where a test is written: every project's and repeat's attem
     staticAssets: new Set<string>(),
     buildId: "b",
   };
-  assert.equal(attribute(attributionInputOf(gathered as never)).qualification.cause, null);
+  assert.equal(attribute(attributionInputOf(gathered)).qualification.cause, null);
 });
 
 // ---------------------------------------------------------------------------
