@@ -47,7 +47,8 @@ export function harnessEnvNames(extraEnv: readonly string[], referenced: readonl
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Sorted keys at every level, so equal values give equal text whatever order they came in. */
-function canonical(value: unknown): string {
+/** A value as JSON with every object's keys sorted: the same value, however it was written, is the same text. */
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value !== null && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);

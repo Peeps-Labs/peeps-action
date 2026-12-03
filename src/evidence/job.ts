@@ -258,13 +258,17 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
   // Every project's digests before any upload: the leg is the same whichever upload fails.
   const digests = new Map(asked.map((collect) => [collect.projectId, harnessInput ? harnessDigests(collect.key, harnessInput) : null]));
   const leg = input.legParts ? legOf({ ...input.legParts, harness: asked.map((collect) => ({ projectId: collect.projectId, digests: digests.get(collect.projectId) ?? null })) }) : null;
+  // A13 review (sol 5): version 3 goes up only under a leg it names; with none, every project records as version 2.
+  const unnamed = leg === null && asked.some((c) => Math.min(c.codecVersion, writer) >= 3);
+  if (unnamed) log("recording at version 2 for verified selection because this job's leg couldn't be named (a project's harness wasn't read)");
   // Whether Next itself serves the app: the action's app-start, run in the app's directory, else Playwright's webServer
   // command, run in its config's; each through the package scripts of where it runs, under the job's environment (all_routes precision, v).
   const serving = input.harness?.appStart ? { start: input.harness.appStart.start, dir: input.appDir } : input.harness?.webServer ? { start: input.harness.webServer, dir: input.harness.webServerDir ?? null } : null;
   const world = closures !== null && closedWorld({ start: serving?.start ?? null, scripts: serving?.dir ? packageScripts(serving.dir) : null, admission: closures.admission, env: input.harness?.env ?? null });
   if (closures) log(`route evidence: ${world ? "Next itself serves the app (a closed world)" : "not proven that Next itself serves the app, so no closed world"}`);
   const projects: PreparedProject[] = [];
-  for (const collect of asked) {
+  for (const asks of asked) {
+    const collect = unnamed ? { ...asks, codecVersion: Math.min(asks.codecVersion, 2) } : asks;
     // Version 3 needs Peeps to read it and this action to write it, and every route's state (A9, A10).
     let blob = fingerprintRecording(fingerprint, collect.key);
     const harness = digests.get(collect.projectId) ?? null;

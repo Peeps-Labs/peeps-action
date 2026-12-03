@@ -178,7 +178,7 @@ test("with the writer at 3 and every route's state, the fingerprint goes up as v
   const lines: string[] = [];
   const sink = transport();
   await prepare(
-    { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness: HARNESS, states: everyState, writer: 3 },
+    { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness: HARNESS, states: everyState, writer: 3, legParts: { job: "e2e", platform: "linux", arch: "x64", node: "22.1.0" } },
     (line) => lines.push(line),
   );
   const { decodePayload } = await import("../src/evidence/codec");
@@ -196,7 +196,7 @@ test("the v3 fingerprint says whether Next itself serves the app: the app-start,
   const world = async (harness: import("../src/evidence/job").HarnessJob) => {
     const sink = transport();
     const lines: string[] = [];
-    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness, states: everyState, writer: 3 }, (line) => lines.push(line));
+    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness, states: everyState, writer: 3, legParts: { job: "e2e", platform: "linux", arch: "x64", node: "22.1.0" } }, (line) => lines.push(line));
     const blob = decodePayload(gunzipSync(sink.sent[0]!.bytes));
     assert.ok(blob.kind === "fingerprint" && "routes" in blob, lines.join("\n"));
     return blob.kind === "fingerprint" ? blob.closedWorld : undefined;
@@ -315,4 +315,19 @@ test("at version 3 the fingerprint goes up under the hashed leg, shard included,
   assert.notEqual(labels[0], labels[1], "two shards, two legs");
   assert.equal(labels[2], "e2e", "writer 2 keeps the job's name");
   assert.equal(legs[0], labels[0], "the announce's leg is the upload's");
+});
+
+// A13 review (sol 5): a v3 recording goes up only under an explicit leg; one that can't be named is version 2.
+test("at version 3 with no leg to name (a project's harness unread), every project records as version 2: its fingerprint under the job's name, its collect capped for the footprints", async (t) => {
+  const { app, sha } = await repository(t);
+  const sink = transport();
+  const logs: string[] = [];
+  const impact = await prepare(
+    { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async () => null, harness: HARNESS, states: everyState, writer: 3, legParts: { job: "e2e", platform: "linux", arch: "x64", node: "22.1.0" } },
+    (line) => logs.push(line),
+  );
+  assert.equal(impact?.leg, null);
+  assert.equal(new URLSearchParams(sink.sent[0]!.path.split("?")[1] ?? "").get("leg"), "e2e");
+  assert.deepEqual(impact?.projects.map((p) => p.collect.codecVersion), [2]);
+  assert.ok(logs.some((l) => /version 2/.test(l) && /leg/.test(l)), logs.join("\n"));
 });
