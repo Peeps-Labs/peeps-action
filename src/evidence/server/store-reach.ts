@@ -251,7 +251,7 @@ interface Module {
    * Of the takes, `fresh` only fill the slot when it is absent and do nothing else (a
    * registration through one can be proven fresh); `replaces` may overwrite a live value (a writer).
    */
-  registry: { slots: string; acquire: Map<string, number>; fresh: Set<string>; replaces: Set<string>; read: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string>; totalShape: Map<string, { prefix: string; keys: "symbol" | "any" }>; notTotal: Map<string, string> } | null;
+  registry: { slots: string; acquire: Map<string, number>; fresh: Set<string>; replaces: Set<string>; read: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string>; totalShape: Map<string, { prefix: string; over: "symbols" | "strings" | "all"; named: "symbol" | "string" | null }>; notTotal: Map<string, string> } | null;
   useCache: boolean;
   /** `"use server"` at the top: every export is a server action. */
   useServer: boolean;
@@ -1536,14 +1536,18 @@ class FunctionWalk {
 
   /** Where the walk is: `file:line code`, the code on one line and short. */
   /** Why a total-shaped reset with this prefix isn't total here, or null when it is (`reset-proof.ts`). */
-  private notTotalHere(shape: { prefix: string; keys: "symbol" | "any" }): string | null {
+  private notTotalHere(shape: { prefix: string; over: "symbols" | "strings" | "all"; named: "symbol" | "string" | null }): string | null {
     const site = this.at ? resetCallSite(this.module.source, this.at) : "a call Peeps can't place";
     if (site !== null) return site;
     const facts = this.program.resetFacts();
     if ("why" in facts) return facts.why;
     for (const fill of facts.fills) {
       if (!fill.prefix.startsWith(shape.prefix)) return `it clears "${shape.prefix}" and leaves the "${fill.prefix}" stores`;
-      if (shape.keys === "any" && fill.key === "symbol") return "it iterates string keys, and a slot is keyed by a Symbol";
+      // The loop must visit every slot, and the key's name must fit every slot's key (Fable B3, re-check B5).
+      if (shape.over === "strings" && fill.key === "symbol") return "it iterates string keys, and a slot is keyed by a Symbol";
+      if (shape.over === "symbols" && fill.key === "string") return "it iterates Symbol keys, and a slot is keyed by a string";
+      if (shape.named === "string" && fill.key === "symbol") return "it names its keys with String(), and a slot is keyed by a Symbol, whose name that isn't";
+      if (shape.named === "symbol" && fill.key === "string") return "it names its keys as Symbols, and a slot is keyed by a string, which has no Symbol name";
     }
     return null;
   }
