@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { exportedClients, requestsIn } from "../reach/adapters/fetch";
 import { Resolver } from "../reach/text-graph";
+import { navigationsIn } from "../footprint/test-bound";
 import { buildInputOf } from "./fingerprint/read-build";
 import { sha16, type Fingerprint } from "./fingerprint/rules";
 import { envNamesIn } from "./harness-env";
@@ -89,7 +90,10 @@ export function enrichNextDir(
       if (text === null) got = { paths: [], opaque: true };
       else {
         try {
-          got = requestsIn(source, text, importedClients(source, text), { ownHosts: own });
+          const requests = requestsIn(source, text, importedClients(source, text), { ownHosts: own });
+          // Navigations by the test bound's reader, the one reader of them; a rewrite is a request (review sol P1, Opus B2).
+          const nav = navigationsIn(source, text, own);
+          got = { paths: [...new Set([...requests.paths, ...nav.rewrites])].sort(), navigations: nav.navigations, relative: nav.relative, opaque: requests.opaque || nav.opaque };
         } catch {
           // A source the parser can't take could request anything.
           got = { paths: [], opaque: true };

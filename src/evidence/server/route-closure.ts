@@ -31,6 +31,8 @@ export interface RouteRequests {
   paths: string[];
   /** Where it navigates (a link, a form, the router, a redirect), apart from what it requests; absent is none. */
   navigations?: string[];
+  /** Literal targets relative to the page (`../y`): each route holding the source resolves them against its own path. */
+  relative?: string[];
   /** It also requests, or navigates to, an address the scanner can't read. */
   opaque: boolean;
 }
@@ -195,6 +197,18 @@ function outputPath(file: string): string | null {
   if (!match) return null;
   const page = match[1]!;
   return page === "index" ? "/" : `/${page}`;
+}
+
+/** A relative target against a route's path, as a browser resolves it: `../y` from `/a/b` is `/y`; query and fragment dropped. */
+export function resolveRelative(base: string, relative: string): string {
+  const target = relative.split(/[?#]/)[0]!;
+  const segments = base.split("/").filter(Boolean).slice(0, -1);
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") segments.pop();
+    else segments.push(part);
+  }
+  return `/${segments.join("/")}`;
 }
 
 export function routeClosures(input: RouteBuildInput): RouteClosures {
@@ -372,6 +386,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const opaque = new Set<string>();
   const requestsOf = (source: string) => input.requestsFor?.(source, serverSources.has(source)) ?? input.requests?.get(source);
   const placed = [...new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.id, e.pattern!])).entries()];
+  const patternOfId = new Map(placed);
   const targetsOf = new Map<string, string[]>();
   const targets = (p: string) => {
     let hit = targetsOf.get(p);
@@ -407,6 +422,12 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
       if (requests.opaque) opaque.add(id);
       for (const p of requests.paths) reach(id, p, (target) => target !== id && consumers.get(target)!.add(id));
       for (const p of requests.navigations ?? []) reach(id, p, (target) => target !== id && navigates.get(id)!.add(target));
+      if ((requests.relative ?? []).length > 0) {
+        const base = patternOfId.get(id);
+        // A route with no path of its own can't resolve a relative target: it could be any.
+        if (base === undefined) opaque.add(id);
+        else for (const relative of requests.relative ?? []) reach(id, resolveRelative(base, relative), (target) => target !== id && navigates.get(id)!.add(target));
+      }
     }
   }
   const actions = json(input.read, "server/server-reference-manifest.json");
