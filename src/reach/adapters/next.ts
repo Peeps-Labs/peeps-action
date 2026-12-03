@@ -52,7 +52,7 @@ export const next: ConventionFactory = ({ files, read }) => {
     refusal: () => (moved ? "next_config_routing" : null),
     isGlobalFile: (file) => CONFIG.test(path.basename(file)) || belowRoots(file, roots).some((rest) => ROOT_LAYOUT.test(rest) || ROOT_FILE.test(rest)),
     isGlobalSymbol: (file) => belowRoots(file, roots).some((rest) => INSTRUMENTATION.test(rest)),
-    fileSurface: (file) => nextEntry(file, roots),
+    fileSurface: (file) => reachSurface(file, roots),
     ownsFile: (file) =>
       belowRoots(file, roots).some((rest) => /^(?:src\/)?(?:app|pages)\//.test(rest)) ||
       roots.some((root) => root !== "" && file.startsWith(`${root}/`) && !/(?:^|\/)(?:README|CHANGELOG|LICENSE)[^/]*$/i.test(file)),
@@ -60,6 +60,20 @@ export const next: ConventionFactory = ({ files, read }) => {
 };
 
 /** The surface of an entry file, or null when it isn't one. */
+/**
+ * The page a `/_next/data/<buildId>/<path>.json` request runs: Next serves a Pages Router page's
+ * getServerSideProps/getStaticProps data there, so it is a request to `/<path>` (`index.json` is
+ * `/`). `undefined` for any other path; `null` for a data path whose page can't be read (no page
+ * segment, not `.json`), which could be any page's.
+ */
+export function dataRoutePage(p: string): string | null | undefined {
+  if (!p.startsWith("/_next/data/")) return undefined;
+  const m = /^\/_next\/data\/[^/]+\/(.+)\.json$/.exec(p);
+  if (!m) return null;
+  const page = m[1]!;
+  return page === "index" ? "/" : `/${page.replace(/\/index$/, "")}`;
+}
+
 export function nextEntry(file: string, roots: string[]): string | null {
   for (const root of roots) {
     const prefix = root === "" ? "" : `${root}/`;
@@ -81,6 +95,59 @@ export function nextEntry(file: string, roots: string[]): string | null {
   return null;
 }
 
+/**
+ * The App Router's metadata conventions (Fable re-check B4), each at the URL Next serves it, as the
+ * build's `app-paths-manifest` keys it (`/robots.txt/route`, `/icon.png/route`, `/opengraph-image/route`):
+ * a generated `robots.ts`, `sitemap.ts` or `manifest.ts` gets its file's extension; a generated image
+ * route is the bare name; a static file keeps its own name. `generateSitemaps` entries (`/sitemap/0.xml`)
+ * are not read here: a request to one keeps its literal path.
+ */
+const METADATA_GENERATED: Record<string, string> = { robots: "robots.txt", sitemap: "sitemap.xml", manifest: "manifest.webmanifest" };
+const METADATA_IMAGE = /^(?:icon|apple-icon|opengraph-image|twitter-image)\d*$/;
+const METADATA_STATIC = /^(?:robots\.txt|sitemap\.xml|manifest\.(?:json|webmanifest)|favicon\.ico|(?:icon|apple-icon|opengraph-image|twitter-image)\d*\.(?:ico|jpe?g|png|svg|gif|webp))$/;
+
+/** The URL segment a metadata file is served at, or null when the name is no metadata convention. */
+function metadataEntry(name: string): string | null {
+  if (METADATA_STATIC.test(name)) return name;
+  const code = /^([a-z-]+\d*)\.[cm]?[jt]sx?$/.exec(name);
+  if (!code) return null;
+  const stem = code[1]!;
+  if (Object.hasOwn(METADATA_GENERATED, stem)) return METADATA_GENERATED[stem]!;
+  return METADATA_IMAGE.test(stem) ? stem : null;
+}
+
+/** Metadata Next injects into the <head> of every page under the file's segment: icons, social images, the manifest, the favicon. */
+const HEAD_INJECTED = /^(?:(?:icon|apple-icon|opengraph-image|twitter-image)\d*\.[a-z0-9]+|manifest\.[a-z]+|favicon\.ico)$/;
+const SITEMAP_CODE = /^sitemap\.[cm]?[jt]sx?$/;
+
+/**
+ * What a file serves on the reach path (Fable re-check 2, B6; re-check 3, B7/B8), by its path alone, present or
+ * gone: the metadata Next injects into every page's <head> under its segment (`icon`, `apple-icon`,
+ * `opengraph-image`, `twitter-image`, `manifest`, `favicon.ico`) is that segment's layout surface (`/**` at the root:
+ * everything, as a layout), never its own URL, since a change rewrites every page beneath; a sitemap code file serves
+ * `/sitemap.xml`, or `/sitemap/<id>.xml` when it exports `generateSitemaps`, which Next decides by export names the
+ * reach doesn't read, so both surfaces, always. Everything else is `nextEntry`'s (robots, a static sitemap.xml, pages, routes).
+ */
+export function reachSurface(file: string, roots: string[]): string | string[] | null {
+  for (const rest of belowRoots(file, roots)) {
+    for (const dir of ["app/", "src/app/"]) {
+      if (!rest.startsWith(dir)) continue;
+      const parts = rest.slice(dir.length).split("/");
+      const name = parts.pop()!;
+      const segments = routeSegments(parts);
+      if (segments === null) return null;
+      if (HEAD_INJECTED.test(name) && metadataEntry(name) !== null) return join([...segments, "**"]);
+      if (SITEMAP_CODE.test(name)) return [join([...segments, "sitemap.xml"]), join([...segments, "sitemap", "*"])];
+    }
+  }
+  return nextEntry(file, roots);
+}
+
+/** Whether a file name is an App Router metadata convention (`isMetadataFile("robots.ts")`). */
+export function isMetadataFile(name: string): boolean {
+  return metadataEntry(name) !== null;
+}
+
 function appEntry(rest: string): string | null {
   const parts = rest.split("/");
   const name = parts.pop()!;
@@ -88,6 +155,8 @@ function appEntry(rest: string): string | null {
   if (segments === null) return null;
   if (PAGE.test(name) || ROUTE.test(name)) return join(segments);
   if (BENEATH.test(name)) return join([...segments, "**"]);
+  const metadata = metadataEntry(name);
+  if (metadata !== null) return join([...segments, metadata]);
   return null;
 }
 

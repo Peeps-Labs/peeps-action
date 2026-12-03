@@ -20,7 +20,21 @@ import type { PeepsClient } from "./peeps";
 const execFileAsync = promisify(execFile);
 
 export interface PlaywrightList {
-  config: { rootDir?: string; projects?: Array<{ name: string; dependencies?: string[]; teardown?: string }>; globalSetup?: string | string[] | null; shard?: { current: number; total: number } | null };
+  config: {
+    rootDir?: string;
+    configFile?: string;
+    /** Resolved, as the `--list` (with `CI=1`) resolved it. */
+    workers?: number;
+    /** Playwright's webServer: one object, an array of them, or null. */
+    webServer?: unknown;
+    projects?: Array<{ name: string; dependencies?: string[]; teardown?: string; retries?: number; use?: { baseURL?: string; extraHTTPHeaders?: Record<string, string> } }>;
+    globalSetup?: string | string[] | null;
+    globalTeardown?: string | string[] | null;
+    /** PQA-3201 A2: every global setup and teardown, absolute, from the projects reporter; absent when it couldn't say. */
+    globalSetups?: string[];
+    globalTeardowns?: string[];
+    shard?: { current: number; total: number } | null;
+  };
   suites: PlaywrightSuite[];
 }
 export interface PlaywrightSuite {
@@ -102,18 +116,24 @@ export async function listTests(env: RunnerEnv, extraArgs: string[] = []): Promi
 
 /** The JSON report's projects, with the dependencies and teardown it leaves out. */
 function withProjectLinks(list: PlaywrightList, file: string): PlaywrightList {
-  let links: Array<{ name: string; dependencies?: string[]; teardown?: string }>;
+  let links: Array<{ name: string; dependencies?: string[]; teardown?: string; use?: { baseURL?: string; extraHTTPHeaders?: Record<string, string> } }>;
   try {
     links = JSON.parse(readFileSync(file, "utf8")) as typeof links;
   } catch {
     return list;
   }
+  let hooks: { setups?: string[]; teardowns?: string[] } = {};
+  try {
+    hooks = JSON.parse(readFileSync(`${file}.hooks.json`, "utf8")) as typeof hooks;
+  } catch {
+    hooks = {};
+  }
   const byName = new Map(links.map((link) => [link.name, link]));
   const projects = (list.config.projects ?? []).map((project) => {
     const link = byName.get(project.name);
-    return link ? { ...project, dependencies: link.dependencies ?? [], ...(link.teardown ? { teardown: link.teardown } : {}) } : project;
+    return link ? { ...project, dependencies: link.dependencies ?? [], ...(link.teardown ? { teardown: link.teardown } : {}), ...(link.use ? { use: link.use } : {}) } : project;
   });
-  return { ...list, config: { ...list.config, projects } };
+  return { ...list, config: { ...list.config, projects, ...(hooks.setups && hooks.teardowns ? { globalSetups: hooks.setups, globalTeardowns: hooks.teardowns } : {}) } };
 }
 
 /**
@@ -143,7 +163,18 @@ export async function buildInventoryRequest(env: RunnerEnv, list: PlaywrightList
   // the repository root, so it can match the tree at this commit.
   const rootDir = path.relative(env.workspace, rootDirAbs).split(path.sep).join("/") || ".";
   const files = await specFilePayload(env, list);
-  return { sha: env.sha, rootDir, list, files };
+  return { sha: env.sha, rootDir, list: withoutHarness(list), files };
+}
+
+/**
+ * The list as the inventory has always sent it: the harness fields A2 reads from the --list
+ * (each project's `use`, every global setup and teardown) are the job's own, never uploaded
+ * (review sol 17 on A7: today's bytes at writer 2).
+ */
+function withoutHarness(list: PlaywrightList): PlaywrightList {
+  const { globalSetups: _setups, globalTeardowns: _teardowns, ...config } = list.config;
+  const projects = config.projects?.map(({ use: _use, ...project }) => project);
+  return { ...list, config: { ...config, ...(projects ? { projects } : {}) } };
 }
 
 export async function runInventory(env: RunnerEnv, peeps: PeepsClient): Promise<void> {

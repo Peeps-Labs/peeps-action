@@ -147,3 +147,126 @@ test("the binding names the codec version written, so a codec 1 recording never 
     assert.match(new URLSearchParams(sink.sent[0]!.path.split("?")[1]).get("binding") ?? "", new RegExp(`/codec${codecVersion}/`));
   }
 });
+
+const HARNESS = {
+  appStart: { start: "npm start", readyUrl: "http://localhost:3000" },
+  extraEnv: [],
+  env: {},
+  suite: { config: null, specs: [], globalSetups: [] },
+  matrix: { leg: "e2e", values: null },
+};
+
+/** Every route's state, as A9/A10 will give it: none of them empty by accident. */
+const everyState = (closures: { routes: Array<{ id: string }> }) => new Map(closures.routes.map((r) => [r.id, { stores: [], guards: [] }]));
+
+test("with the writer at 2 the route evidence never runs: the scanner's input and the upload are today's (PQA-3201 A2, review sol P1-6)", async (t) => {
+  const { app, sha } = await repository(t);
+  let enriched = 0;
+  const enrich = async () => ((enriched += 1), null);
+  const sink = transport();
+  await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich, harness: HARNESS, states: everyState }, () => {});
+  assert.equal(enriched, 0, "no enrichment below writer 3");
+  const today = transport();
+  await prepareImpact({ appDir: app, sha, eventName: "push", leg: "e2e", collect, repository: await localRepository(app), transport: today }, () => {});
+  assert.deepEqual(gunzipSync(sink.sent[0]!.bytes), gunzipSync(today.sent[0]!.bytes));
+  assert.equal(gunzipSync(sink.sent[0]!.bytes)[4], 1);
+});
+
+test("with the writer at 3 and every route's state, the fingerprint goes up as version 3, its closures factored (PQA-3201 A2)", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const lines: string[] = [];
+  const sink = transport();
+  await prepare(
+    { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness: HARNESS, states: everyState, writer: 3 },
+    (line) => lines.push(line),
+  );
+  const { decodePayload } = await import("../src/evidence/codec");
+  const payload = gunzipSync(sink.sent[0]!.bytes);
+  assert.equal(payload[4], 3, lines.join("\n"));
+  const blob = decodePayload(payload);
+  assert.ok(blob.kind === "fingerprint" && blob.routes!.length === 1 && blob.closureSets!.length > 0);
+  assert.ok(lines.some((line) => /^route evidence: 1 route\(s\), \d+ closure set\(s\), \d+ reference\(s\), \d+ ms/.test(line)), lines.join("\n"));
+});
+
+test("the v3 fingerprint says whether Next itself serves the app: the app-start, else Playwright's one webServer command (all_routes precision, v)", async (t) => {
+  const { app, sha } = await repository(t);
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  const { decodePayload } = await import("../src/evidence/codec");
+  const world = async (harness: import("../src/evidence/job").HarnessJob) => {
+    const sink = transport();
+    const lines: string[] = [];
+    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => enrichNextDir(d, p, fp, extras.repoRoot, extras.suite), harness, states: everyState, writer: 3 }, (line) => lines.push(line));
+    const blob = decodePayload(gunzipSync(sink.sent[0]!.bytes));
+    assert.ok(blob.kind === "fingerprint" && "routes" in blob, lines.join("\n"));
+    return blob.kind === "fingerprint" ? blob.closedWorld : undefined;
+  };
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npx next start -p 3200", readyUrl: "http://localhost:3200" } }), true);
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "next start" }), true, "the action doesn't own the app: Playwright's webServer serves it");
+  assert.equal(await world({ ...HARNESS, appStart: { start: "node server.js", readyUrl: "http://localhost:3000" }, webServer: "next start" }), false, "the app-start is what serves it");
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: null }), false, "nothing known");
+  // Review Fable final (non-blocking 1): a webServer script resolves in the config's directory, where Playwright runs it, never the app's.
+  const e2e = path.join(path.dirname(app), "e2e");
+  await mkdir(e2e, { recursive: true });
+  await writeFile(path.join(e2e, "package.json"), JSON.stringify({ scripts: { start: "next start" } }));
+  await writeFile(path.join(app, "package.json"), JSON.stringify({ scripts: { start: "node server.js" } }));
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "npm start", webServerDir: e2e }), true, "the config directory's start script");
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "npm start" }), false, "no directory known to read the script from");
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "npm start", webServerDir: app }), false, "the app's own script is a custom server");
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npm start", readyUrl: "http://localhost:3000" }, webServerDir: e2e }), false, "the action's app-start runs in the app's directory");
+  // The job's environment the app inherits: a preload there wraps the start.
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npx next start -p 3200", readyUrl: "http://localhost:3200" }, env: { NODE_OPTIONS: "--require ./hook.cjs" } }), false, "a preload in the job's NODE_OPTIONS");
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npx next start -p 3200", readyUrl: "http://localhost:3200" }, env: { NODE_OPTIONS: "--max-old-space-size=4096" } }), true);
+});
+
+// Review Fable final (non-blocking 5): a literal URL on the app's own host is a request to this app, so the scanner is told the hosts.
+test("the enrichment is told the app's own hosts: the app-start's ready URL and each project's baseURL, as host[:port]", async (t) => {
+  const { app, sha } = await repository(t);
+  const hosts = async (harness: import("../src/evidence/job").HarnessJob | undefined) => {
+    let seen: string[] | undefined | null = null;
+    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: transport(), fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => ((seen = extras.ownHosts), enrichNextDir(d, p, fp, extras.repoRoot, extras.suite, undefined, extras.ownHosts)), harness, states: everyState, writer: 3 }, () => {});
+    return seen;
+  };
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  assert.deepEqual(await hosts({ ...HARNESS, appStart: { start: "next start", readyUrl: "http://app:3000/health" }, projects: [{ name: "a", use: { baseURL: "https://web.internal:8443/" } }, { name: "b", use: { baseURL: "not a url" } }, { name: "c" }] }), ["app:3000", "web.internal:8443"]);
+  assert.deepEqual(await hosts({ ...HARNESS, appStart: null }), []);
+  assert.deepEqual(await hosts(undefined), []);
+});
+
+test("a route evidence scan that throws or runs out of time still uploads today's fingerprint (review opus #1e)", async (t) => {
+  const { app, sha } = await repository(t);
+  for (const enrich of [async () => { throw new Error("boom"); }, async () => null]) {
+    const lines: string[] = [];
+    const sink = transport();
+    const impact = await prepare(
+      { appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: sink, fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich, harness: HARNESS, states: everyState, writer: 3 },
+      (line) => lines.push(line),
+    );
+    assert.ok(impact, lines.join("\n"));
+    assert.equal(gunzipSync(sink.sent[0]!.bytes)[4], 1, "version 1, as today");
+    assert.ok(lines.some((line) => line.includes("route evidence")), lines.join("\n"));
+  }
+});
+
+test("suite paths through a symlinked workspace are read repository-relative, as the realpath'd root is (Fable A2 #6)", async (t) => {
+  const { symlink, mkdtemp: mk } = await import("node:fs/promises");
+  const { realpathSync } = await import("node:fs");
+  const { app, sha } = await repository(t);
+  const link = path.join(await mk(path.join(tmpdir(), "peeps-link-")), "ws");
+  await symlink(app, link);
+  const root = realpathSync(app);
+  let suite: unknown;
+  await prepare(
+    {
+      appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: transport(),
+      fingerprint: async (d, p) => fingerprintNextDir(d, p),
+      enrich: async (_d, _p, _fp, extras) => ((suite = extras.suite), null),
+      harness: { ...HARNESS, suite: { config: path.join(link, "playwright.config.ts"), specs: [path.join(link, "e2e/a.spec.ts")], globalSetups: [path.join(link, "setup.ts")] } },
+      states: everyState, writer: 3,
+    },
+    () => {},
+  );
+  const rel = path.relative(await (await localRepository(app)).git("rev-parse", "--show-toplevel").then((s) => realpathSync(s.trim())), root).split(path.sep).join("/");
+  const under = (file: string) => (rel ? `${rel}/${file}` : file);
+  assert.deepEqual(suite, { config: under("playwright.config.ts"), specs: [under("e2e/a.spec.ts")], globalSetups: [under("setup.ts")] });
+});

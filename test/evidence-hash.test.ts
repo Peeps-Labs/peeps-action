@@ -141,3 +141,16 @@ test("a table's read and write share one id; only the prefix says which", () => 
   assert.equal(read, `table:r:${keyedId(key, "table", "orders")}`);
   assert.notEqual(tokenOf(key, "table:w:order_items").slice(8), write.slice(8));
 });
+
+test("an inventory identity is keyed as Peeps keys it: test: and the HMAC of its JSON (PQA-3201 A2)", () => {
+  const { identityToken } = require("../src/evidence/hash") as typeof import("../src/evidence/hash");
+  const rows = (vectors as unknown as { identities: Array<{ path: string; titlePath: string[]; project: string; repeat: number; value: string; token: string }> }).identities;
+  assert.ok(rows.length > 0);
+  for (const row of rows) assert.equal(identityToken(key, { path: row.path, titlePath: row.titlePath, project: row.project, repeat: row.repeat }), row.token, row.value);
+});
+
+test("store ids are keyed as Peeps keys them: all seven fixed ids (BUILD-PLAN §10)", () => {
+  const rows = (vectors as unknown as { stores: Array<{ plain: string; token: string }> }).stores;
+  assert.equal(rows.length, 7);
+  for (const row of rows) assert.equal(tokenOf(key, row.plain), row.token, row.plain);
+});

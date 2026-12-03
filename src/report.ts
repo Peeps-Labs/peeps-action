@@ -29,7 +29,7 @@ import {
 import { PeepsHttpError, type PeepsClient } from "./peeps";
 import { workspaceTestSources } from "./footprint/test-sources";
 import type { AttemptFile } from "./evidence/browser/worker";
-import { prepareImpact, type PreparedImpact, type PreparedProject } from "./evidence/job";
+import { prepareImpact, type HarnessJob, type PreparedImpact, type PreparedProject } from "./evidence/job";
 import { coverageConflictIn } from "./evidence/browser/conflict";
 import { membersOf, type AttemptRecord, type ContextMarker, type ServerEvidence } from "./evidence/members";
 import { collectTables } from "./evidence/pg/collector";
@@ -110,6 +110,42 @@ export interface Executed {
   tests: number;
 }
 
+/**
+ * How this job runs its tests, for the harness digests (PQA-3201 A2, BUILD-PLAN §2.1): the
+ * app start, the environment the tests see, the suite's config, fixtures and setup, and what
+ * the `--list` resolved. A job can't see its matrix values, only its leg (`GITHUB_JOB`).
+ */
+/** Playwright's webServer command when there is exactly one, run in the config's own directory: else null. */
+function singleWebServer(webServer: unknown): string | null {
+  if (typeof webServer !== "object" || webServer === null || Array.isArray(webServer)) return null;
+  const { command, cwd } = webServer as { command?: unknown; cwd?: unknown };
+  return typeof command === "string" && cwd === undefined ? command : null;
+}
+
+export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: string, specFiles: string[]): HarnessJob {
+  const abs = (file: string) => path.resolve(rootDirAbs, file);
+  const projects = list.config.projects ?? [];
+  const hooks = list.config.globalSetups && list.config.globalTeardowns ? [...list.config.globalSetups, ...list.config.globalTeardowns] : null;
+  return {
+    appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
+    webServer: singleWebServer(list.config.webServer),
+    webServerDir: list.config.configFile ? path.dirname(abs(list.config.configFile)) : null,
+    extraEnv: [],
+    env: { ...process.env, CI: "1" },
+    // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
+    suite: {
+      config: list.config.configFile ? abs(list.config.configFile) : null,
+      specs: specFiles.map((file) => path.resolve(env.workspace, file)),
+      globalSetups: (hooks ?? [list.config.globalSetup ?? [], list.config.globalTeardown ?? []].flat()).map(abs),
+    },
+    hooksUnreadable: hooks === null,
+    projects: projects.length > 0 ? projects.map((p) => ({ name: p.name, dependencies: p.dependencies, use: p.use })) : undefined,
+    workers: list.config.workers,
+    retries: projects.every((p) => typeof p.retries === "number") && projects.length > 0 ? projects.map((p) => ({ project: p.name, retries: p.retries! })) : undefined,
+    matrix: { leg: process.env.GITHUB_JOB ?? "", values: null },
+  };
+}
+
 export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
   if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
   const list = await listTests(env);
@@ -151,6 +187,7 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
           collect: negotiated.collect,
           repository: await localRepository(env.workspace),
           transport: peepsTransport(env.peepsUrl, () => peeps.token()),
+          harness: harnessJobOf(env, list, rootDirAbs, specFiles),
         })
       : null;
     fingerprinted();

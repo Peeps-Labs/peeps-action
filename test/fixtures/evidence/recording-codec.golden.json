@@ -1,7 +1,16 @@
 {
   "format": "PQA-3201 recording codec payload (peeps src/server/repo-backed/pr-impact/infrastructure/recording-codec.ts)",
-  "version": 2,
+  "version": 3,
   "note": "payloadHex is the payload before gzip. A stored blob is any valid gzip of it. Encoders must produce payloadHex exactly from value; decoders must return value exactly from payloadHex and refuse every invalid entry.",
+  "fixedStoreIds": [
+    "store:*",
+    "store:process:*",
+    "store:cache",
+    "store:db",
+    "store:fs",
+    "store:tasks",
+    "store:external"
+  ],
   "cases": [
     {
       "name": "a minimal fingerprint",
@@ -15,7 +24,9 @@
             "valueHash": "0102030405060708"
           }
         ],
-        "global": ["file:a"]
+        "global": [
+          "file:a"
+        ]
       },
       "payloadHex": "505149520101020666696c653a6104666e3a620101010001020304050607080100"
     },
@@ -28,9 +39,16 @@
           "version": "130.0.1"
         },
         "universe": {
-          "layers": ["browser"],
-          "measured": ["code", "route"],
-          "loadedFiles": ["file:a"],
+          "layers": [
+            "browser"
+          ],
+          "measured": [
+            "code",
+            "route"
+          ],
+          "loadedFiles": [
+            "file:a"
+          ],
           "ambient": []
         },
         "members": [
@@ -46,8 +64,14 @@
                 "passed": true
               }
             ],
-            "partial": ["css"],
-            "tokens": ["file:a", "fn:b", "route:/x"]
+            "partial": [
+              "css"
+            ],
+            "tokens": [
+              "file:a",
+              "fn:b",
+              "route:/x"
+            ]
           }
         ]
       },
@@ -132,8 +156,16 @@
         "kind": "footprints",
         "browser": null,
         "universe": {
-          "layers": ["browser", "server"],
-          "measured": ["code", "out", "css", "route"],
+          "layers": [
+            "browser",
+            "server"
+          ],
+          "measured": [
+            "code",
+            "out",
+            "css",
+            "route"
+          ],
           "loadedFiles": [
             "file:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
             "file:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
@@ -177,7 +209,10 @@
                 "passed": true
               }
             ],
-            "partial": ["code", "route"],
+            "partial": [
+              "code",
+              "route"
+            ],
             "tokens": [
               "file:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
               "fn:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
@@ -192,7 +227,13 @@
                 "passed": true
               }
             ],
-            "partial": ["code", "out", "css", "route", "table"],
+            "partial": [
+              "code",
+              "out",
+              "css",
+              "route",
+              "table"
+            ],
             "tokens": []
           }
         ]
@@ -208,10 +249,21 @@
           "version": "147.0.1"
         },
         "universe": {
-          "layers": ["browser", "server"],
-          "measured": ["code", "css"],
-          "loadedFiles": ["file:a"],
-          "ambient": ["file:a", "fn:a"]
+          "layers": [
+            "browser",
+            "server"
+          ],
+          "measured": [
+            "code",
+            "css"
+          ],
+          "loadedFiles": [
+            "file:a"
+          ],
+          "ambient": [
+            "file:a",
+            "fn:a"
+          ]
         },
         "members": [
           {
@@ -222,9 +274,17 @@
                 "passed": true
               }
             ],
-            "partial": ["code", "css"],
-            "partialLayers": ["browser"],
-            "tokens": ["file:a", "fn:b"]
+            "partial": [
+              "code",
+              "css"
+            ],
+            "partialLayers": [
+              "browser"
+            ],
+            "tokens": [
+              "file:a",
+              "fn:b"
+            ]
           },
           {
             "run": "r2",
@@ -236,11 +296,1078 @@
             ],
             "partial": [],
             "partialLayers": [],
-            "tokens": ["file:a"]
+            "tokens": [
+              "file:a"
+            ]
           }
         ]
       },
       "payloadHex": "505149520202030666696c653a6104666e3a6104666e3a6201086368726f6d69756d073134372e302e310305010002000002027231010001050102000102723201000100000100"
+    },
+    {
+      "name": "v3: a fingerprint with routes, admission, budget and harness (hand-assembled)",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "file:a",
+            "file": null,
+            "layer": "server",
+            "valueHash": "0102030405060708"
+          },
+          {
+            "id": "out:o",
+            "file": null,
+            "layer": "build",
+            "valueHash": "1112131415161718"
+          }
+        ],
+        "global": [],
+        "closureSets": [
+          [
+            "file:a"
+          ]
+        ],
+        "routes": [
+          {
+            "id": "route:/a",
+            "closure": [
+              0
+            ],
+            "outputs": [
+              "out:o"
+            ],
+            "consumers": [
+              "route:/b"
+            ],
+            "navigates": [
+              "route:/b"
+            ],
+            "flags": [
+              "opaque_dispatch",
+              "prerendered"
+            ],
+            "stores": [
+              {
+                "id": "store:11111111111111111111111111111111",
+                "access": "writer"
+              }
+            ],
+            "guards": [
+              "late_store_take"
+            ]
+          },
+          {
+            "id": "route:/b",
+            "closure": [],
+            "outputs": [],
+            "consumers": [],
+            "navigates": [],
+            "flags": [],
+            "stores": [],
+            "guards": []
+          }
+        ],
+        "admission": [
+          "proxy",
+          "transport_uncounted"
+        ],
+        "closureBudgetExceeded": true,
+        "harness": [
+          {
+            "component": "app_start",
+            "digest": "a1a2a3a4a5a6a7a8"
+          },
+          {
+            "component": "retries",
+            "digest": null
+          }
+        ],
+        "closedWorld": true
+      },
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a313131313131313131313131313131313131313131313131313131313131313102000001010203040506070801000411121314151617180001010002020100010101030103030104010203000000000000002201020001a1a2a3a4a5a6a7a8060001"
+    },
+    {
+      "name": "v3: footprints with inventory, contracts, invocations, qualification and bounds (hand-assembled)",
+      "value": {
+        "kind": "footprints",
+        "browser": null,
+        "universe": {
+          "layers": [
+            "browser",
+            "server"
+          ],
+          "measured": [
+            "code",
+            "route"
+          ],
+          "loadedFiles": [],
+          "ambient": []
+        },
+        "members": [
+          {
+            "run": "r1",
+            "attempts": [
+              {
+                "retry": 0,
+                "passed": true
+              }
+            ],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [
+              "route:/x"
+            ],
+            "bound": {
+              "state": "verified",
+              "routes": [
+                "route:/c/*+"
+              ]
+            },
+            "isolation": [
+              {
+                "retry": 0,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "reset_first",
+                  "non_overlapping"
+                ]
+              },
+              {
+                "retry": 0,
+                "repeatEachIndex": 1,
+                "flags": []
+              }
+            ],
+            "producers": [
+              "file:p"
+            ],
+            "effects": {
+              "writes": [
+                "store:11111111111111111111111111111111"
+              ],
+              "reads": [
+                "store:11111111111111111111111111111111",
+                "store:22222222222222222222222222222222"
+              ]
+            },
+            "landedOnRecorded": true
+          },
+          {
+            "run": "r2",
+            "attempts": [],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [],
+            "bound": {
+              "state": "all_routes",
+              "cause": "address"
+            },
+            "isolation": [],
+            "producers": [],
+            "effects": {
+              "writes": [],
+              "reads": []
+            },
+            "landedOnRecorded": false
+          },
+          {
+            "run": "r3",
+            "attempts": [],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [],
+            "bound": {
+              "state": "unqualified",
+              "cause": "effects_unbounded"
+            },
+            "isolation": [],
+            "producers": [],
+            "effects": {
+              "writes": [],
+              "reads": []
+            },
+            "landedOnRecorded": false
+          }
+        ],
+        "inventory": [
+          "test:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "test:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "contracts": [
+          "r2"
+        ],
+        "invocations": [
+          {
+            "runs": [
+              "r1",
+              "r3"
+            ],
+            "excess": [
+              "route:/a"
+            ],
+            "servedUnexplained": true
+          },
+          {
+            "runs": [
+              "r2"
+            ],
+            "excess": [],
+            "servedUnexplained": false
+          }
+        ],
+        "qualification": {
+          "cause": "route_unexplained",
+          "run": "r3",
+          "file": "file:p"
+        }
+      },
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400010272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: a fingerprint with every flag, store access and harness component",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "file": null,
+            "layer": "server",
+            "valueHash": "1111111111111111"
+          },
+          {
+            "id": "fn:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "file": "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "layer": "server",
+            "valueHash": "2222222222222222"
+          },
+          {
+            "id": "out:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "file": null,
+            "layer": "build",
+            "valueHash": "5555555555555555"
+          },
+          {
+            "id": "route:/cccccccccccccccc/:id",
+            "file": null,
+            "layer": null,
+            "valueHash": "3333333333333333"
+          },
+          {
+            "id": "route:/dddddddddddddddd/*+",
+            "file": null,
+            "layer": null,
+            "valueHash": "4444444444444444"
+          }
+        ],
+        "global": [
+          "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "closureSets": [
+          [
+            "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          [
+            "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "fn:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ]
+        ],
+        "routes": [
+          {
+            "id": "route:/cccccccccccccccc/:id",
+            "closure": [
+              0,
+              1
+            ],
+            "outputs": [
+              "out:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            ],
+            "consumers": [
+              "route:/dddddddddddddddd/*+"
+            ],
+            "navigates": [],
+            "flags": [
+              "opaque_dispatch",
+              "prerendered"
+            ],
+            "stores": [
+              {
+                "id": "store:11111111111111111111111111111111",
+                "access": "reader"
+              },
+              {
+                "id": "store:22222222222222222222222222222222",
+                "access": "writer"
+              },
+              {
+                "id": "store:33333333333333333333333333333333",
+                "access": "handle"
+              },
+              {
+                "id": "store:44444444444444444444444444444444",
+                "access": "registers"
+              }
+            ],
+            "guards": [
+              "shared_state",
+              "late_store_take",
+              "background_work"
+            ]
+          },
+          {
+            "id": "route:/dddddddddddddddd/*+",
+            "closure": [
+              0
+            ],
+            "outputs": [],
+            "consumers": [],
+            "navigates": [],
+            "flags": [],
+            "stores": [],
+            "guards": []
+          }
+        ],
+        "admission": [
+          "middleware",
+          "proxy",
+          "tracing_config",
+          "manifests_unreadable",
+          "routing_config",
+          "transport_uncounted",
+          "route_unplaced"
+        ],
+        "closureBudgetExceeded": false,
+        "harness": [
+          {
+            "component": "app_start",
+            "digest": "0000000000000000"
+          },
+          {
+            "component": "environment",
+            "digest": "1111111111111111"
+          },
+          {
+            "component": "fixtures",
+            "digest": "2222222222222222"
+          },
+          {
+            "component": "project",
+            "digest": null
+          },
+          {
+            "component": "matrix",
+            "digest": "4444444444444444"
+          },
+          {
+            "component": "workers",
+            "digest": "5555555555555555"
+          },
+          {
+            "component": "retries",
+            "digest": "6666666666666666"
+          }
+        ],
+        "closedWorld": false
+      },
+      "payloadHex": "505149520301092566696c653a616161616161616161616161616161616161616161616161616161616161616123666e3a6262626262626262626262626262626262626262626262626262626262626262246f75743a65656565656565656565656565656565656565656565656565656565656565651b726f7574653a2f636363636363636363636363636363632f3a69641a726f7574653a2f646464646464646464646464646464642f2a2b2673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a32323232323232323232323232323232323232323232323232323232323232322673746f72653a33333333333333333333333333333333333333333333333333333333333333332673746f72653a3434343434343434343434343434343434343434343434343434343434343434050000011111111111111111010101222222222222222202000455555555555555550300ff33333333333333330400ff444444444444444401000201000200000203020000010201040003040500000100020003070401000000000000007f0007000100000000000000000101111111111111111102012222222222222222030004014444444444444444050155555555555555550601666666666666666600"
+    },
+    {
+      "name": "v3: footprints with every bound state, isolation flag and a repeat",
+      "value": {
+        "kind": "footprints",
+        "browser": {
+          "name": "chromium",
+          "version": "147.0.1"
+        },
+        "universe": {
+          "layers": [
+            "browser",
+            "server"
+          ],
+          "measured": [
+            "code",
+            "route"
+          ],
+          "loadedFiles": [
+            "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          "ambient": [
+            "fn:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ]
+        },
+        "members": [
+          {
+            "run": "0b3e1f52-6a4d-4c1e-9f0a-1d2c3b4a5f60",
+            "attempts": [
+              {
+                "retry": 0,
+                "passed": false
+              },
+              {
+                "retry": 1,
+                "passed": true
+              }
+            ],
+            "partial": [
+              "code"
+            ],
+            "partialLayers": [
+              "browser"
+            ],
+            "tokens": [
+              "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "bound": {
+              "state": "verified",
+              "routes": [
+                "route:/*",
+                "route:/**",
+                "route:/cccccccccccccccc/:id"
+              ]
+            },
+            "isolation": [
+              {
+                "retry": 0,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "reset_first",
+                  "teardown_verified",
+                  "work_drained",
+                  "non_overlapping"
+                ]
+              },
+              {
+                "retry": 1,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "teardown_verified"
+                ]
+              }
+            ],
+            "producers": [
+              "file:ffffffffffffffffffffffffffffffff"
+            ],
+            "effects": {
+              "writes": [
+                "store:11111111111111111111111111111111"
+              ],
+              "reads": [
+                "store:22222222222222222222222222222222"
+              ]
+            },
+            "landedOnRecorded": true
+          },
+          {
+            "run": "5d7c9e10-2b3a-4f6e-8c1d-0a9b8c7d6e5f",
+            "attempts": [
+              {
+                "retry": 0,
+                "passed": false
+              },
+              {
+                "retry": 1,
+                "passed": true
+              }
+            ],
+            "partial": [
+              "code"
+            ],
+            "partialLayers": [
+              "browser"
+            ],
+            "tokens": [
+              "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "bound": {
+              "state": "all_routes",
+              "cause": "response"
+            },
+            "isolation": [
+              {
+                "retry": 0,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "reset_first",
+                  "teardown_verified",
+                  "work_drained",
+                  "non_overlapping"
+                ]
+              },
+              {
+                "retry": 1,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "teardown_verified"
+                ]
+              }
+            ],
+            "producers": [
+              "file:ffffffffffffffffffffffffffffffff"
+            ],
+            "effects": {
+              "writes": [
+                "store:11111111111111111111111111111111"
+              ],
+              "reads": [
+                "store:22222222222222222222222222222222"
+              ]
+            },
+            "landedOnRecorded": false
+          },
+          {
+            "run": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+            "attempts": [
+              {
+                "retry": 0,
+                "passed": false
+              },
+              {
+                "retry": 1,
+                "passed": true
+              }
+            ],
+            "partial": [
+              "code"
+            ],
+            "partialLayers": [
+              "browser"
+            ],
+            "tokens": [
+              "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "bound": {
+              "state": "all_routes",
+              "cause": "script"
+            },
+            "isolation": [
+              {
+                "retry": 0,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "reset_first",
+                  "teardown_verified",
+                  "work_drained",
+                  "non_overlapping"
+                ]
+              },
+              {
+                "retry": 1,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "teardown_verified"
+                ]
+              }
+            ],
+            "producers": [
+              "file:ffffffffffffffffffffffffffffffff"
+            ],
+            "effects": {
+              "writes": [
+                "store:11111111111111111111111111111111"
+              ],
+              "reads": [
+                "store:22222222222222222222222222222222"
+              ]
+            },
+            "landedOnRecorded": false
+          },
+          {
+            "run": "a1b2c3d4-0000-4000-8000-000000000001",
+            "attempts": [
+              {
+                "retry": 0,
+                "passed": false
+              },
+              {
+                "retry": 1,
+                "passed": true
+              }
+            ],
+            "partial": [
+              "code"
+            ],
+            "partialLayers": [
+              "browser"
+            ],
+            "tokens": [
+              "file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ],
+            "bound": {
+              "state": "unqualified",
+              "cause": "isolation_unproven"
+            },
+            "isolation": [
+              {
+                "retry": 0,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "reset_first",
+                  "teardown_verified",
+                  "work_drained",
+                  "non_overlapping"
+                ]
+              },
+              {
+                "retry": 1,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "teardown_verified"
+                ]
+              }
+            ],
+            "producers": [
+              "file:ffffffffffffffffffffffffffffffff"
+            ],
+            "effects": {
+              "writes": [
+                "store:11111111111111111111111111111111"
+              ],
+              "reads": [
+                "store:22222222222222222222222222222222"
+              ]
+            },
+            "landedOnRecorded": false
+          }
+        ],
+        "inventory": [
+          "test:77777777777777777777777777777777",
+          "test:88888888888888888888888888888888",
+          "test:99999999999999999999999999999999"
+        ],
+        "contracts": [
+          "5d7c9e10-2b3a-4f6e-8c1d-0a9b8c7d6e5f",
+          "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+        ],
+        "invocations": [
+          {
+            "runs": [
+              "0b3e1f52-6a4d-4c1e-9f0a-1d2c3b4a5f60"
+            ],
+            "excess": [],
+            "servedUnexplained": false
+          },
+          {
+            "runs": [
+              "5d7c9e10-2b3a-4f6e-8c1d-0a9b8c7d6e5f",
+              "a1b2c3d4-0000-4000-8000-000000000001"
+            ],
+            "excess": [
+              "route:/cccccccccccccccc/:id"
+            ],
+            "servedUnexplained": true
+          }
+        ],
+        "qualification": {
+          "cause": "isolation_unproven",
+          "run": "a1b2c3d4-0000-4000-8000-000000000001",
+          "file": null
+        }
+      },
+      "payloadHex": "5051495203020b2566696c653a61616161616161616161616161616161616161616161616161616161616161612566696c653a666666666666666666666666666666666666666666666666666666666666666623666e3a626262626262626262626262626262626262626262626262626262626262626208726f7574653a2f2a09726f7574653a2f2a2a1b726f7574653a2f636363636363636363636363636363632f3a69642673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a373737373737373737373737373737373737373737373737373737373737373725746573743a383838383838383838383838383838383838383838383838383838383838383825746573743a393939393939393939393939393939393939393939393939393939393939393901086368726f6d69756d073134372e302e31030901000102042430623365316635322d366134642d346331652d396630612d31643263336234613566363002000001010101010003030000000200000f010002010101060107012435643763396531302d326233612d346636652d386331642d3061396238633764366535660200000101010101000001000200000f010002010101060107002439613862376336642d356534662d346133622d386332642d3165306639613862376336640200000101010101000001010200000f010002010101060107002461316232633364342d303030302d343030302d383030302d30303030303030303030303102000001010101010000020f0200000f01000201010106010700030800000201000201000000020101010501100400"
+    },
+    {
+      "name": "v3: a fingerprint with every section empty",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "fn:b",
+            "file": "file:a",
+            "layer": "browser",
+            "valueHash": "0102030405060708"
+          }
+        ],
+        "global": [
+          "file:a"
+        ],
+        "closureSets": [],
+        "routes": [],
+        "admission": [],
+        "closureBudgetExceeded": false,
+        "harness": [],
+        "closedWorld": false
+      },
+      "payloadHex": "505149520301020666696c653a6104666e3a620101010001020304050607080100000000000000"
+    },
+    {
+      "name": "v3: a head fingerprint refusing route_unplaced, with no route records",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "fn:b",
+            "file": "file:a",
+            "layer": "browser",
+            "valueHash": "0102030405060708"
+          }
+        ],
+        "global": [
+          "file:a"
+        ],
+        "closureSets": [],
+        "routes": [],
+        "admission": [
+          "route_unplaced"
+        ],
+        "closureBudgetExceeded": false,
+        "harness": [],
+        "closedWorld": false
+      },
+      "payloadHex": "505149520301020666696c653a6104666e3a620101010001020304050607080100000040000000"
+    },
+    {
+      "name": "v3: a head fingerprint refusing closure_over_budget, with no route records",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "fn:b",
+            "file": "file:a",
+            "layer": "browser",
+            "valueHash": "0102030405060708"
+          }
+        ],
+        "global": [
+          "file:a"
+        ],
+        "closureSets": [],
+        "routes": [],
+        "admission": [
+          "closure_over_budget"
+        ],
+        "closureBudgetExceeded": false,
+        "harness": [],
+        "closedWorld": false
+      },
+      "payloadHex": "505149520301020666696c653a6104666e3a620101010001020304050607080100000080000000"
+    },
+    {
+      "name": "v3: a head fingerprint with every admission bit",
+      "value": {
+        "kind": "fingerprint",
+        "entities": [
+          {
+            "id": "fn:b",
+            "file": "file:a",
+            "layer": "browser",
+            "valueHash": "0102030405060708"
+          }
+        ],
+        "global": [
+          "file:a"
+        ],
+        "closureSets": [],
+        "routes": [],
+        "admission": [
+          "middleware",
+          "proxy",
+          "tracing_config",
+          "manifests_unreadable",
+          "routing_config",
+          "transport_uncounted",
+          "route_unplaced",
+          "closure_over_budget"
+        ],
+        "closureBudgetExceeded": false,
+        "harness": [],
+        "closedWorld": false
+      },
+      "payloadHex": "505149520301020666696c653a6104666e3a6201010100010203040506070801000000ff000000"
+    },
+    {
+      "name": "v3: footprints with no members and every section empty",
+      "value": {
+        "kind": "footprints",
+        "browser": null,
+        "universe": {
+          "layers": [],
+          "measured": [],
+          "loadedFiles": [],
+          "ambient": []
+        },
+        "members": [],
+        "inventory": [],
+        "contracts": [],
+        "invocations": [],
+        "qualification": {
+          "cause": null,
+          "run": null,
+          "file": null
+        }
+      },
+      "payloadHex": "50514952030200000000000000000000000000"
+    },
+    {
+      "name": "v3: footprints whose run starts with a BOM, kept as a character",
+      "value": {
+        "kind": "footprints",
+        "browser": null,
+        "universe": {
+          "layers": [
+            "browser",
+            "server"
+          ],
+          "measured": [
+            "code",
+            "route"
+          ],
+          "loadedFiles": [],
+          "ambient": []
+        },
+        "members": [
+          {
+            "run": "r2",
+            "attempts": [],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [],
+            "bound": {
+              "state": "all_routes",
+              "cause": "address"
+            },
+            "isolation": [],
+            "producers": [],
+            "effects": {
+              "writes": [],
+              "reads": []
+            },
+            "landedOnRecorded": true
+          },
+          {
+            "run": "r3",
+            "attempts": [],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [],
+            "bound": {
+              "state": "unqualified",
+              "cause": "effects_unbounded"
+            },
+            "isolation": [],
+            "producers": [],
+            "effects": {
+              "writes": [],
+              "reads": []
+            },
+            "landedOnRecorded": false
+          },
+          {
+            "run": "﻿r1",
+            "attempts": [
+              {
+                "retry": 0,
+                "passed": true
+              }
+            ],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [
+              "route:/x"
+            ],
+            "bound": {
+              "state": "verified",
+              "routes": [
+                "route:/c/*+"
+              ]
+            },
+            "isolation": [
+              {
+                "retry": 0,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "reset_first",
+                  "non_overlapping"
+                ]
+              },
+              {
+                "retry": 0,
+                "repeatEachIndex": 1,
+                "flags": []
+              }
+            ],
+            "producers": [
+              "file:p"
+            ],
+            "effects": {
+              "writes": [
+                "store:11111111111111111111111111111111"
+              ],
+              "reads": [
+                "store:11111111111111111111111111111111",
+                "store:22222222222222222222222222222222"
+              ]
+            },
+            "landedOnRecorded": false
+          }
+        ],
+        "inventory": [
+          "test:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "test:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "contracts": [
+          "r2"
+        ],
+        "invocations": [
+          {
+            "runs": [
+              "r2"
+            ],
+            "excess": [],
+            "servedUnexplained": false
+          },
+          {
+            "runs": [
+              "r3",
+              "﻿r1"
+            ],
+            "excess": [
+              "route:/a"
+            ],
+            "servedUnexplained": true
+          }
+        ],
+        "qualification": {
+          "cause": "route_unexplained",
+          "run": "r3",
+          "file": "file:p"
+        }
+      },
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a62626262626262626262626262626262626262626262626262626262626262620003090000030272320000000000010200000000010272330000000000020d000000000005efbbbf72310100010000010301020002000009000100010001040204000002060001000201000000020100010101020201"
+    },
+    {
+      "name": "v3: footprints with a verified bound that observes no route",
+      "value": {
+        "kind": "footprints",
+        "browser": null,
+        "universe": {
+          "layers": [
+            "browser",
+            "server"
+          ],
+          "measured": [
+            "code",
+            "route"
+          ],
+          "loadedFiles": [],
+          "ambient": []
+        },
+        "members": [
+          {
+            "run": "r1",
+            "attempts": [
+              {
+                "retry": 0,
+                "passed": true
+              }
+            ],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [
+              "route:/x"
+            ],
+            "bound": {
+              "state": "verified",
+              "routes": []
+            },
+            "isolation": [
+              {
+                "retry": 0,
+                "repeatEachIndex": 0,
+                "flags": [
+                  "reset_first",
+                  "non_overlapping"
+                ]
+              },
+              {
+                "retry": 0,
+                "repeatEachIndex": 1,
+                "flags": []
+              }
+            ],
+            "producers": [
+              "file:p"
+            ],
+            "effects": {
+              "writes": [
+                "store:11111111111111111111111111111111"
+              ],
+              "reads": [
+                "store:11111111111111111111111111111111",
+                "store:22222222222222222222222222222222"
+              ]
+            },
+            "landedOnRecorded": true
+          },
+          {
+            "run": "r2",
+            "attempts": [],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [],
+            "bound": {
+              "state": "all_routes",
+              "cause": "address"
+            },
+            "isolation": [],
+            "producers": [],
+            "effects": {
+              "writes": [],
+              "reads": []
+            },
+            "landedOnRecorded": false
+          },
+          {
+            "run": "r3",
+            "attempts": [],
+            "partial": [],
+            "partialLayers": [],
+            "tokens": [],
+            "bound": {
+              "state": "unqualified",
+              "cause": "effects_unbounded"
+            },
+            "isolation": [],
+            "producers": [],
+            "effects": {
+              "writes": [],
+              "reads": []
+            },
+            "landedOnRecorded": false
+          }
+        ],
+        "inventory": [
+          "test:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "test:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "contracts": [
+          "r2"
+        ],
+        "invocations": [
+          {
+            "runs": [
+              "r1",
+              "r3"
+            ],
+            "excess": [
+              "route:/a"
+            ],
+            "servedUnexplained": true
+          },
+          {
+            "runs": [
+              "r2"
+            ],
+            "excess": [],
+            "servedUnexplained": false
+          }
+        ],
+        "qualification": {
+          "cause": "route_unexplained",
+          "run": "r3",
+          "file": "file:p"
+        }
+      },
+      "payloadHex": "505149520302070666696c653a7008726f7574653a2f6108726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a62626262626262626262626262626262626262626262626262626262626262620003090000030272310100010000010200000200000900010001000103020300010272320000000000010200000000000272330000000000020d000000000002050001010202000101010101010000020301"
     }
   ],
   "invalid": [
@@ -249,8 +1376,8 @@
       "payloadHex": "005149520102030666696c653a6104666e3a6208726f7574653a2f7801086368726f6d69756d073133302e302e3101090100000102723102000001010403000000"
     },
     {
-      "name": "version 3",
-      "payloadHex": "505149520302030666696c653a6104666e3a6208726f7574653a2f7801086368726f6d69756d073133302e302e3101090100000102723102000001010403000000"
+      "name": "version 4",
+      "payloadHex": "505149520402030666696c653a6104666e3a6208726f7574653a2f7801086368726f6d69756d073133302e302e3101090100000102723102000001010403000000"
     },
     {
       "name": "an unknown kind",
@@ -294,15 +1421,207 @@
     },
     {
       "name": "footprints v2: a partial member with no partial layers",
-      "payloadHex": "505149520202030666696c653a6104666e3a6104666e3a6201086368726f6d69756d073134372e302e310305000002000002027231010001050102000102723201000100000100"
+      "payloadHex": "505149520202030666696c653a6104666e3a6104666e3a6201086368726f6d69756d073134372e302e310305010002000002027231010001050002000102723201000100000100"
     },
     {
       "name": "footprints v2: an unknown partial layer bit",
-      "payloadHex": "505149520202030666696c653a6104666e3a6104666e3a6201086368726f6d69756d073134372e302e310305800002000002027231010001050102000102723201000100000100"
+      "payloadHex": "505149520202030666696c653a6104666e3a6104666e3a6201086368726f6d69756d073134372e302e310305010002000002027231010001058002000102723201000100000100"
     },
     {
       "name": "footprints v2: no members",
       "payloadHex": "505149520202010666696c653a6100020101000000"
+    },
+    {
+      "name": "v3: a version 3 fingerprint header on version 1 bytes",
+      "payloadHex": "505149520301020666696c653a6104666e3a620101010001020304050607080100"
+    },
+    {
+      "name": "v3: footprints sections under a version 2 header",
+      "payloadHex": "505149520202000003090000010272310100010000000001010000000000000000000000"
+    },
+    {
+      "name": "v3: an unknown route flag",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a31313131313131313131313131313131313131313131313131313131313131310200000101020304050607080100041112131415161718000101000202010001010103000801040102030000000000002201020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: an unknown store access",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a31313131313131313131313131313131313131313131313131313131313131310200000101020304050607080100041112131415161718000101000202010001010103000301040402030000000000002201020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: an unknown guard bit",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a31313131313131313131313131313131313131313131313131313131313131310200000101020304050607080100041112131415161718000101000202010001010103000301040108030000000000002201020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: a closure budget byte of 2",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101010300030104010203000000000000002202020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: harness components out of order",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101010300030104010203000000000000002201020601a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: an unknown harness component",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101010300030104010203000000000000002201020001a1a2a3a4a5a6a7a80700"
+    },
+    {
+      "name": "v3: a harness digest byte of 2",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101010300030104010203000000000000002201020001a1a2a3a4a5a6a7a80602"
+    },
+    {
+      "name": "v3: a closed world byte of 2",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a313131313131313131313131313131313131313131313131313131313131313102000001010203040506070801000411121314151617180001010002020100010101030103030104010203000000000000002201020001a1a2a3a4a5a6a7a8060002"
+    },
+    {
+      "name": "v3: a landed byte of 2",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400020272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an empty closure set",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010002020100010101030301040102030000000000002201020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: a closure set no route names",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a31313131313131313131313131313131313131313131313131313131313131310200000101020304050607080100041112131415161718000101000202000101010300030104010203000000000000002201020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: a route naming a closure set past the list",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a313131313131313131313131313131313131313131313131313131313131313102000001010203040506070801000411121314151617180001010002020101010101030301040102030000000000002201020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: closure sets out of order",
+      "payloadHex": "505149520301092566696c653a616161616161616161616161616161616161616161616161616161616161616123666e3a6262626262626262626262626262626262626262626262626262626262626262246f75743a65656565656565656565656565656565656565656565656565656565656565651b726f7574653a2f636363636363636363636363636363632f3a69641a726f7574653a2f646464646464646464646464646464642f2a2b2673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a32323232323232323232323232323232323232323232323232323232323232322673746f72653a33333333333333333333333333333333333333333333333333333333333333332673746f72653a3434343434343434343434343434343434343434343434343434343434343434050000011111111111111111010101222222222222222202000455555555555555550300ff33333333333333330400ff44444444444444440100020200000100020302000001020104030405000001000200030704010000000000007f00070001000000000000000001011111111111111111020122222222222222220300040144444444444444440501555555555555555506016666666666666666"
+    },
+    {
+      "name": "v3: the same closure set twice",
+      "payloadHex": "505149520301092566696c653a616161616161616161616161616161616161616161616161616161616161616123666e3a6262626262626262626262626262626262626262626262626262626262626262246f75743a65656565656565656565656565656565656565656565656565656565656565651b726f7574653a2f636363636363636363636363636363632f3a69641a726f7574653a2f646464646464646464646464646464642f2a2b2673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a32323232323232323232323232323232323232323232323232323232323232322673746f72653a33333333333333333333333333333333333333333333333333333333333333332673746f72653a3434343434343434343434343434343434343434343434343434343434343434050000011111111111111111010101222222222222222202000455555555555555550300ff33333333333333330400ff44444444444444440100020100010000020302000001020104030405000001000200030704010000000000007f00070001000000000000000001011111111111111111020122222222222222220300040144444444444444440501555555555555555506016666666666666666"
+    },
+    {
+      "name": "v3: routes out of order",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a31313131313131313131313131313131313131313131313131313131313131310200000101020304050607080100041112131415161718000101000202010001010103000301040102020000000000002201020001a1a2a3a4a5a6a7a80600"
+    },
+    {
+      "name": "v3: a closure entry that isn't file: or fn:",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010101020201000101010300030104010203000000000000002201020001a1a2a3a4a5a6a7a8060000"
+    },
+    {
+      "name": "v3: a closure entry the fingerprint doesn't name",
+      "payloadHex": "505149520301030666696c653a7804666e3a6208726f7574653a2f61010100010102030405060708000101000102010000000000000000000000"
+    },
+    {
+      "name": "v3: a route id that isn't route:",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726e7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101010300030104010203000000000000002201020001a1a2a3a4a5a6a7a8060000"
+    },
+    {
+      "name": "v3: an output that isn't an out: entity",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000100010300030104010203000000000000002201020001a1a2a3a4a5a6a7a8060000"
+    },
+    {
+      "name": "v3: a consumer that isn't a route record",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101010100030104010203000000000000002201020001a1a2a3a4a5a6a7a8060000"
+    },
+    {
+      "name": "v3: a navigation target that isn't a route record",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101000101030104010203000000000000002201020001a1a2a3a4a5a6a7a8060000"
+    },
+    {
+      "name": "v3: an unkeyed store",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313167020000010102030405060708010004111213141516171800010100020201000101010300030104010203000000000000002201020001a1a2a3a4a5a6a7a8060000"
+    },
+    {
+      "name": "v3: an unknown bound state",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a626262626262626262626262626262626262626262626262626262626262626200030900000302723101000100000103010203020000090001000100010402040002723200000000000102000000000272330000000000020d0000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an all_routes bound carrying routes",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000001030102000000000272330000000000020d0000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an unqualified bound carrying routes",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a626262626262626262626262626262626262626262626262626262626262626200030900000302723101000100000103010200020000090001000100010402040000027232000000000001020000000000027233000000000103020d0000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an unknown all_routes cause",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a62626262626262626262626262626262626262626262626262626262626262620003090000030272310100010000010301020002000009000100010001040204000002723200000000000103000000000272330000000000020d0000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an unknown unqualified cause",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a626262626262626262626262626262626262626262626262626262626262626200030900000302723101000100000103010200020000090001000100010402040000027232000000000001020000000000027233000000000002100000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: isolation attempts out of order",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a626262626262626262626262626262626262626262626262626262626262626200030900000302723101000100000103010200020001000000090100010402040002723200000000000102000000000272330000000000020d0000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an unknown isolation bit",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a626262626262626262626262626262626262626262626262626262626262626200030900000302723101000100000103010200020000100001000100010402040002723200000000000102000000000272330000000000020d0000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: a bound route that isn't route:",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030100000200000900010001020104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: a producer that isn't file:",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001010104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an unkeyed store in effects",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232327a25746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an unkeyed inventory identity",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a626262626262626262626262626262626262626262626262626262626262627a000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: invocations out of order",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202010001010101000000020301"
+    },
+    {
+      "name": "v3: a run in two invocations",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101020000020301"
+    },
+    {
+      "name": "v3: an invocation with no runs",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d0000000000020600010102020001010101000000020301"
+    },
+    {
+      "name": "v3: a served byte of 2",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010002020301"
+    },
+    {
+      "name": "v3: excess that isn't route:",
+      "payloadHex": "505149520302080666696c653a7008726e7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020301"
+    },
+    {
+      "name": "v3: an unknown qualification cause",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000110301"
+    },
+    {
+      "name": "v3: a qualification run past the members",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020401"
+    },
+    {
+      "name": "v3: a qualification file that isn't file:",
+      "payloadHex": "505149520302080666696c653a7008726f7574653a2f610b726f7574653a2f632f2a2b08726f7574653a2f782673746f72653a31313131313131313131313131313131313131313131313131313131313131312673746f72653a323232323232323232323232323232323232323232323232323232323232323225746573743a616161616161616161616161616161616161616161616161616161616161616125746573743a6262626262626262626262626262626262626262626262626262626262626262000309000003027231010001000001030102000200000900010001000104020400000272320000000000010200000000000272330000000000020d000000000002060001010202000101010101010000020303"
+    },
+    {
+      "name": "v3: a qualified recording naming a file",
+      "payloadHex": "50514952030200000000000000000000000001"
+    },
+    {
+      "name": "v3: the reserved unplaced route flag",
+      "payloadHex": "505149520301050666696c653a61056f75743a6f08726f7574653a2f6108726f7574653a2f622673746f72653a3131313131313131313131313131313131313131313131313131313131313131020000010102030405060708010004111213141516171800010100020201000101010300040104010203000000000000002201020001a1a2a3a4a5a6a7a8060000"
+    },
+    {
+      "name": "v3: a qualification file that is only its kind",
+      "payloadHex": "505149520302010566696c653a000000000000000000020001"
+    },
+    {
+      "name": "v3: a route: entity with no record and no admission refusal",
+      "payloadHex": "5051495203010109726f7574653a2f7a7a010000ff010203040506070800000000000000"
+    },
+    {
+      "name": "v3: a count past the payload",
+      "payloadHex": "50514952030280808008"
     }
   ]
 }

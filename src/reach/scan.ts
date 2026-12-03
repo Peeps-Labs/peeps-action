@@ -73,12 +73,13 @@ function isGlobalByNature(file: string, conventions: Convention[]): boolean {
   return conventions.some((convention) => convention.isGlobalFile?.(file));
 }
 
-function fileSurface(file: string, conventions: Convention[]): string | null {
+/** Every surface a file is by its path alone, from the first convention that places it; none when no convention does. */
+function fileSurfaces(file: string, conventions: Convention[]): string[] {
   for (const convention of conventions) {
     const surface = convention.fileSurface?.(file);
-    if (surface) return surface;
+    if (surface) return typeof surface === "string" ? [surface] : [...surface];
   }
-  return null;
+  return [];
 }
 
 function workspacePackages(files: string[], read: (file: string) => string, imported: Set<string>): string[] {
@@ -167,15 +168,13 @@ function bound(input: ScanInput, out: Reach): void {
   const present: FileChange[] = [];
   for (const change of applied) {
     if (change.status === "deleted") {
-      const entry = fileSurface(change.path, conventions);
-      if (!entry) throw new Global("deleted_file", change.path);
-      addSurface(entry, change.path);
+      const entries = fileSurfaces(change.path, conventions);
+      if (entries.length === 0) throw new Global("deleted_file", change.path);
+      for (const entry of entries) addSurface(entry, change.path);
       continue;
     }
-    if (change.oldPath) {
-      const entry = fileSurface(change.oldPath, conventions);
-      if (entry) addSurface(entry, change.path);
-    }
+    // A renamed file's old path is gone as a deleted one is: every surface it served (Fable re-check 3, B8).
+    if (change.oldPath) for (const entry of fileSurfaces(change.oldPath, conventions)) addSurface(entry, change.path);
     present.push(change);
   }
   if (present.length > 0) walkChanges(input, present, graph, conventions, appFile, addSurface, tick, false);

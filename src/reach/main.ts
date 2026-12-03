@@ -5,7 +5,9 @@
  */
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { enrichNextDir } from "../evidence/enrich";
 import { fingerprintNextDir } from "../evidence/fingerprint/read-build";
+import { fromWire, type WireFingerprint } from "../evidence/fingerprint/wire";
 import { toWire } from "../evidence/fingerprint/wire";
 import { readTestSources } from "../footprint/test-trace";
 import { scan } from "./scan";
@@ -14,7 +16,20 @@ import type { FileChange } from "./types";
 type Input =
   | { kind?: "reach"; root: string; files: string[]; changes: FileChange[]; specFiles: string[]; base: string; deadlineMs: number }
   | { kind: "testSources"; root: string; specs: string[]; globalSetups: string[]; deadlineMs: number }
-  | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string };
+  | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string }
+  | {
+      /** PQA-3201 A2: the v3 enrichment, in its own process after the fingerprint (`evidence/enrich.ts`). */
+      kind: "enrich";
+      root: string;
+      nextDir: string;
+      sourcePrefix: string;
+      repoRoot: string;
+      /** The fingerprint already taken, as the action wrote it. */
+      fingerprintFile: string;
+      suite?: { config: string | null; specs: string[]; globalSetups: string[] };
+      /** The app's own hosts (`host[:port]`): a literal request to one is this app's (review Fable final, non-blocking 5). */
+      ownHosts?: string[];
+    };
 
 const SKIPPED = new Set(["node_modules", ".git", ".next", ".nuxt", ".turbo", ".cache", "dist", "build", "out", "coverage"]);
 
@@ -35,6 +50,10 @@ const read = (file: string) => readFileSync(path.join(input.root, file), "utf8")
 
 if (input.kind === "fingerprint") {
   process.stdout.write(JSON.stringify(toWire(fingerprintNextDir(input.nextDir, input.sourcePrefix))));
+} else if (input.kind === "enrich") {
+  const fingerprint = fromWire(JSON.parse(readFileSync(input.fingerprintFile, "utf8")) as WireFingerprint);
+  const repoRoot = input.repoRoot;
+  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}), input.ownHosts)));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {
