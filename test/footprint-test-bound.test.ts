@@ -590,6 +590,54 @@ test("path", async ({ request }) => { await request.get(\`\${url}/\${params()}\`
   assert.equal(causeOf(got.get("path")), "address");
 });
 
+test("the bounds request carries the suite's global setups and teardowns and its config, workspace-relative (review A5-10, A6-4 wiring)", () => {
+  const { boundsRequestOf } = require("../src/report") as typeof import("../src/report");
+  const env = { workspace: "/repo", workingDirectory: "/repo/apps/web" } as never;
+  const list = { config: { configFile: "/repo/apps/web/playwright.config.ts", globalSetups: ["/repo/apps/web/setup.ts"], globalTeardowns: ["/repo/apps/web/teardown.ts"] }, suites: [] } as never;
+  assert.deepEqual(boundsRequestOf(env, ["apps/web/e2e/a.spec.ts"], list, ["apps/web/e2e/a.spec.ts"]), {
+    kind: "testBounds",
+    root: "/repo",
+    specs: ["apps/web/e2e/a.spec.ts"],
+    appRoots: ["apps/web"],
+    files: ["apps/web/e2e/a.spec.ts"],
+    globalSetups: ["apps/web/setup.ts", "apps/web/teardown.ts"],
+    config: "apps/web/playwright.config.ts",
+  });
+  // A --list that couldn't say every hook while the config has one: the setup's work is unknown, so every test is all-routes.
+  const unread = { config: { configFile: "/repo/apps/web/playwright.config.ts", globalSetup: "/repo/apps/web/setup.ts" }, suites: [] } as never;
+  assert.equal(boundsRequestOf(env, [], unread, []).globalSetups.length, 0);
+  assert.equal(boundsRequestOf(env, [], unread, []).hooksUnread, true);
+  // The app's own hosts, from the app-start's ready URL and each project's baseURL (review Fable final, non-blocking 5); none known, none sent.
+  const named = { config: { configFile: "/repo/apps/web/playwright.config.ts", projects: [{ name: "a", use: { baseURL: "https://web.internal:8443/" } }, { name: "b" }] }, suites: [] } as never;
+  const withApp = { workspace: "/repo", workingDirectory: "/repo/apps/web", app: { start: "next start", readyUrl: "http://app:3000/health", reset: null } } as never;
+  assert.deepEqual(boundsRequestOf(withApp, [], named, []).ownHosts, ["app:3000", "web.internal:8443"]);
+  assert.equal("ownHosts" in boundsRequestOf(env, [], list, []), false);
+  const tree: Record<string, string> = { "app/x/page.tsx": "export default function P() { return null; }\n", "a.spec.ts": 'import { test } from "@playwright/test";\ntest("a", async ({ page }) => { await page.goto("/x"); });\n' };
+  const [result] = testBounds({ files: Object.keys(tree), read: (f) => tree[f]!, specs: ["a.spec.ts"], appRoots: [""], hooksUnread: true });
+  assert.deepEqual(result!.bound, { state: "all_routes", cause: "address" });
+});
+
+test("the committed dist/reach.js reads global setups and the config's headers for testBounds", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const nodePath = require("node:path") as typeof import("node:path");
+  const { runBundled } = require("../src/reach/process") as typeof import("../src/reach/process");
+  const repo = mkdtempSync(nodePath.join(require("node:os").tmpdir(), "peeps-bounds-"));
+  const tree: Record<string, string> = {
+    "app/x/page.tsx": "export default function P() { return null; }\n",
+    "app/api/save/route.ts": "export async function POST() { return Response.json({}); }\n",
+    "setup.ts": 'import { request } from "@playwright/test";\nexport default async function setup() { const r = await request.newContext({}); await r.post("/api/save"); }\n',
+    "playwright.config.ts": "export default {};\n",
+    "e2e/a.spec.ts": 'import { test } from "@playwright/test";\ntest("a", async ({ page }) => { await page.goto("/x"); });\n',
+  };
+  for (const [file, text] of Object.entries(tree)) {
+    mkdirSync(nodePath.dirname(nodePath.join(repo, file)), { recursive: true });
+    writeFileSync(nodePath.join(repo, file), text);
+  }
+  const answer = await runBundled<{ results: TestBoundResult[]; routes: string[] }>(nodePath.join(__dirname, "../dist/reach.js"), { kind: "testBounds", root: repo, specs: ["e2e/a.spec.ts"], appRoots: [""], files: Object.keys(tree), globalSetups: ["setup.ts"], config: "playwright.config.ts" }, 60_000);
+  assert.ok(answer && answer !== "timeout");
+  assert.deepEqual(answer.results[0]!.bound, { state: "verified", routes: ["/api/save", "/x"] });
+});
+
 // ---------------------------------------------------------------------------
 // Fable's final review (review-a3456-fable.md B1-B5): every probe is a test.
 // ---------------------------------------------------------------------------

@@ -99,7 +99,7 @@ export async function runAmbient(input: AmbientInput): Promise<AmbientRun> {
   const invoke = input.invoke ?? runInvocation;
   const build = input.buildDir ?? realBuildDir(input.nextDir);
   build.snapshot();
-  const run = await invoke(input.app, { dir: path.join(input.coverageDir, "ambient"), preload: input.preload, kind: "ambient", defer: true, startAfter: input.startAfter }, input.runTests);
+  const run = await invoke(input.app, { dir: path.join(input.coverageDir, "ambient"), preload: input.preload, kind: "ambient", defer: true, startAfter: input.startAfter, probe: true }, input.runTests);
   timing("ambient", run.timings);
   const rewrote = settleBuild(build);
   return { exitCode: run.exitCode, read: run.read ?? (() => run.coverage!), timings: run.timings, build, rewrote };
@@ -159,6 +159,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   let deferred: (() => void) | null = () => {
     const coverage = ambientRun.read();
     served("ambient", coverage);
+    ambientInvocation.log = coverage.requests ?? null;
     ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
@@ -168,6 +169,9 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     work?.();
   };
   const byTest = new Map<string, ServerFootprint>();
+  // The ambient run first: no tests, so everything it served must be a known route or a static asset (review sol 11).
+  const ambientInvocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: ambientRun.rewrote };
+  const invocations: NonNullable<ServerEvidence["invocations"]> = [ambientInvocation];
   const counts = () => {
     const out = new Map<string, { count: number; file: string | null }>();
     for (const { testId, file } of input.attempts()) out.set(testId, { count: (out.get(testId)?.count ?? 0) + 1, file });
@@ -175,7 +179,7 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   };
   for (const [i, files] of groupsOf(input.specs, input.perRun).entries()) {
     const before = counts();
-    const run = await invoke(input.app, { dir: path.join(input.coverageDir, `spec-${i}`), preload: input.preload, kind: "spec", defer: true }, () => {
+    const run = await invoke(input.app, { dir: path.join(input.coverageDir, `spec-${i}`), preload: input.preload, kind: "spec", defer: true, probe: true }, () => {
       const tests = input.runTests(files, i + 1);
       // Once Playwright has started; it takes longer than that to start its first test. A
       // mapping that throws there fails the run when its tests end, as it would have inline.
@@ -197,13 +201,18 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     const label = files.map((file) => path.basename(file)).join(", ");
     timing(label, run.timings);
     const after = counts();
+    // The run that rewrote a built file may have served what it wrote, as may every later one.
+    const rewrote = settleBuild(input.buildDir ?? ambientRun.build);
+    if (rewrote) tainted = true;
     const servedTainted = tainted;
-    if (settleBuild(input.buildDir ?? ambientRun.build)) tainted = true;
+    const invocation: NonNullable<ServerEvidence["invocations"]>[number] = { log: null, tests: [], buildChanged: servedTainted };
+    invocations.push(invocation);
     const read = run.read ?? (() => run.coverage!);
     flush();
     deferred = () => {
       const coverage = read();
       served(label, coverage);
+      invocation.log = coverage.requests ?? null;
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say(`${label}: server evidence partial (${own.reasons.join(", ")})`);
@@ -212,9 +221,10 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
         // Each attempt is recorded once (the reporter never overwrites one), so a test that ran in the
         // wrong invocation is caught where it first ran, and stays unknown.
         byTest.set(id, file !== null && files.includes(file) && !byTest.has(id) ? own : elsewhere);
+        invocation.tests.push(id);
       }
     };
   }
   flush();
-  return { exitCode, server: { ambient: ambient!, byTest } };
+  return { exitCode, server: { ambient: ambient!, byTest, invocations } };
 }

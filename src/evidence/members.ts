@@ -12,6 +12,7 @@ import type { Fingerprint } from "./fingerprint/rules";
 import type { TableEvidence } from "./pg/collector";
 import type { AttemptEvidence, EvidenceKind } from "./port";
 import type { MemberEvidence } from "./recording";
+import type { RequestLog } from "./server/request-log";
 import type { ServerFootprint } from "./server/rules";
 
 /** What the reporter writes for each attempt of a planned test. */
@@ -22,7 +23,7 @@ export interface AttemptRecord {
   retry: number;
   passed: boolean;
   /** The HAR footprint, when the reporter recorded one. */
-  har: { paths: string[]; complete: boolean } | null;
+  har: { paths: string[]; complete: boolean; requests?: Array<{ path: string; cached?: boolean }> } | null;
   /** The test's file, absolute: which invocation of a server recording should have run it. */
   file?: string;
 }
@@ -39,6 +40,8 @@ export interface ServerEvidence {
   ambient: ServerFootprint;
   /** By Playwright's `TestCase.id`: every test of a spec file holds that file's invocation's footprint. */
   byTest: ReadonlyMap<string, ServerFootprint>;
+  /** PQA-3201 A4: each spec invocation, for attribution: its request log, the tests it ran, whether it changed the build. */
+  invocations?: Array<{ log: RequestLog | null; tests: string[]; buildChanged: boolean }>;
 }
 
 export interface JobEvidence {

@@ -479,6 +479,17 @@ test("an upgrade (a WebSocket) is one line, with no status, ended when its socke
   assert.equal(log.inFlight, 0);
 });
 
+test("next/image of an own-host path keeps its url in the request log, as the HAR does (A4, BUILD-PLAN §10)", async () => {
+  const command = await loggingCommand();
+  const base = command.readyUrl.replace("/ready", "");
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
+    await (await fetch(`${base}/_next/image?url=%2Fapi%2Fphoto&w=64&q=75`)).text();
+    await (await fetch(`${base}/_next/image?url=https%3A%2F%2Fcdn.example.com%2Fa.png&w=64`)).text();
+    return 0;
+  });
+  assert.deepEqual(coverage.requests!.lines.map((l) => l.path), ["/_next/image?url=/api/photo", "/_next/image"]);
+});
+
 // A12 replay group A: a request the client gave up on, whose handler still finished, is drained; one whose handler never ends isn't.
 test("an aborted request records when its handler ended the response, if it did: the connection's close is its end, the handler's end is apart", async () => {
   const command = await loggingCommand();

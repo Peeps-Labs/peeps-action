@@ -114,8 +114,9 @@ test("once a run changed the build directory, every later run's footprint is unk
     invoke: async (_a, _o, tests) => ({ exitCode: await tests(), coverage: ran("Badge") }),
     buildDir: { snapshot: () => undefined, settle: () => settled[call++]! },
   });
-  // ambient clean; a's run only created (removed): b clean; b's run rewrote a built file: c unknown.
-  assert.deepEqual(["a", "b", "c"].map((id) => result.server.byTest.get(id)!.reasons), [[], [], ["build_dir_changed"]]);
+  // ambient clean; a's run only created (removed): b clean before it; b's run rewrote a built
+  // file, so b's own run and every later one are unknown (PQA-3201 A4: the drift's own invocation too).
+  assert.deepEqual(["a", "b", "c"].map((id) => result.server.byTest.get(id)!.reasons), [[], ["build_dir_changed"], ["build_dir_changed"]]);
   assert.deepEqual(result.server.ambient.reasons, []);
 });
 
@@ -217,4 +218,59 @@ test("each run logs what the app served from its request log, and says when the 
     servedLine("ambient", { ...base, requests: { state: "transport_uncounted", lines: [], probes: 0, inFlight: 0, overflow: false } }),
     "ambient: the app took requests Peeps can't count, such as HTTP/2",
   );
+});
+
+test("each spec invocation's request log, the tests it ran and whether it changed the build go to attribution (A4)", async () => {
+  const ids: Array<{ testId: string; file: string | null }> = [];
+  const settled = [{ created: [], changed: [] }, { created: [], changed: [] }, { created: [], changed: ["server/app/old.html"] }];
+  let call = 0;
+  const log = (path: string) => ({ state: "ok" as const, lines: [{ pid: 1, seq: 0, method: "GET", path, forwarded: null, status: 200, startMs: 1, endMs: 2 }], probes: 0, inFlight: 0, overflow: false });
+  const result = await recordServer({
+    perRun: 1,
+    app,
+    specs: ["/s/a.spec.ts", "/s/b.spec.ts"],
+    preload: "/p",
+    coverageDir: "/c",
+    scripts: fingerprint.scripts,
+    nextDir: NEXT,
+    runTests: async (files) => {
+      const spec = files?.[0] ?? null;
+      if (spec) ids.push({ testId: spec.slice(3, 4), file: spec });
+      return 0;
+    },
+    attempts: () => [...ids],
+    invoke: async (_a, o, tests) => {
+      const exitCode = await tests();
+      return { exitCode, coverage: { ...ran("Badge"), requests: log(o.kind === "ambient" ? "/ready" : `/${ids[ids.length - 1]?.testId}`) } };
+    },
+    buildDir: { snapshot: () => undefined, settle: () => settled[call++]! },
+  });
+  assert.deepEqual(
+    result.server.invocations!.map((i) => ({ tests: i.tests, paths: i.log?.lines.map((l) => l.path), buildChanged: i.buildChanged })),
+    [
+      { tests: [], paths: ["/ready"], buildChanged: false },
+      { tests: ["a"], paths: ["/a"], buildChanged: false },
+      { tests: ["b"], paths: ["/b"], buildChanged: true },
+    ],
+  );
+});
+
+test("every recording invocation marks its readiness probes, so the request log leaves them out of what the app served (A4 acceptance: /api/health was excess in every invocation)", async () => {
+  const kinds: Array<[string, boolean | undefined]> = [];
+  await recordServer({
+    perRun: 1,
+    app,
+    specs: ["/work/app/tests/a.spec.ts"],
+    preload: "/dist/evidence-preload.js",
+    coverageDir: "/tmp/cov",
+    scripts: fingerprint.scripts,
+    nextDir: NEXT,
+    runTests: async () => 0,
+    attempts: () => [],
+    invoke: async (_app, options, tests) => {
+      kinds.push([options.kind, options.probe]);
+      return { exitCode: await tests(), coverage: ran("LoginForm") };
+    },
+  });
+  assert.deepEqual(kinds, [["ambient", true], ["spec", true]]);
 });

@@ -73,7 +73,17 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
       }
     }
     const query = p.indexOf("?");
-    return (query === -1 ? p : p.slice(0, query)).slice(0, 2048);
+    let bare = query === -1 ? p : p.slice(0, query);
+    // `next/image` of an own-host path is a request to that route: keep its url (BUILD-PLAN §10).
+    if (bare === "/_next/image" && query !== -1) {
+      try {
+        const url = new URLSearchParams(p.slice(query + 1)).get("url");
+        if (url && url.startsWith("/") && !url.startsWith("//")) bare = `${bare}?url=${url}`;
+      } catch {
+        // No url to keep.
+      }
+    }
+    return bare.slice(0, 2048);
   };
   const host = (value) => (typeof value === "string" ? value.slice(0, 256) : null);
   // One line per physical request. `res` is the response for a `request`; for an `upgrade`

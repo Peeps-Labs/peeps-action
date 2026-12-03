@@ -38,6 +38,7 @@ __export(reporter_exports, {
   identityOf: () => identityOf,
   isLastAttempt: () => isLastAttempt,
   narrowedOutcome: () => narrowedOutcome,
+  physicalOf: () => physicalOf,
   planKey: () => planKey,
   testFileOf: () => testFileOf
 });
@@ -284,8 +285,10 @@ function sentFootprint(footprint, origins, attempt) {
 }
 function footprintFromText(traces, origins) {
   const isApp = hostsFor(origins);
-  if (!isApp) return { paths: [], complete: false };
+  if (!isApp) return withRequests({ paths: [], complete: false }, [], false);
   const paths = /* @__PURE__ */ new Set();
+  let captured = traces.length > 0;
+  const requests = [];
   let complete = true;
   let sawNetwork = false;
   const add = (url) => {
@@ -297,9 +300,28 @@ function footprintFromText(traces, origins) {
       else paths.add(path4);
     }
   };
+  const appHosts = new Set(origins.baseUrls.flatMap((base) => {
+    try {
+      return [new URL(base).host];
+    } catch {
+      return [];
+    }
+  }));
+  const physical = (snapshot) => {
+    if (snapshot._wasFulfilled || snapshot._wasAborted) return;
+    const parsed = new URL(snapshot.request.url, origins.baseUrls.find((base) => hostnameOf(base)));
+    if (!APP_PROTOCOLS.has(parsed.protocol) || !appHosts.has(parsed.host)) return;
+    let p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    const image = p.endsWith("/_next/image") ? parsed.searchParams.get("url") : null;
+    if (image && image.startsWith("/") && !image.startsWith("//")) p = `${p}?url=${image}`;
+    const method = (snapshot.request.method ?? "GET").toUpperCase();
+    const cached = snapshot.response?._transferSize === 0;
+    requests.push(cached ? { path: p, method, cached: true } : { path: p, method });
+  };
   for (const trace of traces) {
     if (!trace) {
       complete = false;
+      captured = false;
       continue;
     }
     try {
@@ -310,6 +332,7 @@ function footprintFromText(traces, origins) {
           if (event.type !== "resource-snapshot" || !event.snapshot?.request?.url) continue;
           sawNetwork = true;
           add(event.snapshot.request.url);
+          physical(event.snapshot);
         }
       }
       for (const text of trace.actions) {
@@ -321,13 +344,20 @@ function footprintFromText(traces, origins) {
       }
     } catch {
       complete = false;
+      captured = false;
     }
   }
   const sorted = [...paths].sort();
-  return {
+  const footprint = {
     paths: sorted.slice(0, MAX_FOOTPRINT_PATHS),
     complete: complete && sawNetwork && sorted.length > 0 && sorted.length <= MAX_FOOTPRINT_PATHS
   };
+  return withRequests(footprint, requests, captured);
+}
+function withRequests(footprint, requests, captured) {
+  Object.defineProperty(footprint, "requests", { value: requests, enumerable: false });
+  Object.defineProperty(footprint, "captured", { value: captured, enumerable: false });
+  return footprint;
 }
 function keepsTrace(policy, attempt) {
   const failed = attempt.status !== attempt.expectedStatus;
@@ -420,7 +450,7 @@ function takeFootprint(attempt, use, origins, log = console.log) {
   const baseUrls = [process.env.BASE_URL, use.baseURL].filter((url) => typeof url === "string" && url !== "");
   const footprint = footprintFromTrace(traces.map((a) => a.path), { baseUrls, origins });
   const policy = typeof use.peepsCustomerTrace === "string" ? use.peepsCustomerTrace : void 0;
-  if (!keepsTrace(policy, attempt)) {
+  if (use.peepsCustomerSnapshots === false || !keepsTrace(policy, attempt)) {
     for (const trace of traces) {
       attempt.attachments.splice(attempt.attachments.indexOf(trace), 1);
       try {
@@ -639,6 +669,10 @@ function identityOf(test, rootDirAbs, rootDirRepo) {
 function planKey(id) {
   return `${id.pwProject}\0${id.path}\0${id.titlePath}`;
 }
+function physicalOf(footprint, result, repeated, hidden) {
+  if (result.status === "skipped" && result.duration === 0) return { requests: [], captured: true };
+  return { requests: footprint?.requests ?? [], captured: footprint?.captured === true && !repeated && !hidden };
+}
 var ATTACH_PLAN_DEADLINE_MS = 6e4;
 var ATTACH_FLUSH_DEADLINE_MS = 6e4;
 function attachDeadline(fallback) {
@@ -785,12 +819,22 @@ var PeepsCiReporter = class {
     this.enqueue(entry, { type: "test_start", timestamp: now, testName: test.title });
   }
   testEnded(test, result, now) {
-    const footprint = this.plan.footprints ? takeFootprint(
-      { attachments: result.attachments, status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
+    const footprint = this.plan.footprints || this.plan.evidence?.physical ? takeFootprint(
+      { attachments: result.attachments ?? [], status: result.status, retry: result.retry, expectedStatus: test.expectedStatus },
       test.parent.project()?.use ?? {},
-      this.plan.footprints.origins
+      this.plan.footprints?.origins ?? []
     ) : void 0;
     const entry = this.entryFor(test);
+    if (!entry && this.plan.evidence?.physical) {
+      const sentUnplanned = footprint ? sentFootprint(footprint, this.plan.footprints?.origins ?? [], { retry: result.retry, repeatEachIndex: test.repeatEachIndex, repeatEach: test.parent.project()?.repeatEach ?? 1, hiddenRequests: false }) : void 0;
+      const physical = physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, false);
+      const record = { testId: test.id, runId: "", unplanned: true, retry: result.retry, passed: result.status === "passed", har: { paths: sentUnplanned?.paths ?? [], complete: sentUnplanned?.complete ?? false, ...physical }, file: testFileOf(test), line: test.location?.line };
+      try {
+        (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`), JSON.stringify(record), { mode: 384, flag: "wx" });
+      } catch (error2) {
+        console.log(`[peeps] could not record what this attempt ran: ${String(error2)}`);
+      }
+    }
     if (!entry) {
       if (this.attachDir && this.batches.length === 0) return;
       console.log(`[peeps] not planned, not reported: ${test.titlePath().join(" \u203A ")} (${result.status})`);
@@ -803,7 +847,9 @@ var PeepsCiReporter = class {
       hiddenRequests: this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false
     }) : void 0;
     if (this.plan.evidence) {
-      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har: sent ? { paths: sent.paths, complete: sent.complete } : null, file: testFileOf(test) };
+      const physical = this.plan.evidence.physical ? physicalOf(footprint, result, test.repeatEachIndex > 0 || (test.parent.project()?.repeatEach ?? 1) > 1, this.plan.footprints?.hiddenRequests.includes(entry.path) ?? false) : null;
+      const har = physical ? { paths: sent?.paths ?? [], complete: sent?.complete ?? false, ...physical } : sent ? { paths: sent.paths, complete: sent.complete } : null;
+      const record = { testId: test.id, runId: entry.runId, retry: result.retry, passed: result.status === "passed", har, file: testFileOf(test), line: test.location?.line };
       const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}.json`;
       try {
         (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
@@ -932,6 +978,7 @@ function htmlReportDir(config) {
   identityOf,
   isLastAttempt,
   narrowedOutcome,
+  physicalOf,
   planKey,
   testFileOf
 });

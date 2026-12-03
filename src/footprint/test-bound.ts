@@ -48,6 +48,8 @@ export interface TestBoundInput {
   globalSetups?: string[];
   /** The Playwright config, repo-relative: a forwarded host header it sets applies to every test. */
   config?: string;
+  /** The config names global setup or teardown the --list couldn't list: every test is all-routes. */
+  hooksUnread?: boolean;
   /** The app's own hosts (`host[:port]`, `hostsOf`): a literal URL on one is a request to this app, not another host's (review Fable final, non-blocking 5). */
   ownHosts?: string[];
 }
@@ -1492,6 +1494,24 @@ function setupSeeds(ctx: Context, files: readonly string[]): Collected {
   return out;
 }
 
+/** Every test's bound and every route the source graph has, from one walk of the app (PQA-3201 A4). */
+export function testBoundsWithRoutes(input: TestBoundInput): { results: TestBoundResult[]; routes: string[]; publicFiles: string[] } {
+  let routes: string[] = [];
+  const results = testBounds(input, (graph) => (routes = graph.map((r) => r.pattern)));
+  // The app's `public/` files, as served: static assets to attribution (review Fable B10).
+  return { results, routes, publicFiles: [...publicPathsOf(input)].sort() };
+}
+
+/** Files a document can open without a route: each app root's `public/`, by the path it is served at. */
+function publicPathsOf(input: TestBoundInput): Set<string> {
+  const out = new Set<string>();
+  for (const root of input.appRoots) {
+    const prefix = `${root === "" ? "" : `${root}/`}public/`;
+    for (const f of input.files) if (f.startsWith(prefix)) out.add(`/${f.slice(prefix.length)}`);
+  }
+  return out;
+}
+
 /**
  * A metadata file under an app root's `app/` (not in a `_private` or intercepting `(.)` segment, which Next never
  * serves; robots, manifest and favicon at the app root only, as Next reads them) that the conventions can't place:
@@ -1520,10 +1540,11 @@ function notFoundRecordOf(files: readonly string[], appRoots: readonly string[])
   return null;
 }
 
-export function testBounds(input: TestBoundInput): TestBoundResult[] {
+export function testBounds(input: TestBoundInput, onGraph?: (routes: ReadonlyArray<{ pattern: string }>) => void): TestBoundResult[] {
   // This scan's own producers and tracer: nothing outlives the call, so a nested scan can't disturb it (review sol 10).
   const producers = new Producers({ files: input.files, read: input.read });
   const routes = appGraph(input, producers);
+  onGraph?.(routes);
   const tracer: Tracer = {
     resolve(p, verb, fields) {
       producers.hostRead = false;
@@ -1551,11 +1572,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
   const ctx: Context = { tracer, files, read: input.read, resolver: new Resolver(files, input.read), parsed: new Map(), mutations: new Map(), modules: new Map(), requesterFixtures: new Set() };
   const results: TestBoundResult[] = [];
   // Files a document can open without a route: `public/`.
-  const publicPaths = new Set<string>();
-  for (const root of input.appRoots) {
-    const prefix = `${root === "" ? "" : `${root}/`}public/`;
-    for (const f of input.files) if (f.startsWith(prefix)) publicPaths.add(`/${f.slice(prefix.length)}`);
-  }
+  const publicPaths = publicPathsOf(input);
   // The record Next answers a path no route serves with, as route-closure records it: the App Router's `/_not-found`
   // (always built when `app/` exists), else a Pages `/404` page, else `/_error`; none, the literal path (no record: unbounded).
   const notFound = notFoundRecordOf(input.files, input.appRoots);
@@ -1564,6 +1581,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
   const metadataUnplaced = input.files.some((f) => metadataFileUnplaced(f, input.appRoots));
   const hasExtension = (p: string) => /\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf("/") + 1));
   const shared = setupSeeds(ctx, input.globalSetups ?? []);
+  if (input.hooksUnread) shared.causes.add("address");
   // A host header the config sets (`use.extraHTTPHeaders`) is sent by every test.
   const config = input.config ? sourceOf(ctx, input.config) : null;
   if (config && setsHostHeader(config)) shared.forwarded = true;

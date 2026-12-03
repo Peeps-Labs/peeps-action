@@ -30,6 +30,13 @@ import { PeepsHttpError, type PeepsClient } from "./peeps";
 import { workspaceTestSources } from "./footprint/test-sources";
 import type { AttemptFile } from "./evidence/browser/worker";
 import { prepareImpact, type HarnessJob, type PreparedImpact, type PreparedProject } from "./evidence/job";
+import { RECORDING_CODEC_VERSION } from "./evidence/codec";
+import { attribute, attributionInputOf, attributionLines } from "./evidence/server/attribution";
+import type { FootprintsV3Input } from "./evidence/recording";
+import type { TestBound } from "./evidence/server/bound-types";
+import type { TestBoundResult } from "./footprint/test-bound";
+import { runBundled } from "./reach/process";
+import { hostsOf } from "./reach/adapters/hosts";
 import { coverageConflictIn } from "./evidence/browser/conflict";
 import { membersOf, type AttemptRecord, type ContextMarker, type ServerEvidence } from "./evidence/members";
 import { collectTables } from "./evidence/pg/collector";
@@ -216,7 +223,12 @@ export async function runReport(env: RunnerEnv, peeps: PeepsClient): Promise<voi
     // The ambient run already started beside the fingerprint: this recording's, or one to finish first.
     const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
     if (earlyAmbient && !server) await earlyAmbient;
-    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}) } } : {};
+    // PQA-3201 A4: the tests' bounds, read now, from the tracked tree as it is before any test
+    // runs (review sol 13), and only when some project reads v3 and this action writes it.
+    const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
+    const read = await boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list));
+    const bounds = read ? Promise.resolve(read.bounds) : undefined;
+    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...(server ? { server } : {}), ...(bounds ? { bounds } : {}) } } : {};
     const runs = response.batches.flatMap((b) => b.runs);
     const unmatched = response.batches.flatMap((b) => b.unmatched);
     console.log(
@@ -342,7 +354,7 @@ export async function executeAndReport(
     /** This job sent a reach: each batch's `complete` says what it ran. */
     executed?: Executed;
     /** Peeps took this job's fingerprint: record what its tests ran (`evidence/`), per project. */
-    impact?: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; coverage: boolean; server?: ServerPlan };
+    impact?: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; coverage: boolean; server?: ServerPlan; bounds?: Promise<TestBounds | null> };
   },
 ): Promise<void> {
   const scratch = await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "peeps-"));
@@ -352,7 +364,8 @@ export async function executeAndReport(
   if (input.narrowed) plan.narrowed = true;
   if (input.footprints) plan.footprints = { origins: input.footprints.origins, hiddenRequests: input.footprints.hiddenRequests };
   const evidence = input.impact ? await openScratch(process.env.RUNNER_TEMP ?? tmpdir()).catch(() => null) : null;
-  if (evidence) plan.evidence = { dir: evidence.dir };
+  if (evidence) plan.evidence = { dir: evidence.dir, ...(input.impact?.bounds ? { physical: true } : {}) };
+  const physical = plan.evidence?.physical === true;
   await writeFile(planFile, JSON.stringify(plan), { mode: 0o600 });
 
   let exitCode: number;
@@ -378,14 +391,14 @@ export async function executeAndReport(
         nextDir: plan.nextDir,
         ...(ambient ? { ambient: Promise.resolve(ambient) } : {}),
         runTests: (files, index) =>
-          runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) }),
+          runPlaywright(env, planFile, reportDir, undefined, { ...input.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec" }, input.narrowed, input.footprints?.record === true, coverage, { files, blobFile: files === null ? null : path.join(blobDir, `report-${index}.zip`) }, physical),
         attempts: () => (evidence.read("att-") as AttemptRecord[]).map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null })),
       });
       exitCode = recorded.exitCode;
       server = recorded.server;
       await mergeReports(env, blobDir, reportDir);
     } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage);
+      exitCode = await runPlaywright(env, planFile, reportDir, input.selection, input.extraEnv, input.narrowed, input.footprints?.record === true, coverage, undefined, physical);
     }
     if (evidence && input.impact) {
       // Evidence never fails a run: whatever goes wrong reading or sending it, Playwright's
@@ -433,10 +446,94 @@ const MAX_RECEIPTS = 16;
  * batch, its own runs only, keyed with its own key (contract §4). The upload publishes.
  * Any failure records nothing for that project; its staging snapshot is swept by age.
  */
+/** Each test's bound and producers (A5, A6) by where it is written (`file:line`, repo-relative), and every route (PQA-3201 A4). */
+export interface TestBounds {
+  byLocation: Map<string, { bound: TestBound; producers: string[] }>;
+  routes: string[];
+  /** The app's `public/` files, as served. */
+  publicFiles?: string[];
+}
+
+/** The build's `basePath`, from its routes manifest; "" when it has none or the manifest can't be read. */
+export async function basePathOf(nextDir: string): Promise<string> {
+  try {
+    const manifest = JSON.parse(await readFile(path.join(nextDir, "routes-manifest.json"), "utf8")) as { basePath?: unknown };
+    return typeof manifest.basePath === "string" ? manifest.basePath : "";
+  } catch {
+    return "";
+  }
+}
+
+const BOUNDS_BUDGET_MS = 20_000;
+
+/**
+ * Two declarations on one line share a key: their bounds union, all-routes absorbing (review
+ * opus A5-11). A key no result has reads all-routes downstream.
+ */
+export function unionBounds(results: Array<{ file: string; line: number; bound: TestBound; producers?: string[] }>): TestBounds["byLocation"] {
+  const out: TestBounds["byLocation"] = new Map();
+  for (const r of results) {
+    const key = `${r.file}:${r.line}`;
+    const had = out.get(key);
+    const producers = [...new Set([...(had?.producers ?? []), ...(r.producers ?? [])])].sort();
+    if (!had) out.set(key, { bound: r.bound, producers });
+    else if (had.bound.state !== "verified") out.set(key, { bound: had.bound, producers });
+    else if (r.bound.state !== "verified") out.set(key, { bound: r.bound, producers });
+    else out.set(key, { bound: { state: "verified", routes: [...new Set([...had.bound.routes, ...r.bound.routes])].sort() }, producers });
+  }
+  return out;
+}
+
+/**
+ * The tests' bounds, read to the end before any test runs: the scanner reads the tree the run
+ * executes, never one a fixture or teardown rewrote meanwhile (review sol 13). Only when some
+ * project reads version 3 and this action writes it.
+ */
+export async function boundsBeforeTests(wanted: boolean, read: () => Promise<TestBounds | null>): Promise<{ bounds: TestBounds | null } | undefined> {
+  return wanted ? { bounds: await read() } : undefined;
+}
+
+/**
+ * What the scanner reads for the tests' bounds: the specs, the app's root (where the build
+ * lives, as the fingerprint's), the tracked files, every global setup and teardown (their work
+ * is in every bound) and the config (a host header it sends), all workspace-relative.
+ */
+export function boundsRequestOf(env: RunnerEnv, specFiles: string[], list: PlaywrightList, files: string[]) {
+  const rel = (file: string) => path.relative(env.workspace, file).split(path.sep).join("/");
+  const appRoot = rel(env.workingDirectory);
+  const hooks = [...(list.config.globalSetups ?? []), ...(list.config.globalTeardowns ?? [])];
+  const ownHosts = [...hostsOf([...(env.app ? [env.app.readyUrl] : []), ...(list.config.projects ?? []).flatMap((p) => (p.use?.baseURL === undefined ? [] : [p.use.baseURL]))])];
+  return {
+    kind: "testBounds" as const,
+    root: env.workspace,
+    specs: specFiles,
+    appRoots: [appRoot === "" || appRoot === "." ? "" : appRoot],
+    files,
+    globalSetups: hooks.map(rel),
+    // Hooks the --list couldn't list while the config names one: what they do is unknown.
+    ...(list.config.globalSetups === undefined && (list.config.globalSetup || list.config.globalTeardown) ? { hooksUnread: true } : {}),
+    ...(list.config.configFile ? { config: rel(list.config.configFile) } : {}),
+    // The app's own hosts (the ready URL, a project's baseURL): a literal URL on one is this app's edge (review Fable final, non-blocking 5).
+    ...(ownHosts.length > 0 ? { ownHosts } : {}),
+  };
+}
+
+async function boundsOf(env: RunnerEnv, specFiles: string[], list: PlaywrightList): Promise<TestBounds | null> {
+  // The tracked files as they are now, before the tests: what the run executes (review sol 13).
+  const files = await localRepository(env.workspace)
+    .then((repo) => repo.git("ls-files", "-z"))
+    .then((out) => out.split("\0").filter(Boolean))
+    .catch(() => null);
+  if (!files) return null;
+  const answer = await runBundled<{ results: TestBoundResult[]; routes: string[]; publicFiles?: string[] }>(path.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list, files), BOUNDS_BUDGET_MS).catch(() => null);
+  if (!answer || answer === "timeout") return null;
+  return { byLocation: unionBounds(answer.results), routes: answer.routes, publicFiles: answer.publicFiles ?? [] };
+}
+
 async function recordEvidence(
   env: RunnerEnv,
   peeps: PeepsClient,
-  impact: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[] },
+  impact: { fingerprint: PreparedImpact["fingerprint"]; projects: RecordedProject[]; bounds?: Promise<TestBounds | null> },
   scratch: { read(prefix: string): unknown[] },
   collected: { coverage: boolean; har: boolean },
   server?: ServerEvidence,
@@ -445,6 +542,36 @@ async function recordEvidence(
   const coverage = scratch.read("cov-") as AttemptFile[];
   const contexts = scratch.read("ctx-") as ContextMarker[];
   const taints = scratch.read("taint-") as Array<{ testId: string; retry: number }>;
+  // PQA-3201 A4: the HAR as a check of each test's bound, against what the app served, when a
+  // project reads version 3 and this action writes it. Logged; the v3 footprints carry it once
+  // every other part (A7, A9, A11) is there.
+  // PQA-3201 A4: the HAR as a check of each test's bound, against what the app served, when a
+  // project reads version 3 and this action writes it. Its result goes to the v3 footprints.
+  let attributed: { result: ReturnType<typeof attribute>; bounds: TestBounds; locate: (record: { file?: string; line?: number }) => { bound: TestBound; producers: string[] } | undefined } | null = null;
+  if (server?.invocations && impact.bounds) {
+    const started = Date.now();
+    const got = await impact.bounds;
+    if (!got) console.log("[peeps] attribution: the tests' bounds couldn't be read in time, so these footprints stay at version 2");
+    else {
+      const staticAssets = new Set([...impact.fingerprint.scripts.keys(), ...impact.fingerprint.sheets.keys()].filter((f) => f.startsWith("static/")).map((f) => `/_next/${f}`));
+      let buildId = "";
+      try {
+        buildId = (await readFile(path.join(env.workingDirectory, ".next", "BUILD_ID"), "utf8")).trim();
+      } catch {
+        buildId = "";
+      }
+      const locate = (record: { file?: string; line?: number }) => (record.file && record.line ? got.byLocation.get(`${path.relative(env.workspace, record.file).split(path.sep).join("/")}:${record.line}`) : undefined);
+      // The 5 s clock stops the work itself (review sol 16).
+      const deadline = Date.now() + 5_000;
+      const result = attribute({
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath: await basePathOf(path.join(env.workingDirectory, ".next")) }),
+        shouldStop: () => Date.now() > deadline,
+      });
+      for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
+      console.log(`[peeps] attribution took ${Date.now() - started} ms`);
+      attributed = { result, bounds: got, locate };
+    }
+  }
   const transport = peepsTransport(env.peepsUrl, () => peeps.token());
   // The job's Postgres log, read once and only when a project asked: no line of it is printed.
   const pgLog = process.env.PEEPS_PG_LOG;
@@ -481,9 +608,34 @@ async function recordEvidence(
       browser: job.browser,
       codecVersion: project.collect.codecVersion,
       members: job.members,
+      // A4's part of version 3: each member's bound and producers, the invocations and the
+      // verdict, refusal included (review sol 17). The rest (A7, A9, A11) completes it; until
+      // then the composer writes version 2.
+      ...(attributed ? { v3: v3PartsOf(own, attributed) } : {}),
     });
     if (ok) console.log(`[peeps] recorded what ${job.members.length} test(s) ran`);
   }
+}
+
+/** What attribution gives the v3 footprints, by member run. */
+function v3PartsOf(
+  records: AttemptRecord[],
+  attributed: { result: ReturnType<typeof attribute>; locate: (record: { file?: string; line?: number }) => { bound: TestBound; producers: string[] } | undefined },
+): FootprintsV3Input {
+  const bounds = new Map<string, TestBound>();
+  const producers = new Map<string, string[]>();
+  for (const record of records) {
+    // An attempt Peeps never planned has no run to bound.
+    if (record.runId === "") continue;
+    const found = attributed.locate(record);
+    bounds.set(record.runId, found?.bound ?? { state: "all_routes", cause: "address" });
+    producers.set(record.runId, (found?.producers ?? []).map((f) => `file:${f}`));
+  }
+  const { cause, run } = attributed.result.qualification;
+  // Attribution's verdict per member: every own-host request landed on a recorded route; a run it never saw didn't.
+  const verdicts = attributed.result.landed;
+  const landed = new Map([...bounds.keys()].map((run) => [run, Object.hasOwn(verdicts, run) && verdicts[run] === true]));
+  return { bounds, producers, isolation: new Map(), effects: new Map(), landed, invocations: attributed.result.invocations, qualification: { cause, run, file: null } };
 }
 
 async function runPlaywright(
@@ -497,6 +649,8 @@ async function runPlaywright(
   coverage?: { worker: string; dir: string },
   /** One invocation of a server recording: its test files, or none for ambient; its report as a blob to merge. */
   invocation?: { files: string[] | null; blobFile: string | null },
+  /** v3 records each attempt's physical requests: every trace keeps snapshots (review Fable re-check B11-R). */
+  physical = false,
 ): Promise<number> {
   const reporterPath = path.join(__dirname, "reporter.js");
   // The ambient run reports no test, so it needs no plan: the list reporter alone.
@@ -507,6 +661,7 @@ async function runPlaywright(
     capture = await prepareCaptureConfig(env, {
       ...(narrowed ? { defaultRetries: NARROWED_DEFAULT_RETRIES } : {}),
       ...(collectFootprints ? { collectFootprints } : {}),
+      ...(physical ? { physical } : {}),
       ...(coverage ? { coverage } : {}),
       ...(invocation ? { ownsApp: true } : {}),
     });

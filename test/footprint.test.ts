@@ -445,3 +445,78 @@ test("each policy keeps exactly the attempts Playwright would have kept", () => 
   assert.equal(keepsTrace(undefined, attempt("passed", 0)), true, "the wrapper didn't apply: nothing of ours to delete");
   assert.equal(keepsTrace("retain-on-failure", { status: "failed", retry: 0, expectedStatus: "failed" }), false, "a test.fail() that failed went as expected");
 });
+
+test("the HAR's physical requests: one per own-host entry, repeats kept, the query dropped, a tRPC batch one request; the paths are what they were (PQA-3201 A4)", async (t) => {
+  const file = await traceFile(t, {
+    "0-trace.network": {
+      text: network(
+        ["https://app.example.com/a?x=1"],
+        ["https://app.example.com/a"],
+        ["https://app.example.com/api/trpc/a.list,b.get?batch=1"],
+        ["https://app.example.com/_next/static/chunks/app.js"],
+        ["https://cdn.other.com/lib.js"],
+      ),
+    },
+    "0-trace.trace": { text: '{"type":"before","method":"goto","params":{"url":"https://app.example.com/a"}}' },
+  });
+  const footprint = footprintFromTrace([file], app);
+  assert.deepEqual(footprint.requests, [{ path: "/a", method: "GET" }, { path: "/a", method: "GET" }, { path: "/api/trpc/a.list,b.get", method: "GET" }, { path: "/_next/static/chunks/app.js", method: "GET" }]);
+  // The paths, and what a test_end sends, are as before: the requests never leave.
+  assert.deepEqual(footprint, { paths: ["/a", "/api/trpc/a.list", "/api/trpc/b.get"], complete: true });
+  const sent = sentFootprint(footprint, [], { retry: 0, repeatEachIndex: 0, repeatEach: 1, hiddenRequests: false });
+  assert.equal("requests" in sent, false);
+  assert.equal(JSON.stringify(footprint).includes("requests"), false);
+});
+
+test("physical requests the way Playwright 1.63's trace marks them: routed and aborted left out, a cache hit (transfer 0) flagged, the method kept, another port not ours, next/image's own-host url kept (review opus A4-5/5b, sol 14)", async (t) => {
+  const entry = (url: string, extra: Record<string, unknown> = {}, response: Record<string, unknown> = { _transferSize: 512 }) =>
+    JSON.stringify({ type: "resource-snapshot", snapshot: { request: { url, method: (extra.method as string) ?? "GET" }, response: { status: 200, content: {}, ...response }, ...extra } });
+  const file = await traceFile(t, {
+    "0-trace.network": {
+      text: [
+        entry("https://app.example.com/a"),
+        entry("https://app.example.com/api/save", { method: "POST" }),
+        entry("https://app.example.com/mocked", { _wasFulfilled: true }),
+        entry("https://app.example.com/blocked", { _wasAborted: true }),
+        entry("https://app.example.com/cached.js", {}, { _transferSize: 0 }),
+        entry("https://app.example.com:4000/other-service"),
+        entry("https://app.example.com/_next/image?url=%2Fapi%2Fphoto&w=64&q=75"),
+      ].join("\n"),
+    },
+  });
+  assert.deepEqual(footprintFromTrace([file], app).requests, [
+    { path: "/a", method: "GET" },
+    { path: "/api/save", method: "POST" },
+    { path: "/cached.js", method: "GET", cached: true },
+    { path: "/_next/image?url=/api/photo", method: "GET" },
+  ]);
+});
+
+test("Fable B11: the physical capture is whole when every trace was read in full, whatever paths it holds; an unreadable trace isn't", async () => {
+  const { footprintFromText } = await import("../src/footprint/rules");
+  const origins = { baseUrls: ["http://localhost:3000"], origins: [] };
+  const elsewhere = JSON.stringify({ type: "resource-snapshot", snapshot: { request: { url: "https://cdn.example.com/x.js", method: "GET" }, response: { _transferSize: 10 } } });
+  const networkFree = footprintFromText([{ network: [elsewhere], actions: [] }], origins) as { complete: boolean; captured?: boolean; requests?: unknown[] };
+  assert.equal(networkFree.complete, false, "v2: no own-host path is no footprint");
+  assert.equal(networkFree.captured, true);
+  assert.deepEqual(networkFree.requests, []);
+  assert.equal((footprintFromText([null], origins) as { captured?: boolean }).captured, false);
+  assert.equal((footprintFromText([], origins) as { captured?: boolean }).captured, false);
+  assert.ok(!Object.keys(networkFree).includes("captured"), "not enumerable: test_end bytes unchanged");
+});
+
+test("a trace Peeps recorded with snapshots the customer turned off is read, then deleted, whatever their mode would keep (security review on Fable re-check B11-R)", async (t) => {
+  const { takeFootprint } = await import("../src/footprint/trace-file");
+  const { existsSync } = await import("node:fs");
+  const file = await traceFile(t, { "trace.network": { text: network(["https://app.example.com/a", "text/html"]) } });
+  const attempt = { attachments: [{ name: "trace", path: file, contentType: "application/zip" }], status: "failed", retry: 0, expectedStatus: "passed" };
+  const footprint = takeFootprint(attempt, { baseURL: "https://app.example.com", peepsCustomerTrace: "retain-on-failure", peepsCustomerSnapshots: false }, [], () => {});
+  assert.deepEqual(footprint.paths, ["/a"], "Peeps still reads the HAR");
+  assert.deepEqual(attempt.attachments, [], "the customer's report keeps no trace with snapshots they turned off");
+  assert.equal(existsSync(file), false);
+  // Their own policy with snapshots left as they set them: kept as today.
+  const kept = await traceFile(t, { "trace.network": { text: network(["https://app.example.com/a", "text/html"]) } });
+  const attempt2 = { attachments: [{ name: "trace", path: kept, contentType: "application/zip" }], status: "failed", retry: 0, expectedStatus: "passed" };
+  takeFootprint(attempt2, { baseURL: "https://app.example.com", peepsCustomerTrace: "retain-on-failure" }, [], () => {});
+  assert.equal(attempt2.attachments.length, 1);
+});

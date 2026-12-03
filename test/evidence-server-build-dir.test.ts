@@ -28,15 +28,25 @@ test("what a run wrote is removed before the next, and an unchanged build is cle
   assert.deepEqual(settleBuildDir(dir, snapshot), { created: [], changed: [] });
 });
 
-test("a built file a run rewrote is changed (it can't be put back), and one removed is harmless", () => {
+test("a built file a run rewrote is changed (it can't be put back), and so is one it removed (review sol 13)", () => {
   const dir = build();
   const snapshot = snapshotBuildDir(dir);
   writeFileSync(path.join(dir, "server/app/old.html"), "revalidated, longer");
   rmSync(path.join(dir, "BUILD_ID"));
-  assert.deepEqual(settleBuildDir(dir, snapshot), { created: [], changed: ["server/app/old.html"] });
+  assert.deepEqual(settleBuildDir(dir, snapshot), { created: [], changed: ["BUILD_ID", "server/app/old.html"] });
   // Same size, newer time: still changed.
   const same = build();
   const before = snapshotBuildDir(same);
   utimesSync(path.join(same, "server/app/page.js"), new Date(), new Date(Date.now() + 5_000));
   assert.deepEqual(settleBuildDir(same, before).changed, ["server/app/page.js"]);
+});
+
+test("a built file the app deleted changed the build: a prerendered page gone renders another way (review sol 13)", () => {
+  const { mkdtempSync, writeFileSync, mkdirSync, rmSync } = require("node:fs") as typeof import("node:fs");
+  const dir = mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "peeps-build-"));
+  mkdirSync(`${dir}/server/app`, { recursive: true });
+  writeFileSync(`${dir}/server/app/about.html`, "<p>about</p>");
+  const before = snapshotBuildDir(dir);
+  rmSync(`${dir}/server/app/about.html`);
+  assert.deepEqual(settleBuildDir(dir, before), { created: [], changed: ["server/app/about.html"] });
 });

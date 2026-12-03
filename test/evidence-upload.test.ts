@@ -273,6 +273,46 @@ test("with no admission refusal, a route: entity the closures miss keeps the fin
   assert.equal(encodePayload(proxy, 3, 3)[4], 3);
 });
 
+test("v3 footprints: each member's bound, isolation, producers and effects, and the recording's inventory, contracts, invocations and qualification, keyed; all or none (PQA-3201 A4)", async () => {
+  const { footprintsRecording: compose } = await import("../src/evidence/recording");
+  const { identityToken } = await import("../src/evidence/hash");
+  const members = [
+    { run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: ["file:a.ts"], paths: [], partial: [], reasons: [] }] },
+    { run: "r2", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: [], paths: [], partial: [], reasons: [] }] },
+  ];
+  const identity = { path: "tests/a.spec.ts", titlePath: ["a"], project: "chromium", repeat: 0 };
+  const v3 = {
+    bounds: new Map([["r1", { state: "verified" as const, routes: ["/c/:id", "/api/x"] }], ["r2", { state: "all_routes" as const, cause: "script" as const }]]),
+    isolation: new Map([["r1", [{ retry: 0, repeatEachIndex: 0, flags: ["reset_first" as const] }]]]),
+    producers: new Map([["r1", ["file:app/api/x/route.ts"]], ["r2", []]]),
+    effects: new Map([["r1", { writes: ["store:process:*"], reads: ["store:db"] }], ["r2", { writes: [], reads: [] }]]),
+    landed: new Map([["r1", true], ["r2", false]]),
+    inventory: [identity],
+    contracts: ["r2"],
+    invocations: [{ runs: ["r1", "r2"], excess: ["/api/x"], servedUnexplained: false }],
+    qualification: { cause: null, run: null, file: null },
+  };
+  const blob = compose(key, { layers: ["browser", "server"], measured: ["code", "route"], members, codecVersion: 3, v3 });
+  assert.equal(blob.kind, "footprints");
+  if (blob.kind !== "footprints") return;
+  const r1 = blob.members.find((m) => m.run === "r1")!;
+  assert.deepEqual(r1.bound, { state: "verified", routes: [tokenOf(key, "route:/c/:id"), tokenOf(key, "route:/api/x")] });
+  assert.deepEqual(r1.producers, [tokenOf(key, "file:app/api/x/route.ts")]);
+  assert.deepEqual(r1.effects, { writes: [tokenOf(key, "store:process:*")], reads: [tokenOf(key, "store:db")] });
+  assert.equal(r1.landedOnRecorded, true);
+  assert.equal(blob.members.find((m) => m.run === "r2")!.landedOnRecorded, false);
+  assert.deepEqual(blob.members.find((m) => m.run === "r2")!.bound, { state: "all_routes", cause: "script" });
+  assert.deepEqual(blob.inventory, [identityToken(key, identity)]);
+  assert.deepEqual(blob.invocations, [{ runs: ["r1", "r2"], excess: [tokenOf(key, "route:/api/x")], servedUnexplained: false }]);
+  // It encodes as version 3 once the writer is 3; with the writer at 2 it is refused, so the job sends v2.
+  assert.equal(encodePayload(blob, 3, 3)[4], 3);
+  // Missing a part, or one member's effects: no v3 sections at all, never an empty one read as none.
+  for (const missing of [{ ...v3, inventory: undefined }, { ...v3, effects: new Map([["r1", { writes: [], reads: [] }]]) }]) {
+    const partial = compose(key, { layers: ["browser"], measured: ["code"], members, codecVersion: 3, v3: missing });
+    assert.equal(partial.kind === "footprints" && "inventory" in partial, false);
+  }
+});
+
 test("legacy payloads are A1's bytes, pinned, whatever Peeps reads (review sol P2-10)", async () => {
   const { createHash } = await import("node:crypto");
   const { fingerprintRecording: fp, footprintsRecording: fps } = await import("../src/evidence/recording");
@@ -296,6 +336,32 @@ test("the action's own encoder refuses what Peeps' checkV3 refuses: a kind-only 
   assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, consumers: ["route:"] })) }, 3, 3), /only its kind/);
   assert.throws(() => encodePayload({ ...blob, routes: blob.routes!.map((r) => ({ ...r, flags: ["unplaced" as const] })) }, 3, 3), /reserved/);
   assert.throws(() => encodePayload({ ...blob, routes: [] }, 3, 3), /no route record/);
+});
+
+test("attribution's verdict reaches the upload: with a v3 writer and every part, the refusal is in the footprints; at writer 2, today's bytes (review sol 17)", async () => {
+  const members = [{ run: "r1", attempts: [{ retry: 0, passed: true }], evidence: [{ keys: ["file:a.ts"], paths: [], partial: [], reasons: [] }] }];
+  const v3 = {
+    bounds: new Map([["r1", { state: "verified" as const, routes: ["/a"] }]]),
+    producers: new Map([["r1", []]]),
+    effects: new Map([["r1", { writes: [], reads: [] }]]),
+    landed: new Map([["r1", false]]),
+    isolation: new Map(),
+    inventory: [],
+    contracts: [],
+    invocations: [{ runs: ["r1"], excess: [], servedUnexplained: true }],
+    qualification: { cause: "served_unexplained" as const, run: null, file: null },
+  };
+  const sent = async (writer: number) => {
+    const transport = fakeTransport({ [evidencePath("b1")]: { status: "published" } });
+    await uploadEvidence(transport, { batchId: "b1", key, layers: ["browser"], measured: ["code"], members, codecVersion: 3, v3, writer });
+    return gunzipSync(transport.calls[0]!.body as Buffer);
+  };
+  const v3Bytes = await sent(3);
+  assert.equal(v3Bytes[4], 3);
+  const decoded = decodePayload(v3Bytes);
+  assert.deepEqual(decoded.kind === "footprints" && decoded.qualification, { cause: "served_unexplained", run: null, file: null });
+  const today = await sent(2);
+  assert.equal(today[4], 2);
 });
 
 // Review (Opus B1): navigates crosses the scanner's process boundary whole.

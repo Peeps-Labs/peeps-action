@@ -8,6 +8,14 @@
 export interface Footprint {
   paths: string[];
   complete: boolean;
+  /**
+   * PQA-3201 A4: one per physical own-host request in the HAR, its path without the query and
+   * unfolded, repeats kept, for the attribution check. Local evidence only: never sent with a
+   * `test_end` (take it off before `sentFootprint`).
+   */
+  requests?: Array<{ path: string; method?: string; cached?: boolean }>;
+  /** Not enumerable: every trace was read and parsed in full (A4's physical capture, review Fable B11). */
+  captured?: boolean;
 }
 
 export interface FootprintOrigins {
@@ -172,8 +180,11 @@ export interface TraceText {
  */
 export function footprintFromText(traces: Array<TraceText | null>, origins: FootprintOrigins): Footprint {
   const isApp = hostsFor(origins);
-  if (!isApp) return { paths: [], complete: false };
+  if (!isApp) return withRequests({ paths: [], complete: false }, [], false);
   const paths = new Set<string>();
+  // The physical capture: every trace read and parsed in full, whatever it holds (review Fable B11).
+  let captured = traces.length > 0;
+  const requests: Array<{ path: string; method?: string; cached?: boolean }> = [];
   let complete = true;
   let sawNetwork = false;
   const add = (url: string) => {
@@ -187,9 +198,34 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
       else paths.add(path);
     }
   };
+  // A physical request, as the app's request log counts them.
+  // The app's own server: the base URLs' host and port, not another service on the same name.
+  const appHosts = new Set(origins.baseUrls.flatMap((base) => {
+    try {
+      return [new URL(base).host];
+    } catch {
+      return [];
+    }
+  }));
+  const physical = (snapshot: { request: { url: string; method?: string }; response?: { _transferSize?: number }; _wasFulfilled?: boolean; _wasAborted?: boolean }) => {
+    // Answered in the browser (`page.route` fulfil or abort): it never reached the server.
+    if (snapshot._wasFulfilled || snapshot._wasAborted) return;
+    const parsed = new URL(snapshot.request.url, origins.baseUrls.find((base) => hostnameOf(base)));
+    if (!APP_PROTOCOLS.has(parsed.protocol) || !appHosts.has(parsed.host)) return;
+    let p = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    // `next/image` of an own-host path is a request to that route (BUILD-PLAN §10).
+    // At the end of the path: a basePath app's is `/base/_next/image` (review Fable re-check B10-R).
+    const image = p.endsWith("/_next/image") ? parsed.searchParams.get("url") : null;
+    if (image && image.startsWith("/") && !image.startsWith("//")) p = `${p}?url=${image}`;
+    const method = (snapshot.request.method ?? "GET").toUpperCase();
+    // A cache hit transfers nothing: Playwright 1.63 records its transfer size as 0.
+    const cached = snapshot.response?._transferSize === 0;
+    requests.push(cached ? { path: p, method, cached: true } : { path: p, method });
+  };
   for (const trace of traces) {
     if (!trace) {
       complete = false;
+      captured = false;
       continue;
     }
     try {
@@ -203,6 +239,7 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
           if (event.type !== "resource-snapshot" || !event.snapshot?.request?.url) continue;
           sawNetwork = true;
           add(event.snapshot.request.url);
+          physical(event.snapshot as Parameters<typeof physical>[0]);
         }
       }
       for (const text of trace.actions) {
@@ -214,13 +251,24 @@ export function footprintFromText(traces: Array<TraceText | null>, origins: Foot
       }
     } catch {
       complete = false;
+      captured = false;
     }
   }
   const sorted = [...paths].sort();
-  return {
+  const footprint: Footprint = {
     paths: sorted.slice(0, MAX_FOOTPRINT_PATHS),
     complete: complete && sawNetwork && sorted.length > 0 && sorted.length <= MAX_FOOTPRINT_PATHS,
   };
+  // Not enumerable: a spread, `JSON.stringify` and every comparison see the footprint as it was,
+  // so nothing Peeps is sent changes. The reporter reads it by name for its local record.
+  return withRequests(footprint, requests, captured);
+}
+
+/** The physical requests and whether their capture is whole: not enumerable, so nothing Peeps is sent changes. */
+function withRequests(footprint: Footprint, requests: Array<{ path: string; method?: string; cached?: boolean }>, captured: boolean): Footprint {
+  Object.defineProperty(footprint, "requests", { value: requests, enumerable: false });
+  Object.defineProperty(footprint, "captured", { value: captured, enumerable: false });
+  return footprint;
 }
 
 /**

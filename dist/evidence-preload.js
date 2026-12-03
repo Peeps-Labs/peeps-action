@@ -50,7 +50,15 @@ if (dir && process.env.NODE_V8_COVERAGE === dir && require("node:worker_threads"
       }
     }
     const query = p.indexOf("?");
-    return (query === -1 ? p : p.slice(0, query)).slice(0, 2048);
+    let bare = query === -1 ? p : p.slice(0, query);
+    if (bare === "/_next/image" && query !== -1) {
+      try {
+        const url = new URLSearchParams(p.slice(query + 1)).get("url");
+        if (url && url.startsWith("/") && !url.startsWith("//")) bare = `${bare}?url=${url}`;
+      } catch {
+      }
+    }
+    return bare.slice(0, 2048);
   };
   const host = (value) => typeof value === "string" ? value.slice(0, 256) : null;
   const onRequest = (req, res, upgrade) => {
