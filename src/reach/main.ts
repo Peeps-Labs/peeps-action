@@ -28,6 +28,8 @@ type Input =
       /** The fingerprint already taken, as the action wrote it. */
       fingerprintFile: string;
       suite?: { config: string | null; specs: string[]; globalSetups: string[] };
+      /** The app's own hosts (`host[:port]`): a literal request to one is this app's (review Fable final, non-blocking 5). */
+      ownHosts?: string[];
     }
   | { kind: "resetRoute"; root: string; specs: string[] };
 
@@ -53,7 +55,7 @@ if (input.kind === "fingerprint") {
 } else if (input.kind === "enrich") {
   const fingerprint = fromWire(JSON.parse(readFileSync(input.fingerprintFile, "utf8")) as WireFingerprint);
   const repoRoot = input.repoRoot;
-  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}))));
+  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}), input.ownHosts)));
 } else if (input.kind === "resetRoute") {
   const readOrNull = (file: string) => {
     try {

@@ -9,6 +9,10 @@
  *   `if (!name?.startsWith(PREFIX)) continue;`, `delete slots[k];` and an optional
  *   `out.push(...)`. The keys are `Object.getOwnPropertySymbols` or `Reflect.ownKeys` of the
  *   registry binding itself; `Object.keys`/`getOwnPropertyNames` only when every fill key is a string.
+ *   The key's name fits the keys (review Fable final B3): `Symbol.keyFor(k)` or `k.description` over
+ *   Symbol keys, `String(k)` over string keys only (`String(sym)` is `"Symbol(…)"`, which no prefix
+ *   starts with; `Symbol.keyFor` of a string throws). `PREFIX` is the module's constant, which no
+ *   parameter or local of the reset may shadow.
  * - Every fill of a registry slot, in every registry module, is keyed
  *   `Symbol.for(PREFIX + param)` (or a string `PREFIX + param`) with `PREFIX` a string constant of
  *   that module, or `Symbol.for(param)` (prefix ""). Any other key makes the prefix set unknown.
@@ -88,16 +92,21 @@ export function resetShape(source: ts.SourceFile, fn: ts.FunctionLikeDeclaration
   if (first && ts.isVariableStatement(first) && first.declarationList.declarations.length === 1) {
     const d = first.declarationList.declarations[0]!;
     const value = d.initializer && unwrap(d.initializer);
-    if (ts.isIdentifier(d.name) && value && keyName(value, key)) {
+    if (ts.isIdentifier(d.name) && value && keyName(value, key, keys)) {
       named = d.name.text;
       i++;
+    } else if (ts.isIdentifier(d.name) && value && keyName(value, key, keys === "symbol" ? "any" : "symbol")) {
+      return { notTotal: `its key's name doesn't fit its keys: ${short(source, first)}` };
     }
   }
   let prefix = "";
   const filter = statements[i];
   if (filter && ts.isIfStatement(filter)) {
-    const p = prefixFilter(filter, key, named, strings);
+    // The names that aren't the module's constant here: the reset's own parameters, its key and the key's name.
+    const shadowing = new Set([...fn.parameters.flatMap((p) => (ts.isIdentifier(p.name) ? [p.name.text] : [])), key, ...(named === null ? [] : [named])]);
+    const p = prefixFilter(filter, key, named, keys, strings, shadowing);
     if (p === null) return { notTotal: `it drops its slots only on a condition: ${short(source, filter)}` };
+    if (typeof p === "object") return { notTotal: p.notTotal };
     prefix = p;
     i++;
   }
@@ -113,17 +122,21 @@ export function resetShape(source: ts.SourceFile, fn: ts.FunctionLikeDeclaration
   return { prefix, keys };
 }
 
-/** `Symbol.keyFor(k)`, `k.description` or `String(k)`: the key's name. */
-function keyName(value: ts.Expression, key: string): boolean {
+/** The key's name, in the form that fits its keys: `Symbol.keyFor(k)` or `k.description` over Symbol keys, `String(k)` over string keys. */
+function keyName(value: ts.Expression, key: string, keys: "symbol" | "any"): boolean {
   if (ts.isCallExpression(value) && value.arguments.length === 1 && isIdent(unwrap(value.arguments[0]!), key)) {
     const callee = value.expression;
-    return (ts.isPropertyAccessExpression(callee) && isIdent(callee.expression, "Symbol") && callee.name.text === "keyFor") || isIdent(callee, "String");
+    if (keys === "symbol") return ts.isPropertyAccessExpression(callee) && isIdent(callee.expression, "Symbol") && callee.name.text === "keyFor";
+    return isIdent(callee, "String");
   }
-  return ts.isPropertyAccessExpression(value) && isIdent(unwrap(value.expression), key) && value.name.text === "description";
+  return keys === "symbol" && ts.isPropertyAccessExpression(value) && isIdent(unwrap(value.expression), key) && value.name.text === "description";
 }
 
-/** `if (!X?.startsWith(PREFIX)) continue;` where X is the key's name: the prefix, or null for any other condition. */
-function prefixFilter(filter: ts.IfStatement, key: string, named: string | null, strings: ReadonlyMap<string, string>): string | null {
+/**
+ * `if (!X?.startsWith(PREFIX)) continue;` where X is the key's name: the prefix, null for any other
+ * condition, or why the prefix can't be read (`PREFIX` shadowed by a parameter or the loop's own names).
+ */
+function prefixFilter(filter: ts.IfStatement, key: string, named: string | null, keys: "symbol" | "any", strings: ReadonlyMap<string, string>, shadowing: ReadonlySet<string>): string | { notTotal: string } | null {
   if (filter.elseStatement) return null;
   const then = ts.isBlock(filter.thenStatement) && filter.thenStatement.statements.length === 1 ? filter.thenStatement.statements[0]! : filter.thenStatement;
   if (!ts.isContinueStatement(then) || then.label) return null;
@@ -132,10 +145,13 @@ function prefixFilter(filter: ts.IfStatement, key: string, named: string | null,
   const call = unwrap(test.operand);
   if (!ts.isCallExpression(call) || call.arguments.length !== 1 || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "startsWith") return null;
   const subject = unwrap(call.expression.expression);
-  if (!((named !== null && isIdent(subject, named)) || keyName(subject, key))) return null;
+  if (!((named !== null && isIdent(subject, named)) || keyName(subject, key, keys))) return null;
   const arg = unwrap(call.arguments[0]!);
   if (ts.isStringLiteralLike(arg)) return arg.text;
-  if (ts.isIdentifier(arg)) return strings.get(arg.text) ?? null;
+  if (ts.isIdentifier(arg)) {
+    if (shadowing.has(arg.text)) return { notTotal: `its prefix ${arg.text} is a parameter or a local of the reset, not the module's constant` };
+    return strings.get(arg.text) ?? null;
+  }
   return null;
 }
 
@@ -400,10 +416,11 @@ export function resetCallSite(source: ts.SourceFile, call: ts.Node): string | nu
   const statement = inside[1];
   if (!statement || !(ts.isExpressionStatement(statement) || ts.isVariableStatement(statement) || ts.isReturnStatement(statement))) return `on a condition: ${statement ? short(source, statement) : "?"}`;
   for (const n of [...inside.slice(2), call]) {
+    // An optional chain anywhere on the path (`logger?.info(reset())`, `a?.b.c(reset())`, `(a?.b)(reset())`) short-circuits the whole call (review Fable final B3).
     const ok =
       ts.isAwaitExpression(n) || ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isVariableDeclarationList(n) || ts.isVariableDeclaration(n) ||
       ts.isObjectLiteralExpression(n) || ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n) || ts.isArrayLiteralExpression(n) || ts.isSpreadElement(n) || ts.isNewExpression(n) ||
-      (ts.isCallExpression(n) && !n.questionDotToken);
+      (ts.isCallExpression(n) && !n.questionDotToken && !(n.flags & ts.NodeFlags.OptionalChain) && !optionalChainIn(n.expression));
     if (!ok) return `on a condition: ${short(source, n)}`;
   }
   // Nothing before it answers or throws, but a handler's error answer.
@@ -420,6 +437,18 @@ export function resetCallSite(source: ts.SourceFile, call: ts.Node): string | nu
     return `a path that answers before it: ${short(source, before)}`;
   }
   return null;
+}
+
+/** Whether an optional chain sits anywhere under a call's callee: nullish, the call never runs. */
+function optionalChainIn(callee: ts.Expression): boolean {
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found) return;
+    if (n.flags & ts.NodeFlags.OptionalChain) found = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(callee);
+  return found;
 }
 
 /** `if (…) return <error answer>;` or `if (…) throw …;`, with no else. */

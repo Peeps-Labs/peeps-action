@@ -92,7 +92,10 @@ export function enrichNextDir(
   repoRoot: string,
   suite?: { config: string | null; specs: string[]; globalSetups: string[] },
   walkFiles?: () => string[],
+  /** The app's own hosts (`host[:port]`, `hostsOf`): a literal request to one is a request to this app (review Fable final, non-blocking 5). */
+  ownHosts?: readonly string[],
 ): Enrichment {
+  const own = new Set(ownHosts ?? []);
   const started = Date.now();
   // One walk of the repository for the consumers and the suite (review Fable A2 #10).
   let listed: string[] | undefined;
@@ -142,7 +145,7 @@ export function enrichNextDir(
       if (text === null) got = { paths: [], opaque: true };
       else {
         try {
-          got = requestsIn(source, text, importedClients(source, text));
+          got = requestsIn(source, text, importedClients(source, text), { ownHosts: own });
         } catch {
           // A source the parser can't take could request anything.
           got = { paths: [], opaque: true };
