@@ -1477,8 +1477,8 @@ var referencesOf = (factored) => factored.routes.reduce((n, r) => n + r.closure.
 var MAX_DEPTH = 4;
 var SHELL = /[|&;<>()$`\\'"*?[\]{}~!#\n\r]/;
 var ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=[^\s]*$/;
-var NODE_ASSIGNMENT = /^(?:NODE_OPTIONS|NODE_PATH)=|--(?:require|import|loader)\b/;
-var PRELOAD = /^(?:-r|--require|--import|--loader|--experimental-loader)(?:=|$)/;
+var NODE_ASSIGNMENT = /^(?:NODE_OPTIONS|NODE_PATH|LD_PRELOAD)=|--(?:require|import|loader|conditions)\b/;
+var PRELOAD = /^(?:-r|-C|--require|--import|--loader|--experimental-loader|--conditions)(?:=|$)/;
 var NPX_PASSIVE = /* @__PURE__ */ new Set(["--no-install", "--yes", "-y", "--no", "--quiet", "-q", "--prefer-offline", "--prefer-online"]);
 var STANDALONE = /^(?:\.\/)?(?:[\w@.-]+\/)*\.next\/standalone\/server\.js$/;
 function kindOf2(command, scripts, depth) {
@@ -1504,9 +1504,10 @@ function simpleKind(words, scripts, depth) {
   }
   if (head === "next") return args[0] === "start" || args[0] === "dev" ? "server" : args[0] === "build" ? "build" : null;
   if (head === "node") return args.length >= 1 && STANDALONE.test(args[0]) && !args[0].split("/").includes("..") ? "server" : null;
+  if (["npm", "pnpm", "yarn", "bun"].includes(head) && args.some((word) => word.startsWith("-"))) return null;
   let name;
   if (head === "npm") name = args[0] === "start" ? "start" : args[0] === "run" || args[0] === "run-script" ? args[1] : void 0;
-  else if (head === "pnpm" || head === "yarn" || head === "bun") name = args[0] === "run" ? args[1] : head === "bun" ? void 0 : args[0];
+  else if (head === "pnpm" || head === "yarn" || head === "bun") name = args[0] === "run" ? args[1] : head === "bun" || args[0] === "workspace" ? void 0 : args[0];
   if (name === void 0 || scripts === null) return null;
   if (Object.hasOwn(scripts, `pre${name}`) || Object.hasOwn(scripts, `post${name}`)) return null;
   const script = Object.hasOwn(scripts, name) ? scripts[name] : void 0;
@@ -1514,7 +1515,7 @@ function simpleKind(words, scripts, depth) {
 }
 function preloaded(env) {
   if (!env) return false;
-  if ((env.NODE_PATH ?? "") !== "") return true;
+  if ((env.NODE_PATH ?? "") !== "" || (env.LD_PRELOAD ?? "") !== "") return true;
   return (env.NODE_OPTIONS ?? "").split(/\s+/).some((word) => PRELOAD.test(word));
 }
 function closedWorld(input2) {
