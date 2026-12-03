@@ -510,6 +510,16 @@ test("home links robots", async ({ page }) => { await page.goto("/"); });`),
 test("nowhere", async ({ request }) => { await request.get("/nowhere"); });`) });
   assert.deepEqual(routesOf(bare.get("robots")).filter((r) => r !== "/api/bench/test-reset"), ["/robots.txt"]);
   assert.deepEqual(routesOf(bare.get("nowhere")).filter((r) => r !== "/api/bench/test-reset"), ["/_not-found"]);
+  // Fable check 3: only a metadata file under `app/` (not a `_private` or intercepting segment, robots/manifest/favicon at the root
+  // only) the conventions can't place switches the mapping off; a component named icon.tsx elsewhere doesn't.
+  const elsewhere = run({ "bench-tests/q20.spec.ts": spec(`test("nowhere", async ({ request }) => { await request.get("/nowhere"); });`) }, {
+    "components/icon.tsx": "export function Icon() { return null; }\n",
+    "lib/robots.ts": "export const robots = 1;\n",
+    "app/_private/icon.tsx": "export default function Icon() { return null; }\n",
+    "app/(.)photo/opengraph-image.tsx": "export default function Image() { return null; }\n",
+    "app/blog/robots.ts": "export default function robots() { return {}; }\n",
+  });
+  assert.deepEqual(routesOf(elsewhere.get("nowhere")).filter((r) => r !== "/api/bench/test-reset"), ["/_not-found"]);
 });
 
 test("A5-10: fixtures through a re-export, a spec-local extend, module-level helpers, top-level hooks of a fixture module, and named hook callbacks", () => {
