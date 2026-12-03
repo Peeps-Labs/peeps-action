@@ -8,6 +8,9 @@ import type { ConventionFactory, Node } from "../convention";
 import type { FileFacts, Sym } from "../graph";
 import { surfaceMeetsFetched } from "../match";
 import { staticChain } from "../syntax";
+import { hostsOf } from "./hosts";
+
+export { hostsOf };
 
 const CALLABLE = new Set(["fetch", "$fetch", "ofetch", "got", "ky", "axios", "superagent"]);
 const CLIENT = new Set(["axios", "ky", "got", "ofetch", "superagent", "$fetch"]);
@@ -15,12 +18,18 @@ const VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "options
 const GLOBALS = new Set(["globalThis", "global", "window", "self"]);
 const MENTIONS_REQUEST = /\b(?:fetch|ofetch|got|ky|axios|superagent)\b|\.(?:get|post|put|patch|delete|head|options|request)\(/;
 /** Hosts that are this machine: a URL on one may be the app's own. */
-const LOOPBACK_HOSTS = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::[^/]*)?$/i;
-/** A literal URL on another host (`https://api.postmarkapp.com/email`): never a request to this app (I6). A computed host or base stays a path. */
-export const foreignHost = (address: string): boolean => {
+const LOOPBACK_HOSTS = /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0(?:\.0\.0\.0)?|\[::1?\])(?::[^/]*)?$/i;
+/**
+ * A literal URL on another host (`https://api.postmarkapp.com/email`): never a request to this app (I6).
+ * A computed host or base stays a path, and so does one of the app's own hosts (`http://app:3000`, a
+ * container's name the job's ready URL or a project's baseURL names; review Fable final, non-blocking 5).
+ */
+export const foreignHost = (address: string, ownHosts: ReadonlySet<string> = NO_HOSTS): boolean => {
   const host = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i.exec(address)?.[1];
-  return host !== undefined && !host.includes("${x}") && !LOOPBACK_HOSTS.test(host);
+  return host !== undefined && !host.includes("${x}") && !LOOPBACK_HOSTS.test(host) && !ownHosts.has(host.toLowerCase());
 };
+const NO_HOSTS: ReadonlySet<string> = new Set();
+
 
 /** A fetched path, and whether it was written from `/` rather than after a base or a host. */
 interface Fetched {
@@ -48,7 +57,10 @@ export function requestsIn(
   importedClients: ReadonlySet<string> = new Set(),
   /** The paths an address the syntax alone can't read can only be, or null (the scanner's producer trace: `fetch(ownHost("/api/health"))`, BUILD-PLAN §10). */
   resolve?: (address: ts.Expression) => string[] | null,
+  /** The app's own hosts, as `hostsOf` gives them: a literal URL on one is a request to this app (review Fable final, non-blocking 5). */
+  ownHosts: ReadonlySet<string> = NO_HOSTS,
 ): { paths: string[]; opaque: boolean } {
+  const foreign = (address: string) => foreignHost(address, ownHosts);
   const paths = new Set<string>();
   let opaque = false;
   if (!MENTIONS_REQUEST.test(text)) return { paths: [], opaque };
@@ -69,7 +81,7 @@ export function requestsIn(
       if (request) {
         const client = request.direct || (request.root !== undefined && clients.has(request.root));
         const address = addressOf(node.arguments[0]);
-        if (address !== null && foreignHost(address)) {
+        if (address !== null && foreign(address)) {
           // Another host's: no edge, and nothing unread.
         } else {
           const path = address === null ? null : fetchedPath(address);

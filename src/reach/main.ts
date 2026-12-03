@@ -27,6 +27,8 @@ type Input =
       /** The fingerprint already taken, as the action wrote it. */
       fingerprintFile: string;
       suite?: { config: string | null; specs: string[]; globalSetups: string[] };
+      /** The app's own hosts (`host[:port]`): a literal request to one is this app's (review Fable final, non-blocking 5). */
+      ownHosts?: string[];
     };
 
 const SKIPPED = new Set(["node_modules", ".git", ".next", ".nuxt", ".turbo", ".cache", "dist", "build", "out", "coverage"]);
@@ -51,7 +53,7 @@ if (input.kind === "fingerprint") {
 } else if (input.kind === "enrich") {
   const fingerprint = fromWire(JSON.parse(readFileSync(input.fingerprintFile, "utf8")) as WireFingerprint);
   const repoRoot = input.repoRoot;
-  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}))));
+  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}), input.ownHosts)));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

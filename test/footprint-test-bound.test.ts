@@ -40,14 +40,14 @@ const APP: Record<string, string> = {
   "app/raw/route.ts": 'import { NextResponse } from "next/server";\nexport async function GET(req) { return NextResponse.redirect(new URL("/done", req.url)); }\n',
 };
 
-function run(specs: Record<string, string>, app: Record<string, string> = {}): Map<string, TestBoundResult> {
+function run(specs: Record<string, string>, app: Record<string, string> = {}, extra: { ownHosts?: string[] } = {}): Map<string, TestBoundResult> {
   const tree: Record<string, string> = { ...APP, ...app, "bench-tests/fixtures.ts": FIXTURES, ...specs };
   const read = (file: string) => {
     const text = tree[file];
     if (text === undefined) throw new Error(`ENOENT ${file}`);
     return text;
   };
-  const results = testBounds({ files: Object.keys(tree), read, specs: Object.keys(specs), appRoots: [""] });
+  const results = testBounds({ files: Object.keys(tree), read, specs: Object.keys(specs), appRoots: [""], ...extra });
   return new Map(results.map((r) => [r.title, r]));
 }
 
@@ -673,4 +673,11 @@ test("a route's request to a literal URL on another host bounds nothing; one to 
     },
   );
   assert.deepEqual(routesOf(got.get("mail")), ["/api/bench/test-reset", "/api/mail", "/api/save", "/done"]);
+  // Review Fable final (non-blocking 5): the app's own host under another name is this app when the job names it (`ownHosts`).
+  const named = {
+    "app/api/mail/route.ts": 'import { send } from "../../../lib/send";\nexport async function POST() { await send(); return Response.json({}); }\n',
+    "lib/send.ts": 'export async function send() { await fetch("http://app:3000/api/save", { method: "POST" }); }\n',
+  };
+  assert.deepEqual(routesOf(run({ "bench-tests/m.spec.ts": spec(`test("mail", async ({ request }) => { await request.post("/api/mail"); });`) }, named).get("mail")), ["/api/bench/test-reset", "/api/mail"], "unnamed: another host");
+  assert.deepEqual(routesOf(run({ "bench-tests/m.spec.ts": spec(`test("mail", async ({ request }) => { await request.post("/api/mail"); });`) }, named, { ownHosts: ["app:3000"] }).get("mail")), ["/api/bench/test-reset", "/api/mail", "/api/save", "/done"], "named: this app's");
 });
