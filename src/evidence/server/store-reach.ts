@@ -25,10 +25,17 @@
 import ts from "typescript";
 import { parseSource } from "../../reach/parse";
 import type { RouteBuild, RouteState, StoreAccess, TestEffects } from "./bound-types";
+import { constAssertion, IMMUTABLE, immutableEvidence, madeClass, sharedBindings } from "./guard-rules";
+import { outsideState, registryFills, resetCallSite, resetShape } from "./reset-proof";
 
 export interface SourceTree {
   /** A repository-relative file's text, or null when it isn't there. */
   read(file: string): string | null;
+  /**
+   * Every code file of the repository, when known: a first-use registration is proven fresh
+   * only when every creator of its key agrees on the seed, wherever it is. Absent, none is.
+   */
+  files?(): readonly string[];
   /** A specifier as the app resolves it from `from`: a repository file, or null for a package. */
   resolve(from: string, spec: string): string | null;
   /**
@@ -42,6 +49,8 @@ export interface SourceTree {
 const LOCAL_SPEC = /^(?:\.|\/|[~@#]\/|#)/;
 /** A file the walk reads as code; anything else an app imports (JSON, CSS, an image) is data, which does nothing. */
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
+/** A module named like a test runs in the tests' process, never the app's (the reset proof's program scan). */
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 export interface StoreReachRoute {
   route: string;
@@ -104,7 +113,14 @@ const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "
 /** Methods that read and hand back part of the object: what they return is still the store's. */
 const PART_READS = new Set(["find", "findLast", "at", "get", "filter", "slice", "values", "entries", "flat", "concat"]);
 /** Methods that read and return something new, or nothing. */
-const PLAIN_READS = new Set(["map", "forEach", "some", "every", "includes", "indexOf", "lastIndexOf", "findIndex", "findLastIndex", "has", "keys", "join", "toString", "reduce", "reduceRight", "flatMap", "toSorted", "toReversed", "toSpliced", "with", "startsWith", "endsWith", "trim", "toISOString", "toJSON", "valueOf"]);
+const PLAIN_READS = new Set([
+  "map", "forEach", "some", "every", "includes", "indexOf", "lastIndexOf", "findIndex", "findLastIndex", "has", "keys", "join", "toString", "reduce", "reduceRight", "flatMap", "toSorted", "toReversed", "toSpliced", "with",
+  // A string's, a number's or a date's: none changes anything.
+  "startsWith", "endsWith", "trim", "trimStart", "trimEnd", "toUpperCase", "toLowerCase", "toLocaleUpperCase", "toLocaleLowerCase", "split", "replace", "replaceAll", "padStart", "padEnd", "charAt", "charCodeAt", "codePointAt", "substring", "substr", "localeCompare", "match", "matchAll", "search", "normalize", "repeat",
+  "toFixed", "toPrecision", "toExponential", "toLocaleString", "toISOString", "toJSON", "valueOf", "getTime", "toDateString", "toTimeString", "toLocaleDateString", "toLocaleTimeString", "toUTCString",
+]);
+/** The path segment of a value put into a fresh literal: changing the literal changes nothing it holds. */
+const IN_LITERAL = "∈";
 /** Array methods whose callback runs on each element before they return. */
 const ARRAY_CALLBACKS = new Set(["map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "reduceRight", "flatMap"]);
 /** Globals that change their first argument. */
@@ -119,10 +135,77 @@ type Seed = Map<string, "container" | "primitive">;
  * namespace it loaded at run time (`import()`, `require()`), the repository's or a package's.
  */
 type Val =
-  | { kind: "store"; store: string; seed: Seed | null; path: string[] }
+  /**
+   * `fresh`: from a first-use registration whose seed is proven fresh (BUILD-PLAN §10,
+   * membership vs value); `late`: taken after an await, or where it may run later. Writing
+   * or handing out a late fresh one is a late take; reading it is not.
+   */
+  | { kind: "store"; store: string; seed: Seed | null; path: string[]; fresh?: true; late?: true }
   | { kind: "param"; index: number; path: string[] }
   | { kind: "module"; file: string; path: string[] }
-  | { kind: "pkg"; spec: string; path: string[] };
+  | { kind: "pkg"; spec: string; path: string[] }
+  /**
+   * A module-level binding (A10): changing it, or what it holds, is shared state. `mutable`: its
+   * shape can hold state; `leaves`: literals all the way down, readonly at every level (`as const`).
+   */
+  | { kind: "binding"; file: string; name: string; mutable: boolean; path: string[]; leaves: boolean };
+
+/** What the state guards (A10) need from a call, beside its stores. */
+export interface GuardFacts {
+  /**
+   * It takes a store, itself or through a call, whose take is late if it comes after an await:
+   * a mutable take, or a registration not proven fresh. A proven-fresh registration only read
+   * is a membership write and a value read (BUILD-PLAN §10), and no take.
+   */
+  acquires: boolean;
+  /** It takes a store after an `await`, or where it may run later (a callback). */
+  late: boolean;
+  /** It schedules work nobody awaits. */
+  background: boolean;
+  /** It touches module-level shared state (`guard-rules.ts`). */
+  shared: boolean;
+  /**
+   * A proven-fresh registration it makes may come after an await: no late take, but its key can
+   * enter the registry after the next test's reset, so A11's drained bit can't excuse it.
+   */
+  lateRegister: boolean;
+  /** It makes a proven-fresh registration, itself or through a call: late in a caller after an await. */
+  registersFresh: boolean;
+  /**
+   * It calls the registry's proven total reset (every slot it iterates dropped), itself or
+   * through a call: action-only, never uploaded (Fable B4). A `store:process:*` write from
+   * anything else (a direct `globalThis` write, a registry function Peeps couldn't read) drops nothing.
+   */
+  totalReset: boolean;
+  /**
+   * The first place each was set, `file:line code (reason)`, and what made the route `store:*`
+   * (Fable 11): for the logs, never uploaded.
+   */
+  why: GuardWhy;
+}
+
+export interface GuardWhy {
+  /** Why a reset it calls isn't a total one (S4b review): action-only, for the logs. */
+  reset?: string;
+  store?: string;
+  acquires?: string;
+  late?: string;
+  background?: string;
+  shared?: string;
+}
+
+const noGuards = (): GuardFacts => ({ acquires: false, late: false, background: false, shared: false, lateRegister: false, registersFresh: false, totalReset: false, why: {} });
+const orGuards = (into: GuardFacts, from: GuardFacts) => {
+  for (const flag of ["acquires", "late", "background", "shared"] as const) {
+    if (from[flag] && !into.why[flag] && from.why[flag]) into.why[flag] = from.why[flag];
+    into[flag] ||= from[flag];
+  }
+  if (!into.why.store && from.why.store) into.why.store = from.why.store;
+  into.lateRegister ||= from.lateRegister;
+  into.registersFresh ||= from.registersFresh;
+  into.totalReset ||= from.totalReset;
+  if (!into.why.reset && from.why.reset) into.why.reset = from.why.reset;
+};
 
 export interface Summary {
   /** What calling it does to stores, before anything it hands back. */
@@ -131,8 +214,15 @@ export interface Summary {
   /** Parameters it passes to code Peeps can't read. */
   escapesParams: Set<number>;
   returns: Val[];
+  guards: GuardFacts;
   /** Parameters it calls, each with the argument lists it calls them with: a callback it's handed runs with these. */
   paramCalls: Map<number, Val[][][]>;
+}
+
+/** Where a walk collects what it reaches. */
+interface Sink {
+  effects: Map<string, StoreAccess>;
+  guards: GuardFacts;
 }
 
 interface Binding {
@@ -151,13 +241,24 @@ interface Module {
   stars: string[];
   /** `import "./x"`: run for its top-level code. */
   sideEffects: string[];
+  /** Top-level `const` bindings: each holds its initialiser for good. */
+  consts: Set<string>;
+  /** Top-level `const` strings: a key or a seed reads them, never a `let` that can change. */
   strings: Map<string, string>;
   /**
    * The registry's functions, when this module is the registry: those that take a store named
    * by one of their parameters (its index), those that drop one such store, and total resets.
+   * Of the takes, `fresh` only fill the slot when it is absent and do nothing else (a
+   * registration through one can be proven fresh); `replaces` may overwrite a live value (a writer).
    */
-  registry: { slots: string; acquire: Map<string, number>; read: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string> } | null;
+  registry: { slots: string; acquire: Map<string, number>; fresh: Set<string>; replaces: Set<string>; read: Map<string, number>; partial: Map<string, number>; reset: Set<string>; unknown: Set<string>; totalShape: Map<string, { prefix: string; over: "symbols" | "strings" | "all"; named: "symbol" | "string" | null }>; notTotal: Map<string, string> } | null;
   useCache: boolean;
+  /** `"use server"` at the top: every export is a server action. */
+  useServer: boolean;
+  /** `"use client"` at the top: its callbacks run in the browser. */
+  useClient: boolean;
+  /** Top-level bindings that are shared state. */
+  shared: Set<string>;
 }
 
 type Callee =
@@ -168,8 +269,10 @@ type Callee =
   | { kind: "method"; receiver: Val[]; name: string }
   | { kind: "unknown" };
 
-const emptySummary = (): Summary => ({ effects: new Map(), writesParams: new Set(), escapesParams: new Set(), returns: [], paramCalls: new Map() });
-const unboundedSummary = (): Summary => ({ ...emptySummary(), effects: new Map([[ALL_STORES, "writer" as StoreAccess]]) });
+const emptySummary = (): Summary => ({ effects: new Map(), writesParams: new Set(), escapesParams: new Set(), returns: [], paramCalls: new Map(), guards: noGuards() });
+/** Code Peeps can't follow: every store, and every guard tripped. */
+const allGuards = (why?: string): GuardFacts => ({ acquires: true, late: true, background: true, shared: true, lateRegister: true, registersFresh: true, totalReset: false, why: why ? { store: why, acquires: why, late: why, background: why, shared: why } : {} });
+const unboundedSummary = (why: string): Summary => ({ ...emptySummary(), effects: new Map([[ALL_STORES, "writer" as StoreAccess]]), guards: allGuards(why) });
 /** A value's paths stop growing here: a deeper part reads as this one, which is never narrower. */
 const MAX_PATH = 8;
 /** Each value once: the lists a walk carries would otherwise double on every pass and call. */
@@ -192,6 +295,7 @@ function bindingNamesOf(name: ts.BindingName, out: string[] = []): string[] {
 /** Fold what a dependency does into a summary. */
 const mergeSummary = (into: Summary, from: Summary): void => {
   for (const [store, access] of from.effects) add(into.effects, store, access);
+  orGuards(into.guards, from.guards);
 };
 /** Raw-SQL methods on a db client: a read only when their SQL is provably read-only (`readOnlySql`). */
 const SQL_METHODS = new Set(["query", "query-template", "$queryRaw", "$queryRawUnsafe", "unsafe", "raw"]);
@@ -223,6 +327,42 @@ function sqlOf(node: ts.Node | undefined): string | null {
 }
 
 const storeOfClient = (spec: string): string | null => CLIENT_SPECS.find(([pattern]) => pattern.test(spec))?.[1] ?? null;
+const BROWSER_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
+/** React hooks whose function argument runs while the server renders. */
+const RENDER_HOOKS = new Set(["useMemo", "useState", "useReducer", "useSyncExternalStore", "use"]);
+const SCHEDULERS = new Set(["setTimeout", "setInterval", "setImmediate", "queueMicrotask", "process.nextTick", "requestIdleCallback"]);
+/** Array methods that call their callback before they return. */
+const SYNC_CALLBACKS = new Set(["map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "reduce", "reduceRight", "flatMap", "sort", "toSorted"]);
+
+/** Array methods that hand back what their callback returns: an async one makes promises. */
+const ASYNC_ARRAY_METHODS = new Set(["map", "flatMap", "filter", "find", "findLast", "some", "every"]);
+const isAsync = (fn: ts.Node | null): boolean => !!fn && ts.canHaveModifiers(fn) && (ts.getModifiers(fn) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
+
+/** Packages whose calls are known to finish before they return. */
+const SYNC_PACKAGE = /^(?:next(?:\/|$)|react(?:-dom)?(?:\/|$)|server-only$|client-only$|(?:node:)?(?:path|url|util|crypto|buffer|os|querystring|assert)$)/;
+
+/** How many times a name appears in this code. */
+function uses(node: ts.Node, name: string): number {
+  let count = 0;
+  const visit = (child: ts.Node) => {
+    if (ts.isIdentifier(child) && child.text === name) count++;
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return count;
+}
+
+/** An `await` in this code, not counting the functions it declares. */
+function containsAwait(node: ts.Node): boolean {
+  let found = false;
+  const visit = (child: ts.Node) => {
+    if (found || isFunctionLike(child)) return;
+    if (ts.isAwaitExpression(child) || (ts.isForOfStatement(child) && child.awaitModifier)) found = true;
+    else ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return found;
+}
 
 const unwrap = (node: ts.Expression): ts.Expression => {
   let current = node;
@@ -252,6 +392,54 @@ const ASSIGNMENTS = new Set([
   ts.SyntaxKind.QuestionQuestionEqualsToken,
 ]);
 export const isAssignment = (kind: ts.SyntaxKind): boolean => ASSIGNMENTS.has(kind);
+
+/** A module-level declaration whose value can hold state: a literal, a `new`, a class, an IIFE, a store. */
+function mutableShape(decl: ts.Node): boolean {
+  if (ts.isClassDeclaration(decl)) return true;
+  if (!ts.isVariableDeclaration(decl) || !decl.initializer || immutableEvidence(decl)) return false;
+  const init = unwrap(decl.initializer);
+  return ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init) || (ts.isNewExpression(init) && !IMMUTABLE.has(madeClass(init))) || (ts.isCallExpression(init) && (ts.isArrowFunction(unwrap(init.expression)) || ts.isFunctionExpression(unwrap(init.expression))));
+}
+
+/** A declaration whose value is literals all the way down: `["a", "b"] as const`, `{ max: 3 }`. */
+function literalLeaves(decl: ts.Node): boolean {
+  if (!ts.isVariableDeclaration(decl) || !decl.initializer) return false;
+  const leaf = (node: ts.Expression): boolean => {
+    const value = unwrap(node);
+    if (ts.isArrayLiteralExpression(value)) return value.elements.every((e) => !ts.isSpreadElement(e) && leaf(e));
+    if (ts.isObjectLiteralExpression(value)) return value.properties.every((p) => ts.isPropertyAssignment(p) && leaf(p.initializer));
+    return ts.isLiteralExpression(value) || ts.isNoSubstitutionTemplateLiteral(value) || ts.isPrefixUnaryExpression(value) || value.kind === ts.SyntaxKind.NullKeyword || value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword;
+  };
+  return leaf(decl.initializer);
+}
+
+/**
+ * Whether `path` into a module literal lands on a primitive it holds (`LISTS[].id`, an array's
+ * `length`): nothing changes a primitive through a reference. Every part a `[]` may name must be
+ * one. Put into a fresh literal, it is still that primitive, whatever the path reads of the literal.
+ */
+function primitiveAt(decl: ts.Node | undefined, full: readonly string[]): boolean {
+  if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer) return false;
+  const path = full.includes(IN_LITERAL) ? full.slice(0, full.indexOf(IN_LITERAL)) : full;
+  if (path.length === 0) return false;
+  const at = (node: ts.Expression, i: number): boolean => {
+    const value = unwrap(node);
+    if (i === path.length) return ts.isLiteralExpression(value) || ts.isNoSubstitutionTemplateLiteral(value) || ts.isPrefixUnaryExpression(value) || value.kind === ts.SyntaxKind.NullKeyword || value.kind === ts.SyntaxKind.TrueKeyword || value.kind === ts.SyntaxKind.FalseKeyword;
+    const segment = path[i]!;
+    let parts: ts.Expression[] = [];
+    if (ts.isArrayLiteralExpression(value)) {
+      if (segment === "length") return i === path.length - 1;
+      if (value.elements.some((e) => ts.isSpreadElement(e) || ts.isOmittedExpression(e))) return false;
+      parts = segment === "[]" ? [...value.elements] : /^\d+$/.test(segment) && value.elements[Number(segment)] ? [value.elements[Number(segment)]!] : [];
+    } else if (ts.isObjectLiteralExpression(value)) {
+      const fields = value.properties.filter(ts.isPropertyAssignment);
+      if (fields.length !== value.properties.length) return false;
+      parts = fields.filter((p) => segment === "[]" || ((ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === segment)).map((p) => p.initializer);
+    }
+    return parts.length > 0 && parts.every((part) => at(part, i + 1));
+  };
+  return at(decl.initializer, 0);
+}
 
 /** Can whoever holds this value change the store through it? */
 function mutable(val: Extract<Val, { kind: "store" }>): boolean {
@@ -286,6 +474,80 @@ function seedOf(create: ts.Expression | undefined, module: Module): Seed | null 
   return seed;
 }
 
+/**
+ * The names declared inside the top-level statement that holds `node` (parameters, locals, a
+ * catch's, a nested function's), not the module binding it declares: each may shadow a module
+ * constant where `node` stands, so a key or a seed reads none of them as one. A sibling scope's
+ * counts too, which only refuses more.
+ */
+export function shadowsAt(source: ts.SourceFile, node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const statement = source.statements.find((s) => s.pos <= node.pos && node.end <= s.end);
+  if (!statement) return names;
+  const own = new Set<ts.Node>(ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement]);
+  const visit = (n: ts.Node) => {
+    if ((ts.isVariableDeclaration(n) || ts.isParameter(n)) && !own.has(n)) bindingNamesOf(n.name).forEach((name) => names.add(name));
+    if ((ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassDeclaration(n) || ts.isClassExpression(n)) && n.name && !own.has(n)) names.add(n.name.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(statement);
+  return names;
+}
+
+/** A key a registry call names: a string literal, or a module string constant nothing shadows there. */
+const keyOf = (arg: ts.Expression | undefined, strings: ReadonlyMap<string, string>, shadowed: ReadonlySet<string>): string | undefined => {
+  const value = arg && unwrap(arg);
+  if (value && ts.isStringLiteralLike(value)) return value.text;
+  return value && ts.isIdentifier(value) && !shadowed.has(value.text) ? strings.get(value.text) : undefined;
+};
+
+/**
+ * A registration's seed, canonical, when it is proven deterministic, side-effect-free and fresh
+ * (BUILD-PLAN §10): a function whose body is an object literal of literals all the way down
+ * (primitives, `null`, `undefined`, a module string constant nothing `shadowed` hides, nested
+ * array and object literals). Null for anything else: a call, a `new`, a spread, a computed
+ * name, a closure.
+ */
+export function freshSeed(create: ts.Expression | undefined, strings: ReadonlyMap<string, string>, shadowed: ReadonlySet<string> = new Set()): string | null {
+  if (!create) return null;
+  const fn = unwrap(create);
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return null;
+  let body: ts.Expression | undefined;
+  if (ts.isBlock(fn.body)) {
+    if (fn.body.statements.length !== 1 || !ts.isReturnStatement(fn.body.statements[0]!)) return null;
+    body = fn.body.statements[0]!.expression;
+  } else body = fn.body;
+  const literal = (node: ts.Expression): unknown => {
+    const value = unwrap(node);
+    if (ts.isStringLiteralLike(value)) return { s: value.text };
+    if (ts.isNumericLiteral(value)) return { n: value.text };
+    if (ts.isPrefixUnaryExpression(value) && value.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(value.operand)) return { n: `-${value.operand.text}` };
+    if (value.kind === ts.SyntaxKind.NullKeyword) return { k: "null" };
+    if (value.kind === ts.SyntaxKind.TrueKeyword) return { k: "true" };
+    if (value.kind === ts.SyntaxKind.FalseKeyword) return { k: "false" };
+    if (ts.isIdentifier(value) && value.text === "undefined") return { k: "undefined" };
+    if (ts.isIdentifier(value) && strings.has(value.text) && !shadowed.has(value.text)) return { s: strings.get(value.text) };
+    if (ts.isArrayLiteralExpression(value)) {
+      const items = value.elements.map((e) => (ts.isSpreadElement(e) || ts.isOmittedExpression(e) ? undefined : literal(e)));
+      return items.every((i) => i !== undefined) ? { a: items } : undefined;
+    }
+    if (ts.isObjectLiteralExpression(value)) {
+      const fields: Array<[string, unknown]> = [];
+      for (const property of value.properties) {
+        if (!ts.isPropertyAssignment(property) || !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))) return undefined;
+        const field = literal(property.initializer);
+        if (field === undefined) return undefined;
+        fields.push([property.name.text, field]);
+      }
+      return { o: fields.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) };
+    }
+    return undefined;
+  };
+  if (!body || !ts.isObjectLiteralExpression(unwrap(body))) return null;
+  const canonical = literal(body);
+  return canonical === undefined ? null : JSON.stringify(canonical);
+}
+
 /** The app's code as a program: modules parsed on first use, function summaries memoised. */
 export class StoreProgram {
   private modules = new Map<string, Module | null>();
@@ -297,12 +559,138 @@ export class StoreProgram {
   private walks = 0;
 
   private maxWalks: number;
+  /** The caller's deadline, checked before each walk: past it, every store (review sol 8). */
+  private late: () => boolean;
 
   constructor(
     private tree: SourceTree,
-    options: { maxWalks?: number } = {},
+    options: { maxWalks?: number; late?: () => boolean } = {},
   ) {
     this.maxWalks = options.maxWalks ?? MAX_WALKS;
+    this.late = options.late ?? (() => false);
+  }
+
+  /** Each registry's creators, by key: their seeds, or null when one isn't provable. */
+  private creators = new Map<string, Map<string, Set<string | null>> | null>();
+
+  /**
+   * Whether every creator of `key` through any of the registry's acquire functions, anywhere in
+   * the repository and by any import path, registers the same proven-fresh `seed`. A use Peeps
+   * can't read as a call with a literal key (a computed key, the function handed on, a
+   * namespace over it, a default export of it, a run-time load of a module that hands it out)
+   * proves no key.
+   */
+  seedsAgree(registry: Module, key: string, seed: string): boolean {
+    if (!this.creators.has(registry.file)) this.creators.set(registry.file, this.findCreators(registry));
+    const seeds = this.creators.get(registry.file)?.get(key);
+    return seeds !== undefined && seeds.size === 1 && seeds.has(seed);
+  }
+
+  private findCreators(registry: Module): Map<string, Set<string | null>> | null {
+    const files = this.tree.files?.();
+    const slots = registry.registry;
+    if (!files || !slots || slots.acquire.size === 0) return null;
+    // The acquire function an export of `file` is, through re-exports and aliases.
+    const acquired = (file: string, name: string): string | null => {
+      const hit = this.exportOf(file, name);
+      return hit && hit.module.file === registry.file && slots.acquire.has(hit.name) ? hit.name : null;
+    };
+    // A module that hands out an acquire function under some name, or may.
+    const exposes = (file: string): boolean => {
+      if (file === registry.file) return true;
+      const { names, unbounded } = this.allExports(file);
+      return unbounded || names.some((name) => acquired(file, name) !== null);
+    };
+    // `export * as ns from` a module that hands out an acquire function: its creators go by
+    // `ns.<name>` anywhere, out of sight of the scan, so no key is proven (Fable N14).
+    for (const file of files) {
+      if (!CODE_FILE.test(file)) continue;
+      const text = this.tree.read(file);
+      if (text === null || !/export\s*\*\s*as\s/.test(text)) continue;
+      const module = this.module(file);
+      if (!module) return null;
+      for (const statement of module.source.statements) {
+        if (!ts.isExportDeclaration(statement) || !statement.exportClause || !ts.isNamespaceExport(statement.exportClause)) continue;
+        const spec = statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null;
+        const target = spec === null ? null : this.tree.resolve(file, spec);
+        if (spec === null || (target ? CODE_FILE.test(target) && exposes(target) : this.local(spec))) return null;
+      }
+    }
+    // The names an acquire function goes by: its own, and each a module re-exports it as.
+    const names = new Set(slots.acquire.keys());
+    const scanned = new Set<string>();
+    const byKey = new Map<string, Set<string | null>>();
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const file of files) {
+        if (scanned.has(file) || !CODE_FILE.test(file)) continue;
+        const text = this.tree.read(file);
+        if (text === null || (file !== registry.file && ![...names].some((name) => text.includes(name)))) continue;
+        scanned.add(file);
+        const module = this.module(file);
+        if (!module) return null;
+        // Each local that is an acquire function, with the function.
+        const locals = new Map<string, string>();
+        if (file === registry.file) for (const name of slots.acquire.keys()) locals.set(name, name);
+        for (const [local, binding] of module.imports) {
+          if (!binding.target) {
+            if (this.local(binding.spec) && names.has(binding.imported)) return null;
+            continue;
+          }
+          if (!CODE_FILE.test(binding.target)) continue;
+          if (binding.imported === "*") {
+            if (exposes(binding.target)) return null;
+            continue;
+          }
+          const fn = acquired(binding.target, binding.imported);
+          if (fn) locals.set(local, fn);
+        }
+        for (const exported of module.exports.keys()) {
+          if (acquired(file, exported) === null || names.has(exported)) continue;
+          if (exported === "default") return null;
+          names.add(exported);
+          grew = true;
+        }
+        let unreadable = false;
+        // The parser keeps no parent links: carry each node's own.
+        const visit = (node: ts.Node, parent: ts.Node | undefined): void => {
+          if (unreadable) return;
+          // A run-time load of a module that hands out an acquire function: its calls are out of sight.
+          if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+            const arg = node.arguments[0] && unwrap(node.arguments[0]);
+            const target = arg && ts.isStringLiteralLike(arg) ? this.tree.resolve(file, arg.text) : null;
+            if (!arg || !ts.isStringLiteralLike(arg) || (target ? CODE_FILE.test(target) && exposes(target) : this.local(arg.text))) {
+              unreadable = true;
+              return;
+            }
+          }
+          if (ts.isIdentifier(node) && locals.has(node.text) && parent) {
+            const declares = ((ts.isFunctionDeclaration(parent) || ts.isImportSpecifier(parent)) && parent.name === node) || ts.isExportSpecifier(parent);
+            if (declares) return;
+            if (!(ts.isCallExpression(parent) && parent.expression === node)) {
+              unreadable = true;
+              return;
+            }
+            const fn = locals.get(node.text)!;
+            const shadowed = shadowsAt(module.source, parent);
+            const key = keyOf(parent.arguments[slots.acquire.get(fn)!], module.strings, shadowed);
+            if (key === undefined) {
+              unreadable = true;
+              return;
+            }
+            const create = parent.arguments.find((a) => ts.isArrowFunction(unwrap(a)) || ts.isFunctionExpression(unwrap(a)));
+            const seeds = byKey.get(key) ?? new Set();
+            // A take that may overwrite, or do more than fill an absent slot, proves no seed.
+            seeds.add(slots.fresh.has(fn) ? freshSeed(create, module.strings, shadowed) : null);
+            byKey.set(key, seeds);
+          }
+          ts.forEachChild(node, (child) => visit(child, node));
+        };
+        visit(module.source, undefined);
+        if (unreadable) return null;
+      }
+    }
+    return byKey;
   }
 
   /** An unresolved specifier names the repository's own code. */
@@ -330,11 +718,13 @@ export class StoreProgram {
   }
 
   private index(file: string, source: ts.SourceFile): Module {
-    const module: Module = { file, source, imports: new Map(), decls: new Map(), exports: new Map(), stars: [], sideEffects: [], strings: new Map(), registry: null, useCache: false };
+    const module: Module = { file, source, imports: new Map(), decls: new Map(), exports: new Map(), stars: [], sideEffects: [], consts: new Set(), strings: new Map(), registry: null, useCache: false, useServer: false, useClient: false, shared: new Set() };
     const exported = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
     const isDefault = (node: ts.Node) => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
     for (const statement of source.statements) {
       if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use cache") module.useCache = true;
+      if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use server") module.useServer = true;
+      if (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression) && statement.expression.text === "use client") module.useClient = true;
       if (ts.isImportDeclaration(statement)) {
         const clause = statement.importClause;
         const spec = (statement.moduleSpecifier as ts.StringLiteral).text;
@@ -371,9 +761,11 @@ export class StoreProgram {
           const name = declaration.name.text;
           module.decls.set(name, declaration);
           if (exported(statement)) module.exports.set(name, { local: name });
+          const constant = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0;
+          if (constant) module.consts.add(name);
           const init = declaration.initializer && unwrap(declaration.initializer);
-          if (init && ts.isStringLiteralLike(init)) module.strings.set(name, init.text);
-          if (init && ts.isIdentifier(init) && init.text === "globalThis") module.registry = { slots: name, acquire: new Map(), read: new Map(), partial: new Map(), reset: new Set(), unknown: new Set() };
+          if (constant && init && ts.isStringLiteralLike(init)) module.strings.set(name, init.text);
+          if (init && ts.isIdentifier(init) && init.text === "globalThis") module.registry = { slots: name, acquire: new Map(), fresh: new Set(), replaces: new Set(), read: new Map(), partial: new Map(), reset: new Set(), unknown: new Set(), totalShape: new Map(), notTotal: new Map() };
         }
       } else if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
         const expression = unwrap(statement.expression);
@@ -396,15 +788,18 @@ export class StoreProgram {
       }
     }
     if (module.registry) this.findRegistry(module);
+    module.shared = sharedBindings(source, module.registry?.slots ?? null);
     return module;
   }
 
   /**
    * The registry, by its shape: a module-level binding of `globalThis`, its slots keyed by a
    * function's parameter (`Symbol.for(PREFIX + name)`) or by iterating it. A function that
-   * fills a slot keyed by a parameter and hands it back (`??=`, or `if (!s[k]) s[k] = …;
-   * return s[k]`) takes the store that parameter names; one that deletes or overwrites such a
-   * slot writes that store; one that deletes every slot it iterates
+   * fills a slot keyed by a parameter and hands it back takes the store that parameter names:
+   * only when absent (`??=`, or `if (!s[k]) s[k] = …; return s[k]`), and with no other call
+   * than `create()` and no other write, its registration can be proven fresh; filled any other
+   * way (`s[k] = create(); return s[k]`) it replaces a live value, a writer. One that deletes or
+   * overwrites such a slot writes that store; one that deletes every slot it iterates
    * (`Object.getOwnPropertySymbols(slots)`) is a total reset. Any other slot write writes
    * every process store, and is no reset.
    */
@@ -442,17 +837,54 @@ export class StoreProgram {
       let dropped: number | null = null;
       let total = false;
       let unknown = false;
-      const write = (key: ts.Expression, fill: boolean) => {
+      // A fill other than when the slot is absent, and anything beyond the fill and `create()`.
+      let overwrites = false;
+      let effects = false;
+      // Assignments under `if (!s[k])` or `if (!(k in s))`: each with the slot its test names.
+      const absent = new Map<ts.Node, string>();
+      const text = (node: ts.Node) => node.getText(module.source).replace(/\s+/g, "");
+      const write = (key: ts.Expression, fill: boolean, node?: ts.BinaryExpression) => {
         const index = derived(key);
         const k = unwrap(key);
         accounted++;
         if (index !== null) {
           if (fill) filled = index;
           else dropped = index;
+          const op = node?.operatorToken.kind;
+          if (fill && op !== ts.SyntaxKind.QuestionQuestionEqualsToken && op !== ts.SyntaxKind.BarBarEqualsToken && !(op === ts.SyntaxKind.EqualsToken && absent.get(node!) === text(key))) overwrites = true;
         } else if (ts.isIdentifier(k) && iterated.has(k.text)) total = true;
         else unknown = true;
       };
+      // The slot an `if` tests for absence, its key's text: `!s[k]`, `!(k in s)`.
+      const absentTest = (condition: ts.Expression): string | null => {
+        const test = unwrap(condition);
+        if (!ts.isPrefixUnaryExpression(test) || test.operator !== ts.SyntaxKind.ExclamationToken) return null;
+        const operand = unwrap(test.operand);
+        const key = slotKey(operand);
+        if (key) return text(key);
+        if (ts.isBinaryExpression(operand) && operand.operatorToken.kind === ts.SyntaxKind.InKeyword && ts.isIdentifier(unwrap(operand.right)) && (unwrap(operand.right) as ts.Identifier).text === registry.slots) return text(operand.left);
+        return null;
+      };
+      const params = new Set(fn.parameters.flatMap((p) => (ts.isIdentifier(p.name) ? [p.name.text] : [])));
       const visit = (node: ts.Node) => {
+        if (ts.isIfStatement(node)) {
+          const tested = absentTest(node.expression);
+          const mark = (n: ts.Node) => {
+            if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) absent.set(n, tested!);
+            ts.forEachChild(n, mark);
+          };
+          if (tested !== null) mark(node.thenStatement);
+        }
+        // Anything but `create()` and `Symbol.for(…)`: an effect the take doesn't account for.
+        if (ts.isCallExpression(node)) {
+          const callee = unwrap(node.expression);
+          const own = ts.isIdentifier(callee) && params.has(callee.text);
+          const symbol = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "Symbol" && callee.name.text === "for";
+          if (!own && !symbol) effects = true;
+        }
+        if (ts.isNewExpression(node) || ts.isAwaitExpression(node) || ts.isDeleteExpression(node) || (node !== fn && isFunctionLike(node))) effects = true;
+        if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) effects = true;
+        if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind) && !slotKey(node.left)) effects = true;
         if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
           const index = derived(node.initializer);
           if (index !== null) from.set(node.name.text, index);
@@ -462,7 +894,7 @@ export class StoreProgram {
         }
         if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind)) {
           const key = slotKey(node.left);
-          if (key) write(key, true);
+          if (key) write(key, true, node);
         }
         if (ts.isDeleteExpression(node)) {
           const key = slotKey(node.expression);
@@ -505,12 +937,69 @@ export class StoreProgram {
         registry.unknown.add(name);
         continue;
       }
-      if (filled !== null && returned) registry.acquire.set(name, filled);
-      else if (total && dropped === null && filled === null && !unknown) registry.reset.add(name);
+      if (filled !== null && returned) {
+        registry.acquire.set(name, filled);
+        if (overwrites || dropped !== null || total || unknown) registry.replaces.add(name);
+        else if (!effects) registry.fresh.add(name);
+        if (total || unknown) registry.unknown.add(name);
+      } else if (total && dropped === null && filled === null && !unknown) {
+        registry.reset.add(name);
+        // Total only in the allowlisted shape (`reset-proof.ts`): anything else drops slots, but isn't a total reset.
+        const shape = resetShape(module.source, fn, registry.slots, module.strings);
+        if ("notTotal" in shape) registry.notTotal.set(name, `${name}: ${shape.notTotal}`);
+        else registry.totalShape.set(name, shape);
+      }
       else if (dropped !== null && !unknown && !total) registry.partial.set(name, dropped);
       else if (filled !== null || dropped !== null || total || unknown) registry.unknown.add(name);
     }
   }
+
+  /**
+   * What the whole program says of a total reset (`reset-proof.ts`): every registry slot fill's
+   * key prefix, in every registry module, and process state outside a detected registry. Its
+   * files unknown, or one unreadable, the prefix set is unknown and no reset is total.
+   */
+  resetFacts(): { fills: Array<{ prefix: string; key: "symbol" | "string" }> } | { why: string } {
+    if (this.resetCache) return this.resetCache;
+    const files = this.tree.files?.();
+    let out: { fills: Array<{ prefix: string; key: "symbol" | "string" }> } | { why: string } = { fills: [] };
+    if (!files) out = { why: "the program's files aren't all known" };
+    for (const file of files ?? []) {
+      if ("why" in out) break;
+      if (!CODE_FILE.test(file) || /(?:^|\/)node_modules\//.test(file) || TEST_FILE.test(file)) continue;
+      // A listed file that can't be read proves nothing about process state (review Fable final, non-blocking 6).
+      const text = this.tree.read(file);
+      if (text === null) {
+        out = { why: `${file} can't be read` };
+        break;
+      }
+      if (!/\bglobal(?:This)?\b/.test(text)) continue;
+      const module = this.module(file);
+      if (!module) {
+        out = { why: `${file} can't be read` };
+        break;
+      }
+      const outside = outsideState(module.source, module.registry?.slots ?? null);
+      if (outside) {
+        out = { why: `${file}: ${outside}` };
+        break;
+      }
+      if (!module.registry) continue;
+      // A known store client by its import: `postgres(…)`, `new PrismaClient()`, `drizzle(…)` (A9's client packages).
+      const isClient = (callee: ts.Expression): boolean => {
+        const at = unwrap(callee);
+        const name = ts.isIdentifier(at) ? at.text : ts.isPropertyAccessExpression(at) && ts.isIdentifier(at.expression) ? at.expression.text : null;
+        const spec = name ? module.imports.get(name)?.spec : undefined;
+        return spec !== undefined && CLIENT_SPECS.some(([pattern]) => pattern.test(spec));
+      };
+      const fills = registryFills(module.source, module.registry.slots, module.strings, isClient);
+      if ("unknown" in fills) out = { why: `${file}: ${fills.unknown}` };
+      else out.fills.push(...fills.fills);
+    }
+    this.resetCache = out;
+    return out;
+  }
+  private resetCache: ({ fills: Array<{ prefix: string; key: "symbol" | "string" }> } | { why: string }) | null = null;
 
   functionNode(decl: ts.Node): ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | null {
     if (ts.isFunctionDeclaration(decl) && decl.body) return decl;
@@ -615,7 +1104,8 @@ export class StoreProgram {
       for (let i = at + 1; i < this.stack.length; i++) this.stack[i]!.deps.add(key);
       return emptySummary();
     }
-    if (++this.walks > this.maxWalks) return unboundedSummary();
+    if (this.late()) return unboundedSummary("the route states' deadline passed");
+    if (++this.walks > this.maxWalks) return unboundedSummary(`past the walk budget of ${this.maxWalks} at ${key.replace(/\0/g, " ")}`);
     this.running.add(key);
     const frame = { key, deps: new Set<string>() };
     this.stack.push(frame);
@@ -635,7 +1125,7 @@ export class StoreProgram {
   private closed(key: string): Summary {
     const entry = this.summaries.get(key)!;
     if (entry.deps.size === 0) return entry.own;
-    const merged: Summary = { ...entry.own, effects: new Map(entry.own.effects) };
+    const merged: Summary = { ...entry.own, effects: new Map(entry.own.effects), guards: { ...entry.own.guards } };
     const seen = new Set([key]);
     const queue = [...entry.deps];
     let open = false;
@@ -660,31 +1150,53 @@ export class StoreProgram {
   summary(module: Module, name: string): Summary {
     return this.memo(`${module.file}\0${name}`, () => {
       const decl = module.decls.get(name);
-      return decl ? new FunctionWalk(this, module).run(decl) : unboundedSummary();
+      return decl ? new FunctionWalk(this, module).run(decl) : unboundedSummary(`${module.file}: no declaration of ${name}`);
+    });
+  }
+
+  /** A function as the module's load calls it: its own body is initialization (`FunctionWalk.atInit`). */
+  initSummary(module: Module, name: string): Summary {
+    return this.memo(`${module.file}\0${name}\0init`, () => {
+      const decl = module.decls.get(name);
+      return decl ? new FunctionWalk(this, module, false, true).run(decl) : unboundedSummary(`${module.file}: no declaration of ${name}`);
+    });
+  }
+
+  /**
+   * A registry function's body beside its own slot accesses (S4b review, Fable B4): what its
+   * shortcut doesn't account for, an audit write or a module counter. Its writes to the
+   * registry's slots aren't module state here: the shortcut already says what they are.
+   */
+  bodySummary(module: Module, name: string): Summary {
+    return this.memo(`${module.file}\0${name}\0body`, () => {
+      const decl = module.decls.get(name);
+      return decl ? new FunctionWalk(this, module, true).run(decl) : unboundedSummary(`${module.file}: no declaration of ${name}`);
     });
   }
 
   /**
    * What loading a module does: its top-level code, and that of every module it imports or
-   * runs for its side effects. One it can't read, or a local import it can't resolve: every store.
+   * runs for its side effects. One it can't read, or a local import it can't resolve: every
+   * store and every guard.
    */
-  load(file: string, effects: Map<string, StoreAccess>, seen = new Set<string>()): void {
+  load(file: string, into: Sink, seen = new Set<string>()): void {
     if (seen.has(file) || !CODE_FILE.test(file)) return;
     seen.add(file);
     const module = this.module(file);
     if (!module) {
-      add(effects, ALL_STORES, ACCESS.writer);
+      unboundedInto(into, `${file} can't be read`);
       return;
     }
     const own = this.memo(`${file}\0<load>`, () => new FunctionWalk(this, module).runModule());
-    for (const [store, access] of own.effects) add(effects, store, access);
+    for (const [store, access] of own.effects) add(into.effects, store, access);
+    orGuards(into.guards, own.guards);
     // ESM runs every module a barrel re-exports, `export *` or `export { x } from`.
     const reexported = [...module.exports.values()].flatMap((entry) => ("spec" in entry ? [entry.spec] : []));
     const specs = [...[...module.imports.values()].map((b) => b.spec), ...module.sideEffects, ...module.stars, ...reexported];
     for (const spec of new Set(specs)) {
       const target = this.tree.resolve(file, spec);
-      if (target) this.load(target, effects, seen);
-      else if (this.local(spec)) add(effects, ALL_STORES, ACCESS.writer);
+      if (target) this.load(target, into, seen);
+      else if (this.local(spec)) unboundedInto(into, `${file} imports ${spec}, which doesn't resolve`);
     }
   }
 }
@@ -692,6 +1204,12 @@ export class StoreProgram {
 const add = (effects: Map<string, StoreAccess>, store: string, access: StoreAccess) => {
   const had = effects.get(store);
   effects.set(store, had === undefined ? access : joinAccess(had, access));
+};
+
+/** Code Peeps can't follow, reached: every store, every guard. */
+const unboundedInto = (into: Sink, why: string) => {
+  add(into.effects, ALL_STORES, ACCESS.writer);
+  orGuards(into.guards, allGuards(why));
 };
 
 /** One function's body, read in order, with what each local holds. */
@@ -706,17 +1224,51 @@ class FunctionWalk {
   private constInits = new Map<string, ts.Expression>();
   /** Functions declared inside the body: walked where they stand. */
   private inner = new Set<string>();
+  private guards = noGuards();
+  /** An `await` has run on the way here. */
+  private awaited = false;
+  /** Inside the executor of a promise that is awaited or returned: its timer is waited for. */
+  private confined = 0;
+  /** Function expressions that run before the call they're passed to returns. */
+  private syncFns = new Set<ts.Node>();
+  /** Expressions whose promise is awaited or returned. */
+  private settled = new Set<ts.Node>();
+  /** The innermost function body being walked. */
+  private body: ts.Node | null = null;
+  /** The settle parameters (resolve, reject) of the promise executors being walked, and whether each promise is awaited. */
+  private resolvers: Array<{ names: Set<string>; awaited: boolean }> = [];
+  /** Walking a client module's call arguments: a function there runs in the browser. */
+  private browserArgs = false;
+  /** The statement or call being read: where a why points. */
+  private at: ts.Node | null = null;
 
   constructor(
     private program: StoreProgram,
     private module: Module,
+    /** Walking a registry function's body for its shortcut: its own slot writes are accounted for there (`bodySummary`). */
+    private ownSlots = false,
+    /** Walking a function the module calls at load (`initSummary`): its own body runs once, at module initialization. */
+    private atInit = false,
   ) {}
+
+  /** Walking the module's load, or the own body of a function it calls there (not a callback in it): code that runs once, at initialization. */
+  private moduleInit = false;
+  private initBody: ts.Node | null = null;
+  private inInit(): boolean {
+    return this.moduleInit && (this.body === null || this.body === this.initBody);
+  }
 
   run(decl: ts.Node): Summary {
     const fn = this.program.functionNode(decl);
     if (fn) this.walkFunction(fn, true);
-    else if (ts.isVariableDeclaration(decl) && decl.initializer) this.returns = uniq(this.evaluate(decl.initializer));
-    else if (ts.isExportAssignment(decl)) this.returns = uniq(this.evaluate(decl.expression));
+    else if (ts.isVariableDeclaration(decl) && decl.initializer) {
+      // A module constant's initializer runs once, when the module loads.
+      this.moduleInit = true;
+      this.returns = uniq(this.evaluate(decl.initializer));
+    } else if (ts.isExportAssignment(decl)) {
+      this.moduleInit = true;
+      this.returns = uniq(this.evaluate(decl.expression));
+    }
     else if (ts.isClassDeclaration(decl)) {
       this.scopes.push(new Map());
       ts.forEachChild(decl, (child) => this.visit(child));
@@ -726,6 +1278,7 @@ class FunctionWalk {
   }
 
   runModule(): Summary {
+    this.moduleInit = true;
     this.scopes.push(new Map());
     if (this.module.useCache) add(this.effects, CACHE, ACCESS.writer);
     for (const statement of this.module.source.statements) {
@@ -744,11 +1297,26 @@ class FunctionWalk {
   }
 
   private done(): Summary {
-    return { effects: this.effects, writesParams: this.writesParams, escapesParams: this.escapesParams, returns: uniq(this.returns), paramCalls: this.paramCalls };
+    return { effects: this.effects, writesParams: this.writesParams, escapesParams: this.escapesParams, returns: uniq(this.returns), paramCalls: this.paramCalls, guards: this.guards };
+  }
+
+  private sink(): Sink {
+    return { effects: this.effects, guards: this.guards };
   }
 
   /** A function's body. `bound`: what a callback's parameters hold, when the caller knows. */
   private walkFunction(fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration, top: boolean, bound: Val[][] = []): void {
+    // A callback may run after the caller's awaits, or long after: its takes count as late,
+    // unless it runs before the call it's passed to returns. Its own awaits stay inside it.
+    const outer = this.awaited;
+    const outerBody = this.body;
+    this.body = fn.body ?? null;
+    // A function the module calls at load: its own body is initialization.
+    if (top && this.atInit) {
+      this.moduleInit = true;
+      this.initBody = this.body;
+    }
+    if (!top && !this.syncFns.has(fn)) this.awaited = true;
     const scope = new Map<string, Val[]>();
     fn.parameters.forEach((parameter, index) => this.bind(parameter.name, top ? [{ kind: "param", index, path: [] }] : (bound[index] ?? []), scope));
     this.scopes.push(scope);
@@ -757,12 +1325,108 @@ class FunctionWalk {
       const first = body.statements[0];
       if (first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use cache") add(this.effects, CACHE, ACCESS.writer);
       // Twice: a local assigned below its first use, as in a loop, holds its value on the second pass.
-      for (let pass = 0; pass < 2; pass++) for (const statement of body.statements) this.visit(statement, top);
+      const start = this.awaited;
+      for (let pass = 0; pass < 2; pass++) {
+        this.awaited = start;
+        for (const statement of body.statements) this.visit(statement, top);
+      }
     } else if (body) {
+      this.settled.add(unwrap(body));
       const vals = this.evaluate(body);
       if (top) this.returns = uniq([...this.returns, ...vals]);
     }
     this.scopes.pop();
+    this.awaited = outer;
+    this.body = outerBody;
+  }
+
+  /** `f();`, `void f();`, `p.then(…);`, `Promise.all([…]);`: a promise left running. */
+  private detached(statement: ts.ExpressionStatement): boolean {
+    let expression = unwrap(statement.expression);
+    if (ts.isVoidExpression(expression)) expression = unwrap(expression.expression);
+    return this.promiseCall(expression);
+  }
+
+  /**
+   * A call that starts work and hands back its promise: `.then`/`.catch`/`.finally`, the
+   * `Promise` combinators, `fetch`, an async function of the repository (a namespace's member
+   * or a module object's method included), or a package call outside the few known to be
+   * synchronous. Not awaited, returned or kept, its work outlives the response.
+   */
+  private promiseCall(expression: ts.Expression): boolean {
+    if (!ts.isCallExpression(expression)) return false;
+    const callee = unwrap(expression.expression);
+    // `(async () => { … })()`: an async function called where it stands.
+    if ((ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) && isAsync(callee)) return true;
+    // `items.map(async (x) => …)`: an array of promises.
+    if (ts.isPropertyAccessExpression(callee) && ASYNC_ARRAY_METHODS.has(callee.name.text) && expression.arguments.some((arg) => isAsync(unwrap(arg)))) return true;
+    const chain: string[] = [];
+    let root: ts.Expression = callee;
+    while (ts.isPropertyAccessExpression(root)) {
+      chain.unshift(root.name.text);
+      root = unwrap(root.expression);
+    }
+    const last = chain[chain.length - 1];
+    if (last && ["then", "catch", "finally"].includes(last)) return true;
+    if (!ts.isIdentifier(root) || this.lookup(root.text) || this.inner.has(root.text)) return false;
+    const name = root.text;
+    const ownName = this.module.decls.has(name) || this.module.imports.has(name);
+    if (!ownName && name === "Promise" && chain.length === 1 && ["all", "allSettled", "race", "any"].includes(chain[0]!)) return true;
+    if (!ownName && (name === "fetch" || (name === "globalThis" && chain.join(".") === "fetch"))) return true;
+    const binding = this.module.imports.get(name);
+    if (binding && !binding.target) return !this.program.local(binding.spec) && !SYNC_PACKAGE.test(binding.spec);
+    // The repository's function, or a member of a namespace or a module object.
+    let hit: { module: Module; name: string } | null = null;
+    let member = chain;
+    if (this.module.decls.has(name)) hit = { module: this.module, name };
+    else if (binding?.target) {
+      if (binding.imported === "*") {
+        hit = chain[0] ? this.program.exportOf(binding.target, chain[0]) : null;
+        member = chain.slice(1);
+      } else hit = this.program.exportOf(binding.target, binding.imported);
+    }
+    if (!hit) return false;
+    const decl = hit.module.decls.get(hit.name);
+    if (!decl) return false;
+    if (member.length === 0) return isAsync(this.program.functionNode(decl));
+    if (member.length === 1 && ts.isVariableDeclaration(decl) && decl.initializer && ts.isObjectLiteralExpression(unwrap(decl.initializer))) {
+      const property = (unwrap(decl.initializer) as ts.ObjectLiteralExpression).properties.find((p) => p.name && ts.isIdentifier(p.name) && p.name.text === member[0]);
+      if (!property) return false;
+      if (ts.isMethodDeclaration(property)) return isAsync(property);
+      if (ts.isPropertyAssignment(property)) return isAsync(unwrap(property.initializer));
+    }
+    return false;
+  }
+
+  /**
+   * Browser-only code (an event handler, an effect) can still call a server action, which
+   * runs on the server as a request to this route: each action it names is reached, as a
+   * request of its own.
+   */
+  private serverActions(node: ts.Node): void {
+    const visit = (child: ts.Node) => {
+      if (ts.isIdentifier(child) && !this.lookup(child.text) && !this.inner.has(child.text)) {
+        const callee = this.callee(child);
+        if (callee.kind === "fn") {
+          const decl = callee.module.decls.get(callee.name);
+          const fn = decl ? this.program.functionNode(decl) : null;
+          const directive = fn?.body && ts.isBlock(fn.body) && fn.body.statements[0] && ts.isExpressionStatement(fn.body.statements[0]) && ts.isStringLiteral(fn.body.statements[0].expression) && fn.body.statements[0].expression.text === "use server";
+          if (callee.module.useServer || directive) {
+            const outer = this.awaited;
+            this.awaited = false;
+            this.apply(callee, [], []);
+            this.awaited = outer;
+          }
+        }
+      }
+      ts.forEachChild(child, visit);
+    };
+    visit(node);
+  }
+
+  /** A module-level binding read or written: shared state if it is one. */
+  private touch(module: Module, name: string): void {
+    if (module.shared.has(name)) this.trip("shared", `module state ${name} in ${module.file}`);
   }
 
   private bind(name: ts.BindingName, vals: Val[], scope: Map<string, Val[]>): void {
@@ -789,11 +1453,14 @@ class FunctionWalk {
   }
 
   private visit(node: ts.Node, top = false): void {
+    if (ts.isStatement(node) && !ts.isBlock(node)) this.at = node;
     if (ts.isVariableStatement(node)) {
       for (const declaration of node.declarationList.declarations) {
         const init = declaration.initializer && unwrap(declaration.initializer);
         if (init && ts.isIdentifier(declaration.name) && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) this.inner.add(declaration.name.text);
         if (init && ts.isIdentifier(declaration.name) && (node.declarationList.flags & ts.NodeFlags.Const) !== 0) this.constInits.set(declaration.name.text, init);
+        // A promise kept in a local nobody awaits, returns or hands on: left running.
+        if (init && ts.isIdentifier(declaration.name) && this.promiseCall(init) && this.body && uses(this.body, declaration.name.text) <= 1) this.trip("background", `a promise kept in ${declaration.name.text} and never awaited`);
         this.bind(declaration.name, declaration.initializer ? this.evaluate(declaration.initializer) : [], this.scopes[this.scopes.length - 1]!);
       }
       return;
@@ -804,14 +1471,18 @@ class FunctionWalk {
       return;
     }
     if (ts.isReturnStatement(node)) {
+      if (node.expression) this.settled.add(unwrap(node.expression));
       const vals = node.expression ? this.evaluate(node.expression) : [];
       if (top) this.returns = uniq([...this.returns, ...vals]);
       return;
     }
+    if (ts.isExpressionStatement(node) && this.detached(node)) this.trip("background", "work started and not awaited");
     if (ts.isExpression(node)) {
       this.evaluate(node);
       return;
     }
+    // A loop that awaits runs its body again after the await.
+    if ((ts.isIterationStatement(node, false) || ts.isForOfStatement(node)) && containsAwait(node)) this.awaited = true;
     if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
       const vals = this.evaluate(node.expression).map((v) => ({ ...v, path: [...v.path, "[]"] }));
       const initializer = node.initializer;
@@ -837,23 +1508,89 @@ class FunctionWalk {
   /** A store change through a value: a write to the store, or a mutated parameter. */
   private write(vals: Val[]): void {
     for (const val of vals) {
-      if (val.kind === "store") add(this.effects, val.store, ACCESS.writer);
-      else if (val.kind === "param") this.writesParams.add(val.index);
+      // A fresh literal that holds the value is what changes; and below a binding's top, an `as const` literal or a primitive it holds can't change.
+      if (val.path[val.path.length - 1] === IN_LITERAL) continue;
+      if (this.unchangeable(val)) continue;
+      if (val.kind === "store") {
+        add(this.effects, val.store, ACCESS.writer);
+        this.takes(val);
+      } else if (val.kind === "param") this.writesParams.add(val.index);
+      // Module state outlives the reset, wherever the write is made from.
+      else if (val.kind === "binding") {
+        if (this.ownSlots && val.file === this.module.file && val.name === this.module.registry?.slots) continue;
+        this.trip("shared", `writes module state ${val.name} in ${val.file}`);
+      }
     }
   }
 
-  /** Code Peeps can't follow: it may touch any store. */
-  private unbounded(): void {
-    add(this.effects, ALL_STORES, ACCESS.writer);
+  /**
+   * A fresh registration's handle written or handed out: that is a take after all, late if it
+   * was taken late, and one a caller after an await takes late.
+   */
+  private takes(val: Extract<Val, { kind: "store" }>): void {
+    if (!val.fresh) return;
+    this.guards.acquires = true;
+    this.guards.why.acquires ??= `${this.here()} (writes or hands out ${val.store})`;
+    if (val.late) this.trip("late", `writes or hands out ${val.store}, registered after an await`);
+  }
+
+  /** Where the walk is: `file:line code`, the code on one line and short. */
+  /** Why a total-shaped reset with this prefix isn't total here, or null when it is (`reset-proof.ts`). */
+  private notTotalHere(shape: { prefix: string; over: "symbols" | "strings" | "all"; named: "symbol" | "string" | null }): string | null {
+    const site = this.at ? resetCallSite(this.module.source, this.at) : "a call Peeps can't place";
+    if (site !== null) return site;
+    const facts = this.program.resetFacts();
+    if ("why" in facts) return facts.why;
+    for (const fill of facts.fills) {
+      if (!fill.prefix.startsWith(shape.prefix)) return `it clears "${shape.prefix}" and leaves the "${fill.prefix}" stores`;
+      // The loop must visit every slot, and the key's name must fit every slot's key (Fable B3, re-check B5).
+      if (shape.over === "strings" && fill.key === "symbol") return "it iterates string keys, and a slot is keyed by a Symbol";
+      if (shape.over === "symbols" && fill.key === "string") return "it iterates Symbol keys, and a slot is keyed by a string";
+      if (shape.named === "string" && fill.key === "symbol") return "it names its keys with String(), and a slot is keyed by a Symbol, whose name that isn't";
+      if (shape.named === "symbol" && fill.key === "string") return "it names its keys as Symbols, and a slot is keyed by a string, which has no Symbol name";
+    }
+    return null;
+  }
+
+  private here(): string {
+    const node = this.at;
+    if (!node) return this.module.file;
+    const source = this.module.source;
+    const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+    const code = node.getText(source).replace(/\s+/g, " ").trim();
+    return `${this.module.file}:${line} ${code.length > 80 ? `${code.slice(0, 77)}...` : code}`;
+  }
+
+  /** A guard tripped here, its first why kept. */
+  private trip(flag: "late" | "background" | "shared", reason: string): void {
+    // What runs only at module initialization leaves no state one request hands the next (orchestrator ruling 4).
+    if (flag === "shared" && this.inInit()) return;
+    this.guards[flag] = true;
+    this.guards.why[flag] ??= `${this.here()} (${reason})`;
+  }
+
+  /** Code Peeps can't follow: it may touch any store, and do anything a guard looks for. */
+  private unbounded(reason: string): void {
+    unboundedInto(this.sink(), `${this.here()} (${reason})`);
   }
 
   /** A value passed where Peeps can't follow it. */
   private escape(vals: Val[]): void {
     for (const val of vals) {
       if (val.kind === "store") {
-        if (mutable(val)) add(this.effects, val.store, ACCESS.handle);
+        if (mutable(val)) {
+          add(this.effects, val.store, ACCESS.handle);
+          this.takes(val);
+        }
       } else if (val.kind === "param") this.escapesParams.add(val.index);
+      // Module state handed to code Peeps can't read may be changed there.
+      else if (val.kind === "binding" && val.mutable && !this.unchangeable(val)) this.trip("shared", `hands module state ${val.name} in ${val.file} to code Peeps can't read`);
     }
+  }
+
+  /** Part of a module literal nothing can change: all of an `as const` one, or a primitive it holds. An unfrozen container in it changes at every level. */
+  private unchangeable(val: Val): boolean {
+    return val.kind === "binding" && val.path.length > 0 && (val.leaves || primitiveAt(this.program.module(val.file)?.decls.get(val.name), val.path));
   }
 
   private lvalue(node: ts.Expression): void {
@@ -864,7 +1601,8 @@ class FunctionWalk {
       if (ts.isIdentifier(base) && base.text === "globalThis") add(this.effects, ALL_PROCESS, ACCESS.writer);
       this.write(this.evaluate(target.expression));
     } else if (ts.isIdentifier(target)) {
-      // Rebinding a local changes no store; a module-level one is the state guard's (A10).
+      // Rebinding a local changes no store; a module-level binding is shared state.
+      if (!this.lookup(target.text) && !this.inner.has(target.text)) this.touch(this.module, target.text);
     } else this.evaluate(target);
   }
 
@@ -878,10 +1616,24 @@ class FunctionWalk {
       return [];
     }
     const expression = node as ts.Expression;
-    if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isNonNullExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isTypeAssertionExpression(expression) || ts.isAwaitExpression(expression)) {
+    if (ts.isAwaitExpression(expression)) {
+      // What it awaits runs first; everything after runs once the promise settles.
+      this.settled.add(unwrap(expression.expression));
+      const vals = this.evaluate(expression.expression);
+      this.awaited = true;
+      return vals;
+    }
+    if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isNonNullExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isTypeAssertionExpression(expression)) {
       return this.evaluate(expression.expression);
     }
     if (ts.isIdentifier(expression)) return this.identifier(expression.text);
+    // A namespace import's member is that export (Fable 3); a computed one may be any (Fable 6).
+    if (ts.isPropertyAccessExpression(expression) && this.namespaceOf(expression.expression)) return this.valueOf(this.callee(expression));
+    if (ts.isElementAccessExpression(expression) && this.namespaceOf(expression.expression)) {
+      this.evaluate(expression.argumentExpression);
+      this.unbounded("a computed member of a module: any of its exports");
+      return [];
+    }
     if (ts.isPropertyAccessExpression(expression)) {
       const vals = this.evaluate(expression.expression);
       return vals.map((v) => ({ ...v, path: [...v.path, expression.name.text] }));
@@ -905,7 +1657,18 @@ class FunctionWalk {
     }
     if (ts.isNewExpression(expression)) {
       const callee = this.callee(expression.expression);
+      const promise = callee.kind === "global" && callee.chain.join(".") === "Promise";
+      // A promise's executor runs at once; a timer in it is waited for when the promise is.
+      const confined = promise && this.settled.has(expression);
+      if (promise) for (const arg of expression.arguments ?? []) this.syncFns.add(unwrap(arg));
+      const executor = promise ? expression.arguments?.[0] && unwrap(expression.arguments[0]) : undefined;
+      const settlers = executor && (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) ? new Set(executor.parameters.flatMap((p) => (ts.isIdentifier(p.name) ? [p.name.text] : []))) : null;
+      const resolve = settlers && settlers.size > 0;
+      if (resolve) this.resolvers.push({ names: settlers!, awaited: confined });
+      if (confined) this.confined++;
       const args = (expression.arguments ?? []).map((arg) => this.evaluate(arg));
+      if (confined) this.confined--;
+      if (resolve) this.resolvers.pop();
       return this.apply(callee, args, expression.arguments ?? []);
     }
     if (ts.isBinaryExpression(expression)) {
@@ -945,7 +1708,8 @@ class FunctionWalk {
       return [...this.evaluate(expression.whenTrue), ...this.evaluate(expression.whenFalse)];
     }
     if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) {
-      this.walkFunction(expression, false);
+      if (this.browserArgs) this.serverActions(expression);
+      else this.walkFunction(expression, false);
       return [];
     }
     if (ts.isObjectLiteralExpression(expression)) {
@@ -955,13 +1719,14 @@ class FunctionWalk {
           if (ts.isComputedPropertyName(property.name)) this.evaluate(property.name.expression);
           vals.push(...this.evaluate(property.initializer));
         } else if (ts.isShorthandPropertyAssignment(property)) vals.push(...this.identifier(property.name.text));
-        else if (ts.isSpreadAssignment(property)) vals.push(...this.evaluate(property.expression));
+        else if (ts.isSpreadAssignment(property)) vals.push(...this.evaluate(property.expression).map((v) => ({ ...v, path: [...v.path, "[]"] })));
         else if (ts.isMethodDeclaration(property) || ts.isGetAccessor(property) || ts.isSetAccessor(property)) this.visit(property);
       }
-      return vals;
+      return vals.map((v) => ({ ...v, path: [...v.path, IN_LITERAL] }));
     }
-    if (ts.isArrayLiteralExpression(expression)) return expression.elements.flatMap((element) => this.evaluate(element));
-    if (ts.isSpreadElement(expression)) return this.evaluate(expression.expression);
+    if (ts.isArrayLiteralExpression(expression)) return expression.elements.flatMap((element) => this.evaluate(element)).map((v) => ({ ...v, path: [...v.path, IN_LITERAL] }));
+    // `[...x]`, `{ ...x }`: x's elements and fields, not x.
+    if (ts.isSpreadElement(expression)) return this.evaluate(expression.expression).map((v) => ({ ...v, path: [...v.path, "[]"] }));
     if (ts.isJsxElement(expression) || ts.isJsxSelfClosingElement(expression)) {
       const opening = ts.isJsxElement(expression) ? expression.openingElement : expression;
       this.jsx(opening.tagName, opening.attributes);
@@ -984,6 +1749,11 @@ class FunctionWalk {
   private jsx(tag: ts.JsxTagNameExpression, attributes: ts.JsxAttributes): void {
     const component = ts.isIdentifier(tag) ? /^[A-Z]/.test(tag.text) : ts.isPropertyAccessExpression(tag);
     for (const attribute of attributes.properties) {
+      // An event handler runs in the browser.
+      if (ts.isJsxAttribute(attribute) && ts.isIdentifier(attribute.name) && /^on[A-Z]/.test(attribute.name.text)) {
+        if (attribute.initializer) this.serverActions(attribute.initializer);
+        continue;
+      }
       const vals = ts.isJsxAttribute(attribute) ? (attribute.initializer && ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression ? this.evaluate(attribute.initializer.expression) : []) : this.evaluate(attribute.expression);
       if (component) this.escape(vals);
     }
@@ -994,14 +1764,34 @@ class FunctionWalk {
     const local = this.lookup(name);
     if (local) return local;
     if (this.inner.has(name)) return [];
-    const callee = this.callee(ts.factory.createIdentifier(name));
+    return this.valueOf(this.callee(ts.factory.createIdentifier(name)));
+  }
+
+  /** A namespace import of the repository's own code, by its local name; null for anything else. */
+  private namespaceOf(node: ts.Expression): string | null {
+    const base = unwrap(node);
+    if (!ts.isIdentifier(base) || this.lookup(base.text) || this.inner.has(base.text) || this.module.decls.has(base.text)) return null;
+    const binding = this.module.imports.get(base.text);
+    return binding?.imported === "*" && binding.target && CODE_FILE.test(binding.target) ? binding.target : null;
+  }
+
+  /** What a name that isn't a local holds, used other than by calling it. */
+  private valueOf(callee: Callee): Val[] {
     if (callee.kind === "fn" && DB_FILE.test(callee.module.file)) return [{ kind: "store", store: DB, seed: null, path: [] }];
     if (callee.kind === "fn") {
       const decl = callee.module.decls.get(callee.name);
       // A module-level value (a store it holds, a client): what its initialiser gives.
       if (decl && !this.program.functionNode(decl) && !ts.isClassDeclaration(decl)) return this.bindingUse(callee);
-      // A module function used as a value: a callback, a wrapped handler. It may run with anything.
+      // A module function handed on, not called here: it may run at any time, with anything, and
+      // never at load, however the module hands it on (`export default handler`, `export const GET =
+      // wrap(handler)`): its body is per call, not initialization (review Fable final B1).
+      const outer = this.awaited;
+      const init = this.moduleInit;
+      this.awaited = true;
+      this.moduleInit = false;
       this.apply(callee, [], []);
+      this.moduleInit = init;
+      this.awaited = outer;
     } else if (callee.kind === "package") this.packageUse(callee, false);
     return [];
   }
@@ -1015,6 +1805,12 @@ class FunctionWalk {
       root = unwrap(root.expression);
     }
     if (!ts.isIdentifier(root)) {
+      // `(ns as any)[name]()`: any export of the module (Fable 6).
+      if (ts.isElementAccessExpression(root) && this.namespaceOf(root.expression)) {
+        this.evaluate(root.argumentExpression);
+        this.unbounded("calls a computed member of a module: any of its exports");
+        return { kind: "unknown" };
+      }
       if (chain.length > 0 && ts.isPropertyAccessExpression(target)) return { kind: "method", receiver: this.evaluate(target.expression), name: chain[chain.length - 1]! };
       this.evaluate(target);
       return { kind: "unknown" };
@@ -1026,6 +1822,7 @@ class FunctionWalk {
     // `globalThis.fetch(…)` is `fetch(…)`.
     if (name === "globalThis" && chain.length > 0 && !this.module.decls.has(name) && !this.module.imports.has(name)) return { kind: "global", chain };
     if (this.module.decls.has(name)) {
+      this.touch(this.module, name);
       if (chain.length === 0) return { kind: "fn", module: this.module, name };
       return { kind: "method", receiver: this.bindingUse({ module: this.module, name }), name: chain[chain.length - 1]! };
     }
@@ -1034,7 +1831,7 @@ class FunctionWalk {
       if (!binding.target) {
         if (!this.program.local(binding.spec)) return { kind: "package", spec: binding.spec, chain: [binding.imported, ...chain] };
         // The repository's own code, unresolved: anything.
-        this.unbounded();
+        this.unbounded(`${binding.spec} doesn't resolve`);
         return { kind: "unknown" };
       }
       // JSON, CSS, an image: data.
@@ -1043,11 +1840,13 @@ class FunctionWalk {
         if (chain.length === 0) return { kind: "unknown" };
         const hit = this.program.exportOf(binding.target, chain[0]!);
         if (!hit) return this.packageReexport(binding.target, chain[0]!, chain.slice(1));
+        this.touch(hit.module, hit.name);
         if (chain.length === 1) return { kind: "fn", module: hit.module, name: hit.name };
         return { kind: "method", receiver: this.bindingUse(hit), name: chain[chain.length - 1]! };
       }
       const hit = this.program.exportOf(binding.target, binding.imported);
       if (!hit) return this.packageReexport(binding.target, binding.imported, chain);
+      this.touch(hit.module, hit.name);
       if (chain.length === 0) return { kind: "fn", module: hit.module, name: hit.name };
       // A member of a module binding (an object of handlers, a db client): its whole definition runs.
       return { kind: "method", receiver: this.bindingUse(hit), name: chain[chain.length - 1]! };
@@ -1063,7 +1862,7 @@ class FunctionWalk {
 
   /** An export Peeps can't find in the repository's code: whatever it is, it may do anything. */
   private missingExport(): Callee {
-    this.unbounded();
+    this.unbounded("an export Peeps can't find");
     return { kind: "unknown" };
   }
 
@@ -1072,15 +1871,58 @@ class FunctionWalk {
     if (DB_FILE.test(hit.module.file)) return [{ kind: "store", store: DB, seed: null, path: [] }];
     const summary = this.program.summary(hit.module, hit.name);
     for (const [store, access] of summary.effects) add(this.effects, store, access);
-    this.program.load(hit.module.file, this.effects);
-    return summary.returns.filter((v) => v.kind === "store");
+    this.applyGuards(summary.guards);
+    this.program.load(hit.module.file, this.sink());
+    const decl = hit.module.decls.get(hit.name);
+    const held: Val[] = summary.returns.filter((v) => v.kind === "store");
+    // Literals all the way down are data below the top only when readonly at every level: `Readonly…` and `Object.freeze` are shallow.
+    if (decl && !this.program.functionNode(decl)) held.push({ kind: "binding", file: hit.module.file, name: hit.name, mutable: mutableShape(decl), path: [], leaves: ts.isVariableDeclaration(decl) && literalLeaves(decl) && constAssertion(decl) });
+    return held;
+  }
+
+  /** A callee's guard facts, at this point in the caller's order. */
+  private applyGuards(callee: GuardFacts): void {
+    const late = callee.late || (callee.acquires && this.awaited);
+    const why = !callee.late && late ? { ...callee.why, late: `${this.here()} (a call after an await takes a store${callee.why.acquires ? `: ${callee.why.acquires}` : ""})` } : callee.why;
+    orGuards(this.guards, { ...callee, late, why, lateRegister: callee.lateRegister || (callee.registersFresh && this.awaited) });
   }
 
   private call(node: ts.CallExpression): Val[] {
+    const outer = this.at;
+    this.at = node;
+    try {
+      return this.callAt(node);
+    } finally {
+      this.at = outer;
+    }
+  }
+
+  private callAt(node: ts.CallExpression): Val[] {
     const head = unwrap(node.expression);
     const isRequire = ts.isIdentifier(head) && head.text === "require" && !this.lookup("require") && !this.module.decls.has("require") && !this.module.imports.has("require");
     if (head.kind === ts.SyntaxKind.ImportKeyword || isRequire) return this.loadAtRunTime(node);
     const callee = this.callee(node.expression);
+    // In a client module, a function handed to a call (a mutation's onError, a handler) runs in the
+    // browser; a render hook's runs while the server renders.
+    if (this.module.useClient && !(callee.kind === "package" && callee.spec === "react" && RENDER_HOOKS.has(callee.chain[callee.chain.length - 1]!))) {
+      const outer = this.browserArgs;
+      this.browserArgs = true;
+      const args = node.arguments.map((arg) => this.evaluate(arg));
+      this.browserArgs = outer;
+      return this.apply(callee, args, node.arguments);
+    }
+    // An effect hook's callback runs in the browser, after the server has rendered.
+    if (callee.kind === "package" && callee.spec === "react" && BROWSER_HOOKS.has(callee.chain[callee.chain.length - 1]!)) {
+      for (const arg of node.arguments) this.serverActions(arg);
+      return [];
+    }
+    // `forEach(async (x) => …)`: forEach drops each promise.
+    if (callee.kind === "method" && callee.name === "forEach" && node.arguments.some((arg) => isAsync(unwrap(arg)))) this.trip("background", "forEach drops each async callback's promise");
+    const syncCallee =
+      (callee.kind === "method" && SYNC_CALLBACKS.has(callee.name)) ||
+      (callee.kind === "fn" && callee.module.registry?.acquire.has(callee.name) === true) ||
+      (callee.kind === "package" && callee.spec === "react" && RENDER_HOOKS.has(callee.chain[callee.chain.length - 1]!));
+    if (syncCallee) for (const arg of node.arguments) this.syncFns.add(unwrap(arg));
     const args = node.arguments.map((arg) => this.evaluate(arg));
     // An array callback over a store's elements: its parameter holds them (`reduce`: its second).
     if (callee.kind === "method" && ARRAY_CALLBACKS.has(callee.name) && callee.receiver.some((v) => v.kind === "store" || v.kind === "param")) {
@@ -1097,16 +1939,16 @@ class FunctionWalk {
     const first = node.arguments[0] && unwrap(node.arguments[0]);
     if (!first || !ts.isStringLiteralLike(first)) {
       if (first) this.evaluate(first);
-      this.unbounded();
+      this.unbounded("loads a module Peeps can't name");
       return [];
     }
     const target = this.program.resolve(this.module.file, first.text);
     if (target) {
-      this.program.load(target, this.effects);
+      this.program.load(target, this.sink());
       return [{ kind: "module", file: target, path: [] }];
     }
     if (this.program.local(first.text)) {
-      this.unbounded();
+      this.unbounded(`loads ${first.text}, which doesn't resolve`);
       return [];
     }
     return [{ kind: "pkg", spec: first.text, path: [] }];
@@ -1117,7 +1959,7 @@ class FunctionWalk {
       case "fn":
         return this.callFunction(callee.module, callee.name, args, nodes);
       case "package":
-        return this.packageCall(callee, args);
+        return this.packageCall(callee, args, nodes);
       case "global":
         return this.globalCall(callee.chain, args, nodes);
       case "method":
@@ -1140,24 +1982,41 @@ class FunctionWalk {
   }
 
   private callFunction(module: Module, name: string, args: Val[][], nodes: readonly ts.Expression[]): Val[] {
-    this.program.load(module.file, this.effects);
+    this.program.load(module.file, this.sink());
     const registry = module.registry;
+    const shadowed = nodes[0] ? shadowsAt(this.module.source, nodes[0]) : new Set<string>();
     // The store a registry call names, from the argument at its parameter's place.
     const named = (index: number): string => {
-      const arg = nodes[index] && unwrap(nodes[index]!);
-      const literal = arg && ts.isStringLiteralLike(arg) ? arg.text : arg && ts.isIdentifier(arg) ? this.module.strings.get(arg.text) : undefined;
+      const literal = keyOf(nodes[index], this.module.strings, shadowed);
       return literal === undefined ? ALL_PROCESS : `store:process:${literal}`;
     };
     // Every registry shortcut carries what its function's body does beside its slot access (an audit write, a call): S4b review, Fable B4.
+    // Its own slot writes are what the shortcut accounts for, so the body is read without them (`bodySummary`).
     const bodyEffects = () => {
-      for (const [other, access] of this.program.summary(module, name).effects) add(this.effects, other, access);
+      const body = this.program.bodySummary(module, name);
+      for (const [other, access] of body.effects) add(this.effects, other, access);
+      this.applyGuards(body.guards);
     };
     if (registry?.acquire.has(name)) {
       const store = named(registry.acquire.get(name)!);
-      add(this.effects, store, ACCESS.registers);
+      // One that may overwrite a live value writes it.
+      add(this.effects, store, registry.replaces.has(name) ? ACCESS.writer : ACCESS.registers);
+      if (registry.unknown.has(name)) add(this.effects, ALL_PROCESS, ACCESS.writer);
       bodyEffects();
       const create = nodes.find((n) => ts.isArrowFunction(unwrap(n)) || ts.isFunctionExpression(unwrap(n)));
-      return [{ kind: "store", store, seed: seedOf(create, this.module), path: [] }];
+      const val = { kind: "store" as const, store, seed: seedOf(create, this.module), path: [] };
+      // A proven-fresh registration is a membership write and a value read: it takes nothing
+      // until its handle is written or handed out (BUILD-PLAN §10, membership vs value).
+      const seed = store === ALL_PROCESS || !registry.fresh.has(name) ? null : freshSeed(create, this.module.strings, shadowed);
+      if (seed !== null && this.program.seedsAgree(module, store.slice("store:process:".length), seed)) {
+        this.guards.registersFresh = true;
+        if (this.awaited) this.guards.lateRegister = true;
+        return [{ ...val, fresh: true, ...(this.awaited ? { late: true as const } : {}) }];
+      }
+      this.guards.acquires = true;
+      this.guards.why.acquires ??= `${this.here()} (takes ${store})`;
+      if (this.awaited) this.trip("late", `takes ${store} after an await`);
+      return [val];
     }
     if (registry?.read.has(name)) {
       const store = named(registry.read.get(name)!);
@@ -1173,10 +2032,29 @@ class FunctionWalk {
     if (registry?.reset.has(name) || registry?.unknown.has(name)) {
       add(this.effects, ALL_PROCESS, ACCESS.writer);
       bodyEffects();
+      // Only the proven total reset drops every slot (Fable B4), and only when it runs on every
+      // path that answers success and its prefix covers every registry prefix the program makes (S4b review).
+      if (registry.reset.has(name)) {
+        const shape = registry.totalShape.get(name);
+        const why = shape ? this.notTotalHere(shape) : (registry.notTotal.get(name) ?? `${name} isn't the total reset's shape`);
+        if (why === null) this.guards.totalReset = true;
+        else this.guards.why.reset ??= `${this.here()} (${why})`;
+      }
       return [];
     }
-    const summary = this.program.summary(module, name);
+    // A function called at initialization runs its own body there; one called later runs it per request.
+    const summary = this.inInit() ? this.program.initSummary(module, name) : this.program.summary(module, name);
     for (const [store, access] of summary.effects) add(this.effects, store, access);
+    // A total reset a callee makes counts here only when this call runs on every success path (S4b review).
+    const wasTotal = this.guards.totalReset;
+    this.applyGuards(summary.guards);
+    if (summary.guards.totalReset && !wasTotal) {
+      const why = this.at ? resetCallSite(this.module.source, this.at) : "a call Peeps can't place";
+      if (why !== null) {
+        this.guards.totalReset = false;
+        this.guards.why.reset ??= `${this.here()} (${why})`;
+      }
+    }
     const argsOf = (vals: Val[]): Val[] =>
       vals.flatMap((val) => (val.kind === "param" ? (args[val.index] ?? []).map((arg) => ({ ...arg, path: [...arg.path, ...val.path] })) : [val]));
     for (const index of summary.writesParams) this.write(args[index] ?? []);
@@ -1188,7 +2066,55 @@ class FunctionWalk {
       if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) for (const call of calls) this.walkFunction(fn, false, call.map(argsOf));
       else for (const call of calls) this.apply(this.callee(fn), call.map(argsOf), []);
     }
-    return uniq(argsOf(summary.returns));
+    // A fresh registration a callee hands back is taken here: late when this is.
+    return uniq(argsOf(summary.returns).map((val) => (val.kind === "store" && val.fresh && this.awaited ? { ...val, late: true as const } : val)));
+  }
+
+  /**
+   * The module a `next/dynamic` or `lazy` loader imports, rendered: each component it exports is
+   * applied as it renders, later than the caller. A named loader is read through its const
+   * binding (`const load = () => import("./x")`). A loader Peeps can't read, or one with no
+   * `import()` it can name, loads anything.
+   */
+  private renderLoaded(loader: ts.Expression | undefined): void {
+    const specs: string[] = [];
+    let unread = false;
+    const find = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const arg = node.arguments[0] && unwrap(node.arguments[0]);
+        if (arg && ts.isStringLiteralLike(arg)) specs.push(arg.text);
+        else unread = true;
+      }
+      ts.forEachChild(node, find);
+    };
+    let source = loader && unwrap(loader);
+    if (source && ts.isIdentifier(source)) {
+      const name = source.text;
+      const decl = this.module.decls.get(name);
+      const init = this.constInits.get(name) ?? (!this.lookup(name) && this.module.consts.has(name) && decl && ts.isVariableDeclaration(decl) && decl.initializer ? unwrap(decl.initializer) : undefined);
+      source = init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined;
+    }
+    if (source) find(source);
+    if (unread || specs.length === 0) {
+      this.unbounded("loads a component Peeps can't name");
+      return;
+    }
+    for (const spec of specs) {
+      const target = this.program.resolve(this.module.file, spec);
+      if (!target) {
+        if (this.program.local(spec)) this.unbounded(`loads ${spec}, which doesn't resolve`);
+        continue;
+      }
+      const { names, unbounded } = this.program.allExports(target);
+      if (unbounded) this.unbounded(`${target}: an export * hides its components`);
+      const outer = this.awaited;
+      this.awaited = true;
+      for (const name of names) {
+        const hit = this.program.exportOf(target, name);
+        if (hit && this.program.functionNode(hit.module.decls.get(hit.name)!)) this.apply({ kind: "fn", module: hit.module, name: hit.name }, [], []);
+      }
+      this.awaited = outer;
+    }
   }
 
   /** A package binding used other than by a call to it: the db client or fs handed on. */
@@ -1197,14 +2123,17 @@ class FunctionWalk {
     else if (FS_SPEC.test(callee.spec) && !called) add(this.effects, FS, ACCESS.writer);
   }
 
-  private packageCall(callee: { spec: string; chain: string[] }, args: Val[][]): Val[] {
+  private packageCall(callee: { spec: string; chain: string[] }, args: Val[][], nodes: readonly ts.Expression[] = []): Val[] {
     const method = callee.chain[callee.chain.length - 1]!;
+    // A component loaded on demand renders: the module it imports is walked (Fable 2).
+    if ((callee.spec === "next/dynamic" && method === "default") || (callee.spec === "react" && method === "lazy")) this.renderLoaded(nodes[0]);
+    if ((callee.spec === "next/server" && /^(?:unstable_)?after$/.test(method)) || method === "waitUntil") this.trip("background", `${method} runs after the response`);
     const client = storeOfClient(callee.spec);
     if (client) {
       // Making a client hands it back; using one hands back a result or a query builder.
       const made = makesClient(client, callee.chain);
       if (made) return [{ kind: "store", store: client, seed: null, path: [] }];
-      this.clientAccess(client, method);
+      this.clientAccess(client, method, sqlOf(nodes[0]));
       return [];
     }
     if (callee.spec === "next/cache") {
@@ -1240,9 +2169,30 @@ class FunctionWalk {
     else add(this.effects, store, ACCESS.writer);
   }
 
+  /**
+   * A timer that is no background work: in a promise's executor, its callback only settles
+   * that promise (Fleet's `setTimeout(r, ms)`, a timeout's `() => reject(…)`), or, when the
+   * promise is awaited, settles it at all, so the response waits for it.
+   */
+  private settles(callback: ts.Expression | undefined): boolean {
+    const top = this.resolvers[this.resolvers.length - 1];
+    if (!top || !callback) return false;
+    const fn = unwrap(callback);
+    if (ts.isIdentifier(fn)) return top.names.has(fn.text);
+    if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return false;
+    const calls = (node: ts.Node): boolean => {
+      const e = ts.isExpressionStatement(node) ? unwrap(node.expression) : ts.isExpression(node) ? unwrap(node) : null;
+      return !!e && ts.isCallExpression(e) && ts.isIdentifier(unwrap(e.expression)) && top.names.has((unwrap(e.expression) as ts.Identifier).text);
+    };
+    const onlySettles = ts.isBlock(fn.body) ? fn.body.statements.length > 0 && fn.body.statements.every(calls) : calls(fn.body);
+    if (onlySettles) return true;
+    return top.awaited && [...top.names].some((name) => uses(fn.body, name) > 0);
+  }
+
   private globalCall(chain: string[], args: Val[][], nodes: readonly ts.Expression[]): Val[] {
     const name = chain.join(".");
     if (name === "fetch") this.outbound(nodes);
+    if (name === "waitUntil" || name === "setInterval" || (SCHEDULERS.has(name) && !this.settles(nodes[0]))) this.trip("background", `${name} outlives the response`);
     if (GLOBAL_WRITERS.has(name)) this.write(args[0] ?? []);
     return [];
   }
@@ -1278,16 +2228,18 @@ class FunctionWalk {
   }
 
   private method(receiver: Val[], name: string, args: Val[][], nodes: readonly ts.Expression[] = []): Val[] {
+    if (name === "waitUntil") this.trip("background", "waitUntil runs after the response");
     const out: Val[] = [];
     // A run-time namespace's member: the repository's export, or a package's.
     for (const val of receiver) {
       if (val.kind === "module") {
         const hit = val.path.length === 0 ? this.program.exportOf(val.file, name) : null;
         if (hit) out.push(...this.callFunction(hit.module, hit.name, args, nodes));
-        else this.unbounded();
+        else this.unbounded(`${name} isn't an export of ${val.file}`);
       } else if (val.kind === "pkg") out.push(...this.packageCall({ spec: val.spec, chain: [...val.path, name] }, args));
     }
-    receiver = receiver.filter((v) => v.kind === "store" || v.kind === "param");
+    // A module binding with no changeable shape (`const schema = z.object(…)`): an unknown method on it is no write.
+    receiver = receiver.filter((v) => v.kind === "store" || v.kind === "param" || (v.kind === "binding" && (v.mutable || MUTATORS.has(name))));
     const clients = receiver.filter((v): v is Extract<Val, { kind: "store" }> => v.kind === "store" && !v.store.startsWith("store:process:"));
     if (clients.length > 0) {
       if (CLIENT_SELF.has(name)) return [...out, ...clients.map((c) => ({ ...c, path: [] }))];
@@ -1320,36 +2272,40 @@ const entryNames = (program: StoreProgram, file: string): { names: string[]; unb
   return { names, unbounded };
 };
 
+/** What one route reaches: its stores and the guard facts on its paths. An entry Peeps can't read may do anything. */
+export function reachRoute(program: StoreProgram, route: StoreReachRoute): { stores: RouteStores["stores"]; guards: GuardFacts; unreadable: boolean } {
+  const into: Sink = { effects: new Map(), guards: noGuards() };
+  if (route.unbounded) unboundedInto(into, `${route.route}: no source of the app's own Peeps can read`);
+  for (const file of route.entries) {
+    if (!program.module(file)) {
+      unboundedInto(into, `${file} can't be read`);
+      continue;
+    }
+    program.load(file, into);
+    const entry = entryNames(program, file);
+    if (entry.unbounded) unboundedInto(into, `${file}: an export * hides its handlers`);
+    for (const name of entry.names) {
+      const hit = program.exportOf(file, name);
+      if (!hit) {
+        unboundedInto(into, `${file}: Peeps can't find its export ${name}`);
+        continue;
+      }
+      // What the handler returns goes to Next, which serialises or renders it: no handle leaves.
+      const summary = program.summary(hit.module, hit.name);
+      for (const [store, access] of summary.effects) add(into.effects, store, access);
+      orGuards(into.guards, summary.guards);
+    }
+  }
+  if (route.prerendered) add(into.effects, CACHE, ACCESS.reader);
+  const stores = [...into.effects].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, access]) => ({ id, access }));
+  // Anything Peeps couldn't follow trips every guard too.
+  return { stores, guards: into.guards, unreadable: into.effects.has(ALL_STORES) };
+}
+
 /** Stores and their access for every route, in the order given; each route's stores sorted by id. */
 export function storeReach(routes: readonly StoreReachRoute[], tree: SourceTree, options: { maxWalks?: number } = {}): RouteStores[] {
   const program = new StoreProgram(tree, options);
-  return routes.map((route) => {
-    const effects = new Map<string, StoreAccess>();
-    if (route.unbounded) add(effects, ALL_STORES, ACCESS.writer);
-    for (const file of route.entries) {
-      const module = program.module(file);
-      if (!module) {
-        // An entry Peeps can't read: it may do anything.
-        add(effects, ALL_STORES, ACCESS.writer);
-        continue;
-      }
-      program.load(file, effects);
-      const entry = entryNames(program, file);
-      if (entry.unbounded) add(effects, ALL_STORES, ACCESS.writer);
-      for (const name of entry.names) {
-        const hit = program.exportOf(file, name);
-        if (!hit) {
-          add(effects, ALL_STORES, ACCESS.writer);
-          continue;
-        }
-        // What the handler returns goes to Next, which serialises or renders it: no handle leaves.
-        const summary = program.summary(hit.module, hit.name);
-        for (const [store, access] of summary.effects) add(effects, store, access);
-      }
-    }
-    if (route.prerendered) add(effects, CACHE, ACCESS.reader);
-    return { route: route.route, stores: [...effects].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, access]) => ({ id, access })) };
-  });
+  return routes.map((route) => ({ route: route.route, stores: reachRoute(program, route).stores }));
 }
 
 /**
@@ -1372,7 +2328,8 @@ export function callStores(tree: SourceTree, file: string, name: string): { stor
 /**
  * A test's effects from the routes it reaches, its fixtures', hooks' and teardown's included
  * (A5 says which), and the stores its own code touches directly (a fixture writing a file).
- * Writer, handle and registration are writes. Every store it touches is also a read: a write
+ * Writer and handle are writes; a registration only read is a read (its membership write is
+ * the route record's `registers`). Every store it touches is also a read: a write
  * can depend on what was there (Dispatch Board advances the counter it read). A route not in
  * the table is unbounded.
  */
@@ -1387,9 +2344,11 @@ export function testEffects(routes: readonly RouteStores[], reached: readonly st
       reads.add(ALL_STORES);
       continue;
     }
+    // A registration only read writes membership, not the value: it is a read here, and the
+    // route record keeps `registers` for Peeps to tell membership apart (BUILD-PLAN §10).
     for (const { id: store, access } of stores) {
       reads.add(store);
-      if (access !== ACCESS.reader) writes.add(store);
+      if (access !== ACCESS.reader && access !== ACCESS.registers) writes.add(store);
     }
   }
   return { writes: [...writes].sort(), reads: [...reads].sort() };
@@ -1418,8 +2377,8 @@ const UNREAD_PAGE = /\.mdx?$/;
  * A built route's entries for the store reach (A2's `RouteBuild`): every code file of the
  * app's own under `app/` or `pages/` its build closure holds (Next's template copy for it and
  * packages left out), and whether it is prerendered. A route whose own sources are all data (an
- * image) touches nothing. One with no source of the app's own, or a page Peeps can't parse,
- * is unbounded.
+ * image) touches nothing. One with no source of the app's own, code but no entry Peeps knows
+ * (a helper alone), or a page Peeps can't parse, is unbounded.
  */
 export function routeEntries(build: Pick<RouteBuild, "id" | "closure" | "flags">): StoreReachRoute {
   const own = build.closure
@@ -1427,6 +2386,6 @@ export function routeEntries(build: Pick<RouteBuild, "id" | "closure" | "flags">
     .map((id) => realSource(id.slice("file:".length)))
     .filter((file) => !/(?:^|\/)node_modules\//.test(file) && !file.startsWith("["));
   const entries = [...new Set(own.filter((file) => ENTRY_DIR.test(file) && CODE_FILE.test(file)))].sort();
-  const unbounded = own.length === 0 || own.some((file) => ENTRY_DIR.test(file) && UNREAD_PAGE.test(file));
+  const unbounded = own.length === 0 || (entries.length === 0 && own.some((file) => CODE_FILE.test(file))) || own.some((file) => ENTRY_DIR.test(file) && UNREAD_PAGE.test(file));
   return { route: build.id, entries, prerendered: build.flags.includes("prerendered"), ...(unbounded ? { unbounded: true } : {}) };
 }

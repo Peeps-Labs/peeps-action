@@ -456,6 +456,55 @@ test("fable B1, on a real Turbopack build: its virtual modules stand for real so
   assert.deepEqual([page.entries, page.unbounded], [["app/c/cleanup/shared-draft/editor.tsx", "app/c/cleanup/shared-draft/page.tsx", "app/layout.tsx"], undefined]);
 });
 
+// Fable A9/A10 non-blocking items 2, 3 and 6.
+const handlers = {
+  "lib/handlers.ts": `import { draftStore, setDraft } from "./draft-store";\nexport async function POST() { setDraft(draftStore(), "x"); return new Response(""); }\n`,
+  "lib/editor.tsx": `"use client";\nimport { draftStore } from "./draft-store";\nexport default function Editor() { const d = draftStore(); d.text = "rendered"; return null; }\n`,
+};
+
+test("Fable 2: a next/dynamic or React.lazy component is rendered: its module's components are walked", () => {
+  const dynamicPage = `import dynamic from "next/dynamic";\nconst Editor = dynamic(() => import("@/lib/editor"));\nexport default function Page() { return <Editor />; }\n`;
+  const lazyPage = `import { lazy } from "react";\nconst Editor = lazy(() => import("@/lib/editor"));\nexport default function Page() { return <Editor />; }\n`;
+  const out = reach({ ...BENCH, ...handlers, "app/d/page.tsx": dynamicPage, "app/l/page.tsx": lazyPage }, [route("/d", "app/d/page.tsx"), route("/l", "app/l/page.tsx")]);
+  assert.equal(out["/d"]!["store:process:draft"], ACCESS.writer);
+  assert.equal(out["/l"]!["store:process:draft"], ACCESS.writer);
+});
+
+test("Fable 3: a handler handed on from a namespace import is walked", () => {
+  const out = reach({ ...BENCH, ...handlers, "app/api/h/route.ts": `import * as h from "@/lib/handlers";\nexport const POST = h.POST;\n` }, [route("/h", "app/api/h/route.ts")]);
+  assert.equal(out["/h"]!["store:process:draft"], ACCESS.writer);
+});
+
+test("Fable 6: a computed member of a namespace import is any export: every store", () => {
+  const out = reach({ ...BENCH, ...handlers, "app/api/c/route.ts": `import * as s from "@/lib/handlers";\nexport function GET(req: Request) { return (s as any)[req.url](); }\n` }, [route("/c", "app/api/c/route.ts")]);
+  assert.equal(out["/c"]!["store:*"], ACCESS.writer);
+});
+
+// Review of A9/A10 (review-state-sol.md 1, 3, 16): what isn't proven reaches more, never less.
+test("sol 1: an accessor that replaces its slot unconditionally writes that store; one that fills it if absent registers", () => {
+  const registry = `const slots = globalThis as unknown as Record<symbol, unknown>;\nexport function keep<T>(name: string, create: () => T): T {\n  const key = Symbol.for(name);\n  if (!slots[key]) slots[key] = create();\n  return slots[key] as T;\n}\nexport function replace<T>(name: string, create: () => T): T {\n  const key = Symbol.for(name);\n  slots[key] = create();\n  return slots[key] as T;\n}\n`;
+  const read = (fn: string) => ONE({ "lib/reg.ts": registry, "app/api/x/route.ts": `import { ${fn} } from "@/lib/reg";\nexport function GET() { return Response.json({ n: ${fn}("jobs", () => ({ n: 0 })).n }); }\n` });
+  assert.deepEqual(read("keep"), { "store:process:jobs": ACCESS.registers });
+  assert.deepEqual(read("replace"), { "store:process:jobs": ACCESS.writer });
+});
+
+test("sol 3: a named next/dynamic or React.lazy loader is followed through its binding; one Peeps can't resolve is every store", () => {
+  const named = `import { lazy } from "react";\nconst load = () => import("@/lib/editor");\nconst Editor = lazy(load);\nexport default function Page() { return <Editor />; }\n`;
+  const local = `import dynamic from "next/dynamic";\nexport default function Page() {\n  const load = () => import("@/lib/editor");\n  const Editor = dynamic(load);\n  return <Editor />;\n}\n`;
+  const unresolved = `import { lazy } from "react";\nexport default function Page({ load }: { load: () => Promise<{ default: () => null }> }) { const Editor = lazy(load); return <Editor />; }\n`;
+  const out = reach({ ...BENCH, ...handlers, "app/n/page.tsx": named, "app/o/page.tsx": local, "app/u/page.tsx": unresolved }, [route("/n", "app/n/page.tsx"), route("/o", "app/o/page.tsx"), route("/u", "app/u/page.tsx")]);
+  assert.equal(out["/n"]!["store:process:draft"], ACCESS.writer);
+  assert.equal(out["/o"]!["store:process:draft"], ACCESS.writer);
+  assert.deepEqual(out["/u"], EVERY);
+});
+
+test("sol 16: a route whose own sources hold code but no entry under app/ or pages/ is every store; an image alone is still nothing", () => {
+  const helper = routeEntries({ id: "route:/h", closure: ["file:lib/helper.ts"], flags: [] });
+  assert.equal(helper.unbounded, true);
+  const out = storeReach([helper, routeEntries({ id: "route:/favicon.ico", closure: ["file:app/favicon.ico"], flags: [] })], sourceTree({ "lib/helper.ts": `export const X = 1;\n` }));
+  assert.deepEqual(out.map((r) => r.stores), [[{ id: "store:*", access: ACCESS.writer }], []]);
+});
+
 // Orchestrator: raw SQL can write. A query call is a write of the db store unless its SQL is a
 // literal provably read-only: one SELECT, no function Peeps can't classify.
 test("raw SQL is a db write unless it is one literal read-only SELECT", async () => {
