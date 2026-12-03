@@ -48,6 +48,21 @@ function settleBuild(build: BuildDir): boolean {
   return changed.length > 0;
 }
 
+/** What the app served during a run, from its request log (A1): logged only, it changes no footprint. */
+export function servedLine(name: string, coverage: InvocationCoverage): string | null {
+  const log = coverage.requests;
+  if (!log) return null;
+  if (log.state === "request_log_lost") return `${name}: the app's request log was lost${log.overflow ? " (over its cap)" : ""}`;
+  if (log.state === "transport_uncounted") return `${name}: the app took requests Peeps can't count, such as HTTP/2`;
+  const inFlight = log.inFlight > 0 ? `, ${log.inFlight} still in flight at the stop` : "";
+  return `${name}: the app served ${log.lines.length} request(s), ${log.probes} readiness probe(s) left out${inFlight}`;
+}
+
+const served = (name: string, coverage: InvocationCoverage) => {
+  const line = servedLine(name, coverage);
+  if (line) say(line);
+};
+
 type Timings = { resetMs: number; readyMs: number; testsMs: number; stopMs: number };
 const timing = (name: string, t: Timings | undefined) =>
   t && say(`${name}: reset ${(t.resetMs / 1000).toFixed(1)} s, ready ${(t.readyMs / 1000).toFixed(1)} s, tests ${(t.testsMs / 1000).toFixed(1)} s, stop ${(t.stopMs / 1000).toFixed(1)} s`);
@@ -142,7 +157,9 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
   // tests, which run in Playwright's own process: done while the app starts, it would hold
   // up the readiness check instead.
   let deferred: (() => void) | null = () => {
-    ambient = footprint(ambientRun.read());
+    const coverage = ambientRun.read();
+    served("ambient", coverage);
+    ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
   const flush = () => {
@@ -185,7 +202,9 @@ export async function recordServer(input: RecordServerInput): Promise<{ exitCode
     const read = run.read ?? (() => run.coverage!);
     flush();
     deferred = () => {
-      const mapped = footprint(read());
+      const coverage = read();
+      served(label, coverage);
+      const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say(`${label}: server evidence partial (${own.reasons.join(", ")})`);
       for (const [id, { count, file }] of after) {

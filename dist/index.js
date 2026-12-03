@@ -1672,8 +1672,53 @@ function settleBuildDir(dir, snapshot) {
 
 // src/evidence/server/lifecycle.ts
 var import_node_child_process3 = require("node:child_process");
+var import_node_crypto5 = require("node:crypto");
 var import_node_fs6 = require("node:fs");
 var import_node_path12 = __toESM(require("node:path"));
+
+// src/evidence/server/request-log.ts
+var isNum = (v) => typeof v === "number" && Number.isFinite(v);
+var isNumOrNull = (v) => v === null || isNum(v);
+function rawLine(v) {
+  if (typeof v !== "object" || v === null) return false;
+  const l = v;
+  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs) && (l.handlerEndMs === void 0 || isNum(l.handlerEndMs));
+}
+function rawLog(v) {
+  if (typeof v !== "object" || v === null) return false;
+  const l = v;
+  return l.complete === true && typeof l.overflow === "boolean" && Array.isArray(l.uncounted) && l.uncounted.every((u) => typeof u === "string") && isNum(l.inFlight) && Array.isArray(l.lines) && l.lines.every(rawLine);
+}
+function requestLog(started, logs) {
+  const lost = { state: "request_log_lost", lines: [], probes: 0, inFlight: 0, overflow: false };
+  const lines = [];
+  let probes = 0;
+  let inFlight = 0;
+  let overflow = false;
+  let uncounted = false;
+  let missing = started.length === 0;
+  for (const pid of started) {
+    const log = logs.get(pid);
+    if (!rawLog(log)) {
+      missing = true;
+      continue;
+    }
+    overflow ||= log.overflow;
+    uncounted ||= log.uncounted.length > 0;
+    inFlight += log.inFlight;
+    for (const { probe, ...line } of log.lines) {
+      if (probe) probes++;
+      else lines.push({ pid, ...line });
+    }
+  }
+  if (uncounted) return { ...lost, state: "transport_uncounted", overflow };
+  if (missing || overflow) return { ...lost, overflow };
+  lines.sort((a, b) => a.startMs - b.startMs || a.pid - b.pid || a.seq - b.seq);
+  return { state: "ok", lines, probes, inFlight, overflow };
+}
+
+// src/evidence/server/lifecycle.ts
+var PROBE_HEADER = "x-peeps-probe";
 var READY_TIMEOUT_MS = 18e4;
 var STOP_TIMEOUT_MS = 3e4;
 var say3 = (line) => console.log(`[peeps] ${line}`);
@@ -1721,15 +1766,29 @@ function readInvocationCoverage(dir, problems) {
       unreadable++;
     }
   }
+  const logs = /* @__PURE__ */ new Map();
+  for (const pid of pids("log-")) {
+    try {
+      logs.set(pid, JSON.parse((0, import_node_fs6.readFileSync)(import_node_path12.default.join(dir, `log-${pid}.json`), "utf8")));
+    } catch {
+    }
+  }
   (0, import_node_fs6.rmSync)(dir, { recursive: true, force: true });
   const covered = [...new Set(names.filter((n) => n.startsWith("coverage-")).map((n) => Number(n.split("-")[1])).filter(Number.isInteger))];
-  return { started: pids("pid-"), taken: pids("taken-"), covered, files, unreadable, problems };
+  const started = pids("pid-");
+  return { started, taken: pids("taken-"), covered, files, unreadable, problems, requests: requestLog(started, logs) };
 }
 async function runInvocation(app, options, tests) {
   const problems = [];
   const at = [Date.now()];
   (0, import_node_fs6.rmSync)(options.dir, { recursive: true, force: true });
   (0, import_node_fs6.mkdirSync)(options.dir, { recursive: true, mode: 448 });
+  let probe = {};
+  if (options.probe) {
+    const nonce = (0, import_node_crypto5.randomBytes)(16).toString("hex");
+    (0, import_node_fs6.writeFileSync)(import_node_path12.default.join(options.dir, "probe"), nonce, { mode: 384 });
+    probe = { [PROBE_HEADER]: nonce };
+  }
   const env = { ...app.env, PEEPS_INVOCATION: options.kind };
   if (app.reset !== null && await shell(app.reset, app.cwd, env) !== 0) {
     say3(`app-reset failed before this ${options.kind} invocation: its server evidence reads partial`);
@@ -1737,7 +1796,7 @@ async function runInvocation(app, options, tests) {
   }
   await options.startAfter?.catch(() => void 0);
   try {
-    if ((await fetch(app.readyUrl, { signal: AbortSignal.timeout(2e3) })).ok) {
+    if ((await fetch(app.readyUrl, { headers: probe, signal: AbortSignal.timeout(2e3) })).ok) {
       say3(`something already answers ${app.readyUrl} before the app starts: this ${options.kind} invocation's server evidence reads partial`);
       problems.push("ready_before_start");
     }
@@ -1774,7 +1833,7 @@ async function runInvocation(app, options, tests) {
     async () => {
       if (exited) return true;
       try {
-        return (await fetch(app.readyUrl, { signal: AbortSignal.timeout(5e3) })).ok;
+        return (await fetch(app.readyUrl, { headers: probe, signal: AbortSignal.timeout(5e3) })).ok;
       } catch {
         return false;
       }
@@ -1938,6 +1997,18 @@ function settleBuild(build) {
   if (changed.length > 0) say4(`the app rewrote ${changed.length} built file(s) (${changed.slice(0, 3).join(", ")}): later runs' server evidence reads partial`);
   return changed.length > 0;
 }
+function servedLine(name, coverage) {
+  const log = coverage.requests;
+  if (!log) return null;
+  if (log.state === "request_log_lost") return `${name}: the app's request log was lost${log.overflow ? " (over its cap)" : ""}`;
+  if (log.state === "transport_uncounted") return `${name}: the app took requests Peeps can't count, such as HTTP/2`;
+  const inFlight = log.inFlight > 0 ? `, ${log.inFlight} still in flight at the stop` : "";
+  return `${name}: the app served ${log.lines.length} request(s), ${log.probes} readiness probe(s) left out${inFlight}`;
+}
+var served = (name, coverage) => {
+  const line = servedLine(name, coverage);
+  if (line) say4(line);
+};
 var timing = (name, t) => t && say4(`${name}: reset ${(t.resetMs / 1e3).toFixed(1)} s, ready ${(t.readyMs / 1e3).toFixed(1)} s, tests ${(t.testsMs / 1e3).toFixed(1)} s, stop ${(t.stopMs / 1e3).toFixed(1)} s`);
 async function runAmbient(input2) {
   const invoke = input2.invoke ?? runInvocation;
@@ -1963,7 +2034,9 @@ async function recordServer(input2) {
   const taint = (fp) => ({ ...fp, partial: ["code"], reasons: [...fp.reasons, "build_dir_changed"] });
   let ambient;
   let deferred = () => {
-    ambient = footprint(ambientRun.read());
+    const coverage = ambientRun.read();
+    served("ambient", coverage);
+    ambient = footprint(coverage);
     if (ambient.reasons.length > 0) say4(`the ambient run's server evidence is partial (${ambient.reasons.join(", ")}): every test's is`);
   };
   const flush = () => {
@@ -2004,7 +2077,9 @@ async function recordServer(input2) {
     const read = run.read ?? (() => run.coverage);
     flush();
     deferred = () => {
-      const mapped = footprint(read());
+      const coverage = read();
+      served(label, coverage);
+      const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say4(`${label}: server evidence partial (${own.reasons.join(", ")})`);
       for (const [id, { count, file }] of after) {
@@ -2850,7 +2925,7 @@ var import_node_util4 = require("node:util");
 
 // src/appium.ts
 var import_node_child_process7 = require("node:child_process");
-var import_node_crypto6 = require("node:crypto");
+var import_node_crypto7 = require("node:crypto");
 var import_node_fs10 = require("node:fs");
 var import_promises11 = require("node:fs/promises");
 var import_node_os5 = require("node:os");
@@ -2893,7 +2968,7 @@ var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 
 // src/pytest.ts
 var import_node_child_process6 = require("node:child_process");
-var import_node_crypto5 = require("node:crypto");
+var import_node_crypto6 = require("node:crypto");
 var import_node_fs9 = require("node:fs");
 var import_promises10 = require("node:fs/promises");
 var import_node_os4 = require("node:os");
@@ -3258,7 +3333,7 @@ function artifactName(rel, runIdByOutputDir) {
   const flat = (runId ? [runId, ...rest] : [dir, ...rest]).join("-").replace(/[^A-Za-z0-9._-]/g, "_");
   if (flat.length <= 200) return `data/${flat}`;
   const ext = import_node_path19.default.extname(flat);
-  return `data/${(0, import_node_crypto5.createHash)("sha1").update(rel).digest("hex")}${ext}`;
+  return `data/${(0, import_node_crypto6.createHash)("sha1").update(rel).digest("hex")}${ext}`;
 }
 async function* walkOutput(dir, rel = "") {
   let entries;
@@ -3766,7 +3841,7 @@ function stopOnSignal() {
 }
 async function writeWrapperConfig(configPath, options) {
   const ts = /\.[cm]?ts$/.test(configPath);
-  const wrapper = import_node_path20.default.join(import_node_path20.default.dirname(configPath), `.peeps-${(0, import_node_crypto6.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
+  const wrapper = import_node_path20.default.join(import_node_path20.default.dirname(configPath), `.peeps-${(0, import_node_crypto7.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
   const source = [
     "// Written by peeps-action for this run and removed after it; never committed.",
     'import { createRequire } from "node:module";',
@@ -4700,7 +4775,7 @@ ${output.slice(-2e3)}`);
 
 // src/tools.ts
 var import_node_child_process9 = require("node:child_process");
-var import_node_crypto7 = require("node:crypto");
+var import_node_crypto8 = require("node:crypto");
 var import_node_fs12 = require("node:fs");
 var import_promises14 = require("node:fs/promises");
 var import_node_os8 = require("node:os");
@@ -5108,7 +5183,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   }
   if (hashing.outOfTime()) return { kind: "file", sha256: null, reason: "time budget for digests spent" };
   try {
-    const hash = (0, import_node_crypto7.createHash)("sha256");
+    const hash = (0, import_node_crypto8.createHash)("sha256");
     for await (const chunk of (0, import_node_fs12.createReadStream)(abs)) hash.update(chunk);
     return { kind: "file", sha256: hash.digest("hex") };
   } catch (error) {
@@ -5957,7 +6032,7 @@ function playwrightJob(env) {
 }
 
 // src/attach.ts
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var import_promises16 = require("node:fs/promises");
 var import_node_os9 = require("node:os");
 var import_node_path24 = __toESM(require("node:path"));
@@ -6002,11 +6077,11 @@ return { default: withPeeps };
 `;
 }
 async function runAttachStart(env) {
-  const stateDir = import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)(), `peeps-attach-${(0, import_node_crypto8.randomUUID)()}`);
+  const stateDir = import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)(), `peeps-attach-${(0, import_node_crypto9.randomUUID)()}`);
   await (0, import_promises16.mkdir)(stateDir, { recursive: true, mode: 448 });
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
-  const configPath = import_node_path24.default.join(dir, `.peeps-attach-${(0, import_node_crypto8.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
+  const configPath = import_node_path24.default.join(dir, `.peeps-attach-${(0, import_node_crypto9.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
   const reporterPath = import_node_path24.default.join(__dirname, "reporter.js");
   try {
     await (0, import_promises16.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {

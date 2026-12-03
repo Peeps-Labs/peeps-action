@@ -150,3 +150,10 @@ test("not narrowed: a retry that never ran and an interrupted attempt leave the 
   await reporter.onEnd();
   assert.deepEqual(types(), ["run_start", "test_start", "interrupted"]);
 });
+
+test("the plan key joins project, path and title path with NUL, and reporter.ts holds no literal NUL byte (git reads it as text)", async () => {
+  const { planKey } = await import("../src/reporter");
+  assert.equal(planKey({ pwProject: "chromium", path: "e2e/a.spec.ts", titlePath: "a › b" }), "chromium\u0000e2e/a.spec.ts\u0000a › b");
+  const { readFile } = await import("node:fs/promises");
+  assert.equal((await readFile(path.join(__dirname, "../src/reporter.ts"))).includes(0), false);
+});
