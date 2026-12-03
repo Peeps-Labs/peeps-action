@@ -1276,7 +1276,7 @@ function segmentsOf(route) {
 }
 function encodeMatcher(key, route) {
   const out = segmentsOf(route).map((segment) => {
-    if (segment === "*" || segment === "**") return segment;
+    if (segment === "*" || segment === "**" || segment === "*+") return segment;
     if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return "**";
     if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return "*";
     if (segment.startsWith(":") || /^\[[^\]]+\]$/.test(segment)) return ":id";
@@ -2239,7 +2239,7 @@ var isNumOrNull = (v) => v === null || isNum(v);
 function rawLine(v) {
   if (typeof v !== "object" || v === null) return false;
   const l = v;
-  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs);
+  return isNum(l.seq) && typeof l.method === "string" && typeof l.path === "string" && (l.forwarded === null || typeof l.forwarded === "string") && typeof l.probe === "boolean" && isNum(l.startMs) && isNumOrNull(l.status) && isNumOrNull(l.endMs) && (l.handlerEndMs === void 0 || isNum(l.handlerEndMs));
 }
 function rawLog(v) {
   if (typeof v !== "object" || v === null) return false;
