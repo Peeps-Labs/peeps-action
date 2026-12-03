@@ -55,10 +55,12 @@ export function requestsIn(
   file: string,
   text: string,
   importedClients: ReadonlySet<string> = new Set(),
-  /** `ownHosts`: the app's own hosts, as `hostsOf` gives them: a literal URL on one is a request to this app. */
-  options: { ownHosts?: ReadonlySet<string> } = {},
+  /** The paths an address the syntax alone can't read can only be, or null (the scanner's producer trace: `fetch(ownHost("/api/health"))`, BUILD-PLAN §10). */
+  resolve?: (address: ts.Expression) => string[] | null,
+  /** The app's own hosts, as `hostsOf` gives them: a literal URL on one is a request to this app (review Fable final, non-blocking 5). */
+  ownHosts: ReadonlySet<string> = NO_HOSTS,
 ): { paths: string[]; opaque: boolean } {
-  const foreign = (address: string) => foreignHost(address, options.ownHosts);
+  const foreign = (address: string) => foreignHost(address, ownHosts);
   const paths = new Set<string>();
   let opaque = false;
   if (!MENTIONS_REQUEST.test(text)) return { paths: [], opaque };
@@ -79,11 +81,17 @@ export function requestsIn(
       if (request) {
         const client = request.direct || (request.root !== undefined && clients.has(request.root));
         const address = addressOf(node.arguments[0]);
-        const path = address === null ? null : fetchedPath(address);
         if (address !== null && foreign(address)) {
           // Another host's: no edge, and nothing unread.
-        } else if (path !== null) paths.add(path.path);
-        else if (client) opaque = true;
+        } else {
+          const path = address === null ? null : fetchedPath(address);
+          if (path !== null) paths.add(path.path);
+          else if (client) {
+            const traced = node.arguments[0] && resolve ? resolve(node.arguments[0]) : null;
+            if (traced === null) opaque = true;
+            else for (const p of traced) paths.add(p);
+          }
+        }
       }
     }
     ts.forEachChild(node, visit);

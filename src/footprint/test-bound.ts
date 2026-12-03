@@ -34,6 +34,7 @@ import { dataRoutePage, isMetadataFile, nextEntry } from "../reach/adapters/next
 import { surfaceMeetsFetched } from "../reach/match";
 import { Resolver } from "../reach/text-graph";
 import type { AllRoutesCause, TestBound } from "../evidence/server/bound-types";
+import { PROVEN_ORIGIN, Producers, type PValue } from "./producer-trace";
 
 export interface TestBoundInput {
   /** Tracked files, repo-relative. */
@@ -45,6 +46,8 @@ export interface TestBoundInput {
   appRoots: string[];
   /** Global setup and teardown modules, repo-relative: their work is in every test's bound. */
   globalSetups?: string[];
+  /** The Playwright config, repo-relative: a forwarded host header it sets applies to every test. */
+  config?: string;
   /** The app's own hosts (`host[:port]`, `hostsOf`): a literal URL on one is a request to this app, not another host's (review Fable final, non-blocking 5). */
   ownHosts?: string[];
 }
@@ -56,6 +59,8 @@ export interface TestBoundResult {
   /** As written: a template title keeps its `${…}`. */
   title: string;
   bound: TestBound;
+  /** The `file:` sources of the producers whose output the test follows (A6). */
+  producers: string[];
 }
 
 const ENTRY = /^(?:page|route)\.[cm]?[jt]sx?$/;
@@ -69,6 +74,8 @@ const VERBS = new Set(["get", "post", "put", "patch", "delete", "head", "fetch"]
 const HOOKS = new Set(["beforeEach", "afterEach", "beforeAll", "afterAll"]);
 const MAX_VALUES = 64;
 const MAX_DEPTH = 6;
+/** A header naming the request's host: a producer reading it can point anywhere the test says. */
+const HOST_HEADER = /^(?:x-forwarded-host|x-forwarded-proto|forwarded|host)$/i;
 /** Unknown text inside a value: the whole address can't be read. */
 const UNREAD = "\u0002";
 /** A proven origin at the head of an address. */
@@ -118,6 +125,8 @@ const VALUE_FIXTURES = new Set(["browserName", "channel", "headless", "isMobile"
 
 interface RouteEdges {
   pattern: string;
+  /** Its page or route file. */
+  file: string;
   /** Where a document on this page can navigate: links, forms, router calls, location writes. */
   links: string[];
   /** What this page's code requests: from the server, or once mounted. */
@@ -210,10 +219,16 @@ function appAddress(node: ts.Expression | undefined, depth = 0): string | null {
  */
 function appPaths(node: ts.Expression | undefined, ownHosts: ReadonlySet<string> = NO_HOSTS): string[] | null {
   const address = appAddress(node);
-  if (address === null) return null;
+  return address === null ? null : pathsOfAddress(address, ownHosts);
+}
+
+
+function pathsOfAddress(address: string, ownHosts: ReadonlySet<string> = NO_HOSTS): string[] | null {
   // A literal URL on another host is no request to this app (I6: the bench's Postmark `/email`); on one of the app's own hosts it is (review Fable final, non-blocking 5).
   if (foreignHost(address, ownHosts)) return [];
-  const proven = address.replace(/^(?:\$\{origin\})+(?=\/|$)/, "");
+  const proven = address.replace(PROVEN_ORIGIN, "");
+  // A scheme and host that isn't a proven origin (`https://${host}${prefix}`) can carry a path (review Fable B6).
+  if (/^(?:[a-zA-Z][\w+.-]*:|\$\{x\}:?)?\/\//.test(proven)) return null;
   const bare = proven.replace(/^(?:\$\{x\})+(?=\/)/, "");
   const one = fetchedPath(bare === "" ? "/" : bare)?.path ?? null;
   if (one === null) return null;
@@ -247,7 +262,7 @@ function isHeadersObject(o: ts.ObjectLiteralExpression): boolean {
 }
 
 /** `ownHosts`: the app's own hosts (`hostsOf`), so a literal URL on one is this app's edge. */
-export function appEdges(file: string, text: string, ownHosts: ReadonlySet<string> = NO_HOSTS): AppEdges {
+export function appEdges(file: string, text: string, producers?: Producers, ownHosts: ReadonlySet<string> = NO_HOSTS): AppEdges {
   const source = parse(file, text);
   if (!source) return UNREAD_EDGES();
   const imports = importsOf(source);
@@ -306,6 +321,7 @@ export function appEdges(file: string, text: string, ownHosts: ReadonlySet<strin
     // `?step=2` or `#top`: the same page, whatever follows.
     const raw = appAddress(node);
     if (raw !== null && /^[?#]/.test(raw)) return;
+    const unresolved = kind === "links" ? "unresolvedLinks" : kind === "requests" ? "unresolvedRequests" : "unresolvedRedirects";
     // `mailto:`, `tel:`: not this app's.
     if (raw !== null && OTHER_SCHEME.test(raw)) return;
     // A literal relative target (`../y`, `y`): the route resolves it against its own path.
@@ -314,7 +330,19 @@ export function appEdges(file: string, text: string, ownHosts: ReadonlySet<strin
       return;
     }
     const paths = appPaths(node, ownHosts);
-    if (paths === null) out[kind === "links" ? "unresolvedLinks" : kind === "requests" ? "unresolvedRequests" : "unresolvedRedirects"] = true;
+    if (paths !== null && !/\$\{x\}/.test(raw ?? "")) return void out[kind].push(...paths);
+    // Built by a function or from a list (A6): every value the producer trace can prove.
+    const traced = node && producers ? producers.evaluate(node, producers.contextIn(file, node)) : null;
+    if (traced && traced.length > 0 && traced.every((v) => v.kind === "str")) {
+      for (const v of traced as Array<{ text: string }>) {
+        if (/^[?#]/.test(v.text)) continue;
+        const more = pathsOfAddress(v.text, ownHosts);
+        if (more === null) out[unresolved] = true;
+        else out[kind].push(...more);
+      }
+      return;
+    }
+    if (paths === null) out[unresolved] = true;
     else out[kind].push(...paths);
   };
   const tagOf = (element: ts.Node) => (ts.isJsxOpeningElement(element) || ts.isJsxSelfClosingElement(element) ? element.tagName.getText(source) : "");
@@ -399,7 +427,7 @@ export function appEdges(file: string, text: string, ownHosts: ReadonlySet<strin
   // Clients made by a factory or imported (`api.get`): the reach's own reading of requests.
   try {
     // Its own requests: links and redirects are read above.
-    const more = requestsIn(file, text, new Set(), { ownHosts });
+    const more = requestsIn(file, text, new Set(), undefined, ownHosts);
     out.requests.push(...more.paths);
     if (more.opaque) out.unresolvedRequests = true;
   } catch {
@@ -414,13 +442,13 @@ export function appEdges(file: string, text: string, ownHosts: ReadonlySet<strin
  * rewrite runs its target's handler for this request, so it is a request; a relative target is
  * resolved by each route that holds the source. A navigation whose target isn't read is opaque.
  */
-export function navigationsIn(file: string, text: string, ownHosts: ReadonlySet<string> = NO_HOSTS): { navigations: string[]; rewrites: string[]; relative: string[]; opaque: boolean } {
-  const e = appEdges(file, text, ownHosts);
+export function navigationsIn(file: string, text: string, producers?: Producers, ownHosts: ReadonlySet<string> = NO_HOSTS): { navigations: string[]; rewrites: string[]; relative: string[]; opaque: boolean } {
+  const e = appEdges(file, text, producers, ownHosts);
   const sorted = (xs: string[]) => [...new Set(xs)].sort();
   return { navigations: sorted([...e.links, ...e.redirects, ...e.revalidates]), rewrites: sorted(e.rewrites), relative: sorted(e.relative), opaque: e.unresolvedLinks || e.unresolvedRedirects };
 }
 
-export function appGraph(input: TestBoundInput): RouteEdges[] {
+export function appGraph(input: TestBoundInput, producers?: Producers): RouteEdges[] {
   const files = new Set(input.files);
   const resolver = new Resolver(files, input.read);
   const text = (file: string): string | null => {
@@ -436,7 +464,7 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
     let edges = edgesOf.get(file);
     if (!edges) {
       const t = text(file);
-      edges = t === null ? UNREAD_EDGES() : appEdges(file, t, own);
+      edges = t === null ? UNREAD_EDGES() : appEdges(file, t, producers, own);
       edgesOf.set(file, edges);
     }
     return edges;
@@ -485,7 +513,7 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
     // Bound by the URL a `%5F` folder serves (`/_bench`), the form its route record has (I6).
     const pattern = nextEntry(file, input.appRoots)?.replace(/%5F/gi, "_") ?? null;
     if (pattern === null) continue;
-    const route: RouteEdges = { pattern, links: [], requests: [], redirects: [], unresolvedLinks: false, unresolvedRequests: false, unresolvedRedirects: false };
+    const route: RouteEdges = { pattern, file, links: [], requests: [], redirects: [], unresolvedLinks: false, unresolvedRequests: false, unresolvedRedirects: false };
     const links = new Set<string>();
     const requests = new Set<string>();
     const redirects = new Set<string>();
@@ -524,7 +552,11 @@ type Binding =
   /** Calling it sends nothing: a fixture's `use`. */
   | { kind: "inert" }
   | { kind: "import"; file: string | null; name: string }
-  | { kind: "fn"; fn: ts.FunctionLikeDeclaration; env: Env };
+  | { kind: "fn"; fn: ts.FunctionLikeDeclaration; env: Env }
+  /** A destructured field of `expr`: `const { link } = await res.json()`. */
+  | { kind: "field"; expr: ts.Expression; env: Env; path: string[] }
+  /** One element of whatever `expr` holds: a loop over a response's array field. */
+  | { kind: "elementOf"; expr: ts.Expression; env: Env };
 
 interface Env {
   names: Map<string, Binding>;
@@ -548,12 +580,20 @@ interface Seed {
 interface Collected {
   seeds: Seed[];
   causes: Set<AllRoutesCause>;
+  /** The `file:` sources of the producers whose output it follows (A6). */
+  producers: Set<string>;
+  /** It follows an address a producer built from the request's host headers. */
+  hostFollowed: boolean;
+  /** It sends a forwarded or host header (an object key or a header set, anywhere it runs). */
+  forwarded: boolean;
   /** A fixture's body hands a request client to its `use` (review Fable B2). */
   usesRequester?: boolean;
 }
 
 /** What the scan shares: the repository, parsed modules, their mutations and envs. */
 interface Context {
+  /** The producer trace (A6): this scan's own, never shared between scans. */
+  tracer: Tracer | null;
   files: Set<string>;
   read: (file: string) => string;
   resolver: Resolver;
@@ -650,58 +690,211 @@ function declared(ctx: Context, d: ts.VariableDeclaration, env: Env): Binding | 
   return { kind: "expr", expr: d.initializer, env };
 }
 
-/** The values an expression can take: strings, or object literals for `c.id`; null when unknown or past the cap. */
-type Value = { kind: "string"; text: string } | { kind: "object"; expr: ts.ObjectLiteralExpression; env: Env };
+/**
+ * The values an expression can take: strings (`proven` when a producer trace made their
+ * computed parts, which may then fold to `*+`), object literals for `c.id`, a request the
+ * test sent, and a field of its JSON answer (A6); null when unknown or past the cap.
+ */
+type Value =
+  | { kind: "string"; text: string; proven?: boolean }
+  | { kind: "object"; expr: ts.ObjectLiteralExpression; env: Env }
+  | { kind: "request"; path: string; verb: string }
+  | { kind: "response"; path: string; verb: string; fields: string[] };
+
+type Values = { values: Value[] | null; response: boolean };
+
+/** The producer side of a trace: a response's field as the strings the app can put there, or null. */
+export interface Tracer {
+  resolve(path: string, verb: string, fields: string[]): { texts: string[]; readsHost: boolean; producers: string[] } | null;
+}
+
+/** One reading of a test's values: the scan's tracer, and the test's evidence it fills (no module state, review sol 10). */
+interface Read {
+  tracer: Tracer | null;
+  into: Collected;
+}
 
 const unwrap = (n: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isAwaitExpression(n) || ts.isSatisfiesExpression(n) ? unwrap(n.expression) : n);
 
 const inQuery = (text: string) => /[?#]/.test(text);
 
-function valuesOf(node: ts.Expression, env: Env, depth = 0): { values: Value[] | null; response: boolean } {
-  const none = { values: null, response: false };
-  if (depth > 12) return none;
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)) return valuesOf(node.expression, env, depth + 1);
+/** Strings for each value; a response's field through the producer trace. Null when one can't be read. */
+function textsOf(r: Read, values: Value[]): Array<{ text: string; proven: boolean }> | null {
+  const out: Array<{ text: string; proven: boolean }> = [];
+  for (const v of values) {
+    if (v.kind === "string") out.push({ text: v.text, proven: v.proven === true });
+    else if (v.kind === "response") {
+      const resolved = r.tracer?.resolve(v.path, v.verb, v.fields) ?? null;
+      if (resolved === null) return null;
+      for (const file of resolved.producers) r.into.producers.add(file);
+      // FINAL §3.2: the origin is proved from the producing request's headers. A test that sends a
+      // forwarded host can make a host-reading producer point anywhere: decided once the test's headers are all read.
+      if (resolved.readsHost) r.into.hostFollowed = true;
+      out.push(...resolved.texts.map((text) => ({ text, proven: true })));
+    } else return null;
+  }
+  return out;
+}
+
+/** What a local helper returns, its parameters bound to the arguments. */
+function returnsOf(r: Read, ctx: Context, fn: ts.FunctionLikeDeclaration, args: readonly ts.Expression[], caller: Env, fnEnv: Env, depth: number): Values {
+  const env: Env = { names: new Map(), parent: fnEnv };
+  fn.parameters.forEach((p, i) => {
+    const arg = args[i];
+    if (ts.isIdentifier(p.name)) env.names.set(p.name.text, arg ? { kind: "expr", expr: arg, env: caller } : p.initializer ? { kind: "expr", expr: p.initializer, env } : { kind: "unknown" });
+  });
+  if (!fn.body) return { values: null, response: false };
+  if (!ts.isBlock(fn.body)) return valuesOf(r, ctx, fn.body, env, depth + 1);
+  const returns: ts.Expression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isVariableDeclaration(node)) bindDeclaration(ctx, node, env);
+    if (ts.isReturnStatement(node) && node.expression) returns.push(node.expression);
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(fn.body, visit);
+  const all: Value[] = [];
+  let response = false;
+  for (const ret of returns) {
+    const v = valuesOf(r, ctx, ret, env, depth + 1);
+    response ||= v.response;
+    if (!v.values) return { values: null, response };
+    all.push(...v.values);
+  }
+  return { values: all, response };
+}
+
+/** A declaration's names: a Playwright object, its value, or each destructured field of it. */
+function bindDeclaration(ctx: Context, d: ts.VariableDeclaration, env: Env): void {
+  if (ts.isIdentifier(d.name)) {
+    const b = bindingOf(ctx, d, env);
+    if (b) env.names.set(d.name.text, b);
+    return;
+  }
+  if (!d.initializer) return;
+  const fromPw = isPw(d.initializer, env) && !isRequestCall(d.initializer, env);
+  const init = d.initializer;
+  const names = (n: ts.BindingName, path: string[]): void => {
+    if (ts.isIdentifier(n)) env.names.set(n.text, fromPw ? { kind: "pw", requester: n.text === "request" } : path.length > 0 ? { kind: "field", expr: init, env, path } : { kind: "unknown" });
+    else if (ts.isObjectBindingPattern(n)) {
+      for (const el of n.elements) {
+        if (el.dotDotDotToken) {
+          if (ts.isIdentifier(el.name)) env.names.set(el.name.text, { kind: "unknown" });
+          continue;
+        }
+        const key = el.propertyName ? propertyText(el.propertyName) : ts.isIdentifier(el.name) ? el.name.text : null;
+        if (key === null) names(el.name, []);
+        else names(el.name, [...path, key]);
+      }
+    } else for (const e of n.elements) if (!ts.isOmittedExpression(e)) names(e.name, []);
+  };
+  names(d.name, []);
+}
+
+const propertyText = (name: ts.PropertyName): string | null => (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : null);
+
+/** A request a client sends: `request.post(…)`, `request.fetch(…)`. */
+function isRequestCall(node: ts.Expression, env: Env): boolean {
+  const e = unwrap(node);
+  return ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && VERBS.has(e.expression.name.text) && isRequester(e.expression.expression, env);
+}
+
+/** The verb a request sends: the method name, or `request.fetch`'s `method` option (review A6-3). */
+function verbOf(call: ts.CallExpression): string | null {
+  const name = (call.expression as ts.PropertyAccessExpression).name.text;
+  if (name !== "fetch") return name;
+  const options = call.arguments[1] ? unwrap(call.arguments[1]) : undefined;
+  if (!options) return "get";
+  if (!ts.isObjectLiteralExpression(options)) return null;
+  let verb: string | null = "get";
+  for (const p of options.properties) {
+    if (ts.isSpreadAssignment(p)) verb = null;
+    else if (ts.isPropertyAssignment(p) && propertyText(p.name) === "method") verb = ts.isStringLiteralLike(p.initializer) ? p.initializer.text.toLowerCase() : null;
+  }
+  return verb;
+}
+
+function valuesOf(r: Read, ctx: Context, node: ts.Expression, env: Env, depth = 0): Values {
+  const none: Values = { values: null, response: false };
+  if (depth > 32) return none;
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node) || ts.isAwaitExpression(node)) return valuesOf(r, ctx, node.expression, env, depth + 1);
   if (ts.isStringLiteralLike(node)) return { values: [{ kind: "string", text: node.text }], response: false };
   if (ts.isNumericLiteral(node)) return { values: [{ kind: "string", text: node.text }], response: false };
   if (ts.isObjectLiteralExpression(node)) return { values: [{ kind: "object", expr: node, env }], response: false };
-  const strings = (v: { values: Value[] | null }): string[] | null => (v.values && v.values.every((x) => x.kind === "string") ? v.values.map((x) => (x as { text: string }).text) : null);
+  // No value: nothing to follow (`cond ? link : undefined`).
+  if (node.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(node) && node.text === "undefined")) return { values: [], response: false };
+  const union = (a: ts.Expression, b: ts.Expression): Values => {
+    const l = valuesOf(r, ctx, a, env, depth + 1);
+    const rr = valuesOf(r, ctx, b, env, depth + 1);
+    const all = l.values && rr.values ? [...l.values, ...rr.values] : null;
+    return { values: all && all.length <= MAX_VALUES ? all : null, response: l.response || rr.response };
+  };
+  if (ts.isConditionalExpression(node)) return union(node.whenTrue, node.whenFalse);
+  if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return union(node.left, node.right);
+  /** Texts of a part: strings, or a response's field through the trace; null when unread. */
+  const textsIn = (v: Values): Array<{ text: string; proven: boolean }> | null => {
+    if (!v.values) return null;
+    const read = textsOf(r, v.values);
+    return read;
+  };
   if (ts.isTemplateExpression(node)) {
-    let acc = [node.head.text];
+    let acc: Array<{ text: string; proven: boolean }> = [{ text: node.head.text, proven: false }];
     let response = false;
     for (const span of node.templateSpans) {
-      const v = valuesOf(span.expression, env, depth + 1);
+      // Past `?` or `#` a value is in the query or fragment, whatever it is: the path stands.
+      if (acc.every((a) => inQuery(a.text))) {
+        acc = acc.map((a) => ({ ...a, text: a.text + span.literal.text }));
+        continue;
+      }
+      const v = valuesOf(r, ctx, span.expression, env, depth + 1);
       response ||= v.response;
-      // An unread value past `?` or `#` is in the query or fragment: the path stands.
-      const texts = strings(v) ?? (!v.response && acc.every(inQuery) ? [""] : null);
+      const texts = textsIn(v);
+      if (texts === null && v.values?.some((x) => x.kind === "response")) response = true;
       if (texts === null) return { values: null, response };
-      acc = acc.flatMap((a) => texts.map((t) => a + t + span.literal.text));
+      const parts = texts;
+      acc = acc.flatMap((a) => parts.map((t) => ({ text: a.text + t.text + span.literal.text, proven: a.proven || t.proven })));
       if (acc.length > MAX_VALUES) return none;
     }
-    return { values: acc.map((text) => ({ kind: "string", text })), response };
+    return { values: acc.map((a) => ({ kind: "string", text: a.text, proven: a.proven })), response };
   }
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const l = valuesOf(node.left, env, depth + 1);
-    const r = valuesOf(node.right, env, depth + 1);
-    const response = l.response || r.response;
+    const l = valuesOf(r, ctx, node.left, env, depth + 1);
+    const lt = textsIn(l);
+    // Past `?` or `#`, the right side is in the query or fragment.
+    if (lt !== null && lt.every((t) => inQuery(t.text))) return { values: lt.map((t) => ({ kind: "string" as const, text: t.text, proven: t.proven })), response: l.response };
+    const rv = valuesOf(r, ctx, node.right, env, depth + 1);
+    const response = l.response || rv.response;
     // A non-string operand (an object, a response, an unknown) makes the sum unreadable (review A5-6).
-    const lt = strings(l);
-    const rt = strings(r) ?? (lt !== null && !r.response && lt.every(inQuery) ? [""] : null);
-    if (lt === null || rt === null) return { values: null, response };
-    const all = lt.flatMap((a) => rt.map((b) => ({ kind: "string" as const, text: a + b })));
+    const rt = textsIn(rv);
+    if (lt === null || rt === null) return { values: null, response: response || !!l.values?.some((x) => x.kind === "response") || !!rv.values?.some((x) => x.kind === "response") };
+    const all = lt.flatMap((a) => rt.map((b) => ({ kind: "string" as const, text: a.text + b.text, proven: a.proven || b.proven })));
     return all.length > MAX_VALUES ? none : { values: all, response };
   }
-  if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL" && node.arguments?.[0]) return valuesOf(node.arguments[0], env, depth + 1);
+  if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL" && node.arguments?.[0]) return valuesOf(r, ctx, node.arguments[0], env, depth + 1);
   if (ts.isIdentifier(node)) {
     const b = lookup(env, node.text);
     if (!b) return none;
     if (b.kind === "response") return { values: null, response: true };
     if (b.kind === "origin") return { values: [{ kind: "string", text: ORIGIN }], response: false };
-    if (b.kind === "expr") return valuesOf(b.expr, b.env, depth + 1);
+    if (b.kind === "expr") return valuesOf(r, ctx, b.expr, b.env, depth + 1);
+    // A response of a request client: what the request it sent answers.
+    if (b.kind === "pw" && b.from && b.env && isRequestCall(b.from, b.env)) return valuesOf(r, ctx, b.from, b.env, depth + 1);
+    if (b.kind === "field") {
+      let of = valuesOf(r, ctx, b.expr, b.env, depth + 1);
+      for (const name of b.path) of = fieldOf(r, ctx, of, name, depth);
+      return of;
+    }
+    if (b.kind === "elementOf") {
+      const of = valuesOf(r, ctx, b.expr, b.env, depth + 1);
+      if (!of.values) return of;
+      if (!of.values.every((v) => v.kind === "response")) return { values: null, response: of.response };
+      return { values: (of.values as Array<Extract<Value, { kind: "response" }>>).map((v) => ({ ...v, fields: [...v.fields, "[]"] })), response: of.response };
+    }
     if (b.kind === "each") {
       const all: Value[] = [];
       let response = false;
       for (const e of b.exprs) {
-        const v = b.prop === undefined ? valuesOf(e, b.env, depth + 1) : propertyOf(valuesOf(e, b.env, depth + 1), b.prop, depth);
+        const v = b.prop === undefined ? valuesOf(r, ctx, e, b.env, depth + 1) : fieldOf(r, ctx, valuesOf(r, ctx, e, b.env, depth + 1), b.prop, depth);
         response ||= v.response;
         if (!v.values) return { values: null, response };
         all.push(...v.values);
@@ -712,40 +905,82 @@ function valuesOf(node: ts.Expression, env: Env, depth = 0): { values: Value[] |
     return none;
   }
   if (ts.isPropertyAccessExpression(node)) {
-    // A proven origin: `new URL(x).origin`, `request.nextUrl.origin`, a project's `use.baseURL`.
+    // A proven origin: `new URL(x).origin`, a project's `use.baseURL`.
     if (node.name.text === "origin" || node.name.text === "baseURL") return { values: [{ kind: "string", text: ORIGIN }], response: false };
-    return propertyOf(valuesOf(node.expression, env, depth + 1), node.name.text, depth);
+    return fieldOf(r, ctx, valuesOf(r, ctx, node.expression, env, depth + 1), node.name.text, depth);
   }
-  // An address read from a response: `(await res.json()).link`.
+  if (ts.isCallExpression(node)) {
+    const callee = node.expression;
+    if (ts.isPropertyAccessExpression(callee)) {
+      const name = callee.name.text;
+      // A request the test sends, and its JSON answer.
+      if (VERBS.has(name) && isRequester(callee.expression, env)) {
+        const verb = verbOf(node);
+        const target = valuesOf(r, ctx, node.arguments[0] ?? callee, env, depth + 1);
+        const read = target.values ? textsOf(r, target.values) : null;
+        const paths = read?.map((t) => seedPath(t.text, t.proven));
+        if (verb === null || !paths || paths.some((p) => p === null)) return { values: null, response: target.response };
+        return { values: (paths as string[]).map((p) => ({ kind: "request" as const, path: p, verb: verb === "fetch" ? "get" : verb })), response: false };
+      }
+      if (name === "json") {
+        const of = valuesOf(r, ctx, callee.expression, env, depth + 1);
+        if (!of.values || !of.values.every((v) => v.kind === "request")) return { values: null, response: true };
+        return { values: (of.values as Array<Extract<Value, { kind: "request" }>>).map((v) => ({ kind: "response" as const, path: v.path, verb: v.verb, fields: [] })), response: false };
+      }
+    }
+    if (ts.isIdentifier(callee) && depth < 24) {
+      const helper = resolve(env, callee.text);
+      if (helper?.kind === "fn") return returnsOf(r, ctx, helper.fn, node.arguments, env, helper.env, depth);
+      if (helper?.kind === "expr" && (ts.isArrowFunction(unwrap(helper.expr)) || ts.isFunctionExpression(unwrap(helper.expr)))) return returnsOf(r, ctx, unwrap(helper.expr) as ts.FunctionLikeDeclaration, node.arguments, env, helper.env, depth);
+      if (helper?.kind === "import" && helper.file) {
+        const found = exported(ctx, helper.file, helper.name);
+        if (found) return returnsOf(r, ctx, found.fn, node.arguments, env, found.env, depth);
+      }
+    }
+  }
+  // An address read from a response by a call the trace can't follow: `(await res.json()).link`.
   if (node.getText().includes(".json()")) return { values: null, response: true };
   return none;
 }
 
-function propertyOf(of: { values: Value[] | null; response: boolean }, name: string, depth: number): { values: Value[] | null; response: boolean } {
-  if (of.response) return { values: null, response: true };
-  if (!of.values) return { values: null, response: false };
+/** A field of each value: an object literal's property, or a deeper field of a response. */
+function fieldOf(r: Read, ctx: Context, of: Values, name: string, depth: number): Values {
+  if (!of.values) return of;
   const out: Value[] = [];
   for (const v of of.values) {
-    if (v.kind !== "object") return { values: null, response: false };
-    const prop = v.expr.properties.find((p) => ts.isPropertyAssignment(p) && p.name.getText() === name) as ts.PropertyAssignment | undefined;
-    if (!prop) return { values: null, response: false };
-    const inner = valuesOf(prop.initializer, v.env, depth + 1);
-    if (!inner.values) return inner;
-    out.push(...inner.values);
+    if (v.kind === "response") out.push({ ...v, fields: [...v.fields, name] });
+    else if (v.kind === "object") {
+      const prop = v.expr.properties.find((p) => ts.isPropertyAssignment(p) && propertyText(p.name) === name) as ts.PropertyAssignment | undefined;
+      if (!prop) return { values: null, response: of.response };
+      const inner = valuesOf(r, ctx, prop.initializer, v.env, depth + 1);
+      if (!inner.values) return inner;
+      out.push(...inner.values);
+    } else return { values: null, response: of.response };
   }
-  return { values: out, response: false };
+  return { values: out, response: of.response };
 }
 
-/** The path an address names, or null when it can't be read: a leading proven origin is dropped. */
-function seedPath(text: string): string | null {
-  const head = text.replace(new RegExp(`^${ORIGIN}+`), "");
+/**
+ * The path an address names, or null when it can't be read. A leading proven origin is
+ * dropped (`baseURL`, `URL.origin`, a producer's scheme and host); a computed part a producer
+ * trace proved (`proven`) folds to `*+` within its path family; one the test alone can't read
+ * is an unknown dependency.
+ */
+function seedPath(text: string, proven = false): string | null {
+  let head = text.replace(new RegExp(`^${ORIGIN}+`), "");
+  // A scheme and host must be a proven origin, never `https://${host}${prefix}` (review Fable B6).
+  if (proven || /^[a-zA-Z][\w+.-]*:\/\//.test(head)) {
+    const stripped = head.replace(PROVEN_ORIGIN, "");
+    if (/^(?:[a-zA-Z][\w+.-]*:|\$\{x\}:?)?\/\//.test(stripped)) return null;
+    head = stripped;
+  }
   if (head.includes(ORIGIN) || head.includes(UNREAD)) return null;
   const noQuery = (head === "" ? "/" : head).split(/[?#]/)[0]!;
-  // Text that isn't an absolute path or URL (`${page.url()}…` read as unknown never reaches here).
+  // Text that isn't an absolute path or URL: a leading value that isn't a proven origin.
   if (!/^(?:\/|https?:\/\/)/.test(noQuery)) return null;
   const fetched = fetchedPath(noQuery);
   if (!fetched) return null;
-  if (fetched.path.includes("*+")) return null;
+  if (fetched.path.includes("*+") && !proven) return null;
   return fetched.path;
 }
 
@@ -828,7 +1063,6 @@ function resolve(env: Env, name: string, depth = 0): Binding | undefined {
   return b;
 }
 
-/** A Playwright object, or a value hanging from one. */
 /** Reads that give plain data, never a Playwright object: a response's JSON, a locator's text. */
 const DATA_READS = new Set([
   "json", "text", "body", "headers", "headersArray", "allHeaders", "headerValue", "status", "statusText", "ok", "url", "title", "content", "textContent",
@@ -836,6 +1070,7 @@ const DATA_READS = new Set([
   "allTextContents", "allInnerTexts", "cookies", "storageState", "evaluate", "$eval", "$$eval", "ariaSnapshot", "screenshot",
 ]);
 
+/** A Playwright object, or a value hanging from one (not the data a read of one gives). */
 function isPw(node: ts.Expression, env: Env): boolean {
   const e = unwrap(node);
   if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && DATA_READS.has(e.expression.name.text)) return false;
@@ -903,7 +1138,6 @@ function pwAt(expr: ts.Expression, env: Env): { requester: boolean; env: Env } |
 
 function bindingOf(ctx: Context, d: ts.VariableDeclaration, env: Env): Binding | null {
   const init = d.initializer ? unwrap(d.initializer) : undefined;
-  if (init && init.getText().includes(".json()")) return { kind: "response" };
   if (init && isPw(init, env)) return { kind: "pw", requester: requesterOf(init, env), from: init, env };
   const b = declared(ctx, d, env);
   // A `let` a hook assigns a Playwright object to stays one (`let page; beforeAll(… page = await browser.newPage())`, review Fable B1).
@@ -1020,16 +1254,19 @@ function followsRedirects(options: ts.Expression | undefined): boolean {
 function collect(ctx: Context, body: ts.Node, env: Env, into: Collected, depth = 0): void {
   const local: Env = { names: new Map(), parent: env };
   if (ts.isBlock(body) || ts.isSourceFile(body)) hoist(ctx, body.statements, local);
+  const r: Read = { tracer: ctx.tracer, into };
   const address = (node: ts.Expression | undefined): string[] | AllRoutesCause => {
     if (!node) return "address";
-    const v = valuesOf(node, local);
+    const v = valuesOf(r, ctx, node, local);
     if (v.response) return "response";
     if (!v.values) return "address";
+    const traced = v.values.some((x) => x.kind === "response");
+    const texts = textsOf(r, v.values);
+    if (texts === null) return traced ? "response" : "address";
     const paths: string[] = [];
-    for (const value of v.values) {
-      if (value.kind !== "string") return "address";
-      const p = seedPath(value.text);
-      if (p === null) return "address";
+    for (const t of texts) {
+      const p = seedPath(t.text, t.proven);
+      if (p === null) return t.proven ? "response" : "address";
       paths.push(p);
     }
     return paths;
@@ -1061,19 +1298,24 @@ function collect(ctx: Context, body: ts.Node, env: Env, into: Collected, depth =
   // A Playwright object made by a call counts too (`mystery(await browser.newPage())`, review Fable B3); data read from one doesn't.
   const handsPw = (args: readonly ts.Expression[] | undefined) => (args ?? []).some((a) => !ts.isArrowFunction(a) && !ts.isFunctionExpression(a) && isPw(a, local));
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const b = bindingOf(ctx, node, local);
-      if (b) local.names.set(node.name.text, b);
-    } else if (ts.isVariableDeclaration(node) && node.initializer) {
-      // Destructuring: from a response, a response value; from a Playwright object, Playwright objects; else unknown.
-      const fromResponse = node.initializer.getText().includes(".json()");
-      const fromPw = isPw(node.initializer, local);
-      const names = (n: ts.BindingName): void => {
-        if (ts.isIdentifier(n)) local.names.set(n.text, fromResponse ? { kind: "response" } : fromPw ? { kind: "pw", requester: n.text === "request" } : { kind: "unknown" });
-        else for (const e of n.elements) if (!ts.isOmittedExpression(e)) names(e.name);
-      };
-      names(node.name);
+    if (ts.isVariableDeclaration(node) && !(ts.isVariableDeclarationList(node.parent) && ts.isForOfStatement(node.parent.parent))) bindDeclaration(ctx, node, local);
+    // A loop inside the test: each element of a const list, or of a response's array field.
+    if (ts.isForOfStatement(node) && ts.isVariableDeclarationList(node.initializer)) {
+      const d = node.initializer.declarations[0];
+      if (d && ts.isIdentifier(d.name)) {
+        const list = valuesListOf(node.expression, local);
+        local.names.set(d.name.text, list ? { kind: "each", exprs: list.exprs, env: list.env } : { kind: "elementOf", expr: node.expression, env: local });
+      } else if (d) {
+        const names = (n: ts.BindingName): void => {
+          if (ts.isIdentifier(n)) local.names.set(n.text, { kind: "unknown" });
+          else for (const e of n.elements) if (!ts.isOmittedExpression(e)) names(e.name);
+        };
+        names(d.name);
+      }
     }
+    // A forwarded or host header it sends: an object key, or a header set by name (review A6-4).
+    if (ts.isPropertyAssignment(node) && HOST_HEADER.test(propertyText(node.name) ?? "")) into.forwarded = true;
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && (node.expression.name.text === "set" || node.expression.name.text === "append") && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) && HOST_HEADER.test(node.arguments[0].text)) into.forwarded = true;
     if (ts.isNewExpression(node) && handsPw(node.arguments)) into.causes.add("address");
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
@@ -1125,11 +1367,14 @@ interface Scope {
   parent: Scope | null;
 }
 
-const emptyCollected = (): Collected => ({ seeds: [], causes: new Set() });
+const emptyCollected = (): Collected => ({ seeds: [], causes: new Set(), producers: new Set(), hostFollowed: false, forwarded: false });
 
 function merge(into: Collected, from: Collected) {
   into.seeds.push(...from.seeds);
   for (const c of from.causes) into.causes.add(c);
+  for (const p of from.producers) into.producers.add(p);
+  into.hostFollowed ||= from.hostFollowed;
+  into.forwarded ||= from.forwarded;
 }
 
 /** A test call's title and body, or null: `test(…)`, `test.only(…)` and the like, never `test.describe`. */
@@ -1166,7 +1411,7 @@ function fixturesIn(ctx: Context, arg: ts.Expression, env: Env, into: Collected)
   }
   for (const p of o.properties) {
     let value: ts.Expression | undefined = ts.isPropertyAssignment(p) ? unwrap(p.initializer) : undefined;
-    const own: Collected = { seeds: [], causes: new Set() };
+    const own = emptyCollected();
     if (ts.isMethodDeclaration(p)) collect(ctx, p.body!, bindFixtureParams(p, env, true, ctx.requesterFixtures), own);
     else {
       if (value && ts.isArrayLiteralExpression(value)) value = value.elements[0] ? unwrap(value.elements[0]) : undefined;
@@ -1212,9 +1457,24 @@ function fixtureSeeds(ctx: Context, spec: string, source: ts.SourceFile, seen = 
     const module = sourceOf(ctx, target);
     if (!module) continue;
     moduleWork(ctx, module, moduleEnv(ctx, target, module), out);
+    // A host header a fixture or helper module sets, anywhere in it (review A6-4).
+    out.forwarded ||= setsHostHeader(module);
     merge(out, fixtureSeeds(ctx, target, module, seen));
   }
   return out;
+}
+
+/** A host or forwarded header the syntax sets: an object key, or `headers.set/append` by name. Never a URL that merely mentions a host. */
+function setsHostHeader(node: ts.Node): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isPropertyAssignment(n) && HOST_HEADER.test(propertyText(n.name) ?? "")) found = true;
+    else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (n.expression.name.text === "set" || n.expression.name.text === "append") && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0]) && HOST_HEADER.test(n.arguments[0].text)) found = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return found;
 }
 
 /** What global setup and teardown do: every test's bound holds it. */
@@ -1261,9 +1521,34 @@ function notFoundRecordOf(files: readonly string[], appRoots: readonly string[])
 }
 
 export function testBounds(input: TestBoundInput): TestBoundResult[] {
-  const routes = appGraph(input);
+  // This scan's own producers and tracer: nothing outlives the call, so a nested scan can't disturb it (review sol 10).
+  const producers = new Producers({ files: input.files, read: input.read });
+  const routes = appGraph(input, producers);
+  const tracer: Tracer = {
+    resolve(p, verb, fields) {
+      producers.hostRead = false;
+      producers.touched.clear();
+      const handlers = routes.filter((r) => /(?:^|\/)route\.[cm]?[jt]sx?$/.test(r.file) && surfaceMeetsFetched(r.pattern, p));
+      if (handlers.length === 0) return null;
+      let values: PValue[] = handlers.flatMap((r) => producers.handlerBodies(r.file, verb));
+      for (const field of fields) {
+        // A parent the trace can't read can't vouch for what's in it.
+        if (values.some((v) => v.kind === "unknown")) return null;
+        values = field === "[]" ? producers.elements(values) : producers.field(values, field);
+      }
+      if (values.length === 0) return null;
+      const texts: string[] = [];
+      for (const v of values) {
+        if (v.kind === "str") texts.push(v.text);
+        // A computed value the producer put in the field: a segment of the path family.
+        else if (v.kind === "unknown" && !v.parent) texts.push("${x}");
+        else return null;
+      }
+      return { texts: [...new Set(texts)], readsHost: producers.hostRead, producers: [...producers.touched] };
+    },
+  };
   const files = new Set(input.files);
-  const ctx: Context = { files, read: input.read, resolver: new Resolver(files, input.read), parsed: new Map(), mutations: new Map(), modules: new Map(), requesterFixtures: new Set() };
+  const ctx: Context = { tracer, files, read: input.read, resolver: new Resolver(files, input.read), parsed: new Map(), mutations: new Map(), modules: new Map(), requesterFixtures: new Set() };
   const results: TestBoundResult[] = [];
   // Files a document can open without a route: `public/`.
   const publicPaths = new Set<string>();
@@ -1279,11 +1564,16 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
   const metadataUnplaced = input.files.some((f) => metadataFileUnplaced(f, input.appRoots));
   const hasExtension = (p: string) => /\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf("/") + 1));
   const shared = setupSeeds(ctx, input.globalSetups ?? []);
+  // A host header the config sets (`use.extraHTTPHeaders`) is sent by every test.
+  const config = input.config ? sourceOf(ctx, input.config) : null;
+  if (config && setsHostHeader(config)) shared.forwarded = true;
 
   const matching = (p: string) => routes.filter((r) => surfaceMeetsFetched(r.pattern, p));
   const boundOf = (collected: Collected): TestBound => {
     const cause = CAUSE_ORDER.find((c) => collected.causes.has(c));
     if (cause) return { state: "all_routes", cause };
+    // It follows a link a producer built from the request's host, and sends a forwarded host: the link can point anywhere (FINAL §3.2).
+    if (collected.hostFollowed && collected.forwarded) return { state: "all_routes", cause: "response" };
     const bound = new Set<string>();
     const opened = new Set<RouteEdges>();
     const served = new Set<RouteEdges>();
@@ -1434,6 +1724,11 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
             return;
           }
         }
+        // `test.use({ extraHTTPHeaders: { host } })`: every test in its scope sends it (review A6-4).
+        if (ts.isPropertyAccessExpression(callee) && callee.name.text === "use" && ts.isIdentifier(callee.expression) && testNames.has(callee.expression.text)) {
+          if (setsHostHeader(node)) scope.hooks.forwarded = true;
+          return;
+        }
         if (ts.isPropertyAccessExpression(callee) && HOOKS.has(callee.name.text) && ts.isIdentifier(callee.expression) && testNames.has(callee.expression.text)) {
           // Inline or a named callback (review A5-10).
           const cb = callbackOf(node.arguments, scope.env);
@@ -1447,7 +1742,7 @@ export function testBounds(input: TestBoundInput): TestBoundResult[] {
           merge(collected, hooksOf(scope));
           collect(ctx, call.fn.body, bindFixtureParams(call.fn, scope.env, false, ctx.requesterFixtures), collected);
           const title = ts.isStringLiteralLike(call.title) ? call.title.text : call.title.getText(source).slice(1, -1);
-          results.push({ file: spec, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, title, bound: boundOf(collected) });
+          results.push({ file: spec, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, title, bound: boundOf(collected), producers: [...collected.producers].sort() });
           return;
         }
       }

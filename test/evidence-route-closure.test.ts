@@ -596,6 +596,28 @@ test("the enrichment walks the repository listing once, for consumers and the su
   assert.equal(walks, 1);
 });
 
+test("a request through a one-argument passthrough (fetch(ownHost(\"/sso\"))) is a consumer edge, not opaque; a computed base stays opaque (BUILD-PLAN §10, Fable A2 blocking 3)", () => {
+  const { writeFileSync, mkdirSync } = require("node:fs") as typeof import("node:fs");
+  const nodePath = require("node:path") as typeof import("node:path");
+  const { enrichNextDir } = require("../src/evidence/enrich") as typeof import("../src/evidence/enrich");
+  const { fingerprintNextDir } = require("../src/evidence/fingerprint/read-build") as typeof import("../src/evidence/fingerprint/read-build");
+  const { unfactor } = require("../src/evidence/enrich-wire") as typeof import("../src/evidence/enrich-wire");
+  const listing = (repo: string) => () => require("node:child_process").execSync("find . -type f -not -path './.next/*'", { cwd: repo }).toString().trim().split("\n").map((f: string) => f.slice(2));
+  const relay = (route: string, helper: string) => {
+    const { repo, next } = onDisk(build(), (source) => /node_modules\//.test(source));
+    writeFileSync(nodePath.join(repo, "src/app/api/items/route.ts"), route);
+    mkdirSync(nodePath.join(repo, "src/lib"), { recursive: true });
+    writeFileSync(nodePath.join(repo, "src/lib/own-host.ts"), helper);
+    return unfactor(enrichNextDir(next, "", fingerprintNextDir(next, ""), repo, undefined, listing(repo)).closures);
+  };
+  const route = 'import { ownHost } from "../../../lib/own-host";\nexport async function GET() { return fetch(ownHost("/sso")); }\n';
+  const literal = relay(route, "const PORT = process.env.PORT ?? 3000;\nexport function ownHost(path) { return `http://127.0.0.1:${PORT}${path}`; }\n");
+  assert.deepEqual(literal.routes.find((r) => r.id === "route:/sso")!.consumers, ["route:/api/items"]);
+  assert.deepEqual(literal.routes.find((r) => r.id === "route:/api/items")!.flags, []);
+  const computed = relay(route, "export function ownHost(path) { return `${process.env.BASE}${path}`; }\n");
+  assert.deepEqual(computed.routes.find((r) => r.id === "route:/api/items")!.flags, ["opaque_dispatch"]);
+});
+
 // S4b review (Fable B1): navigation sends the browser to a route as surely as a fetch does. Each
 // primitive is an own-host request edge when its target is readable, and opaque when it isn't.
 test("navigationsIn: a Link, an anchor, a form action, router.push/replace/prefetch, redirect, permanentRedirect, NextResponse.redirect and revalidatePath are navigations, apart from requests; an unreadable target is opaque", () => {
@@ -640,6 +662,22 @@ test("requestsIn reads the code's own requests only: links and redirects are nav
   assert.deepEqual(requestsIn("p.tsx", text), { paths: ["/api/a"], opaque: false });
 });
 
+test("a navigation target built from an imported value is the producer trace's, before any syntax-only stripping (sol P1b)", () => {
+  const { navigationsIn } = require("../src/footprint/test-bound") as typeof import("../src/footprint/test-bound");
+  const { Producers } = require("../src/footprint/producer-trace") as typeof import("../src/footprint/producer-trace");
+  const files: Record<string, string> = {
+    "lib/p.ts": 'export const prefix = "/scope";\n',
+    "app/x/page.tsx": 'import { prefix } from "../../lib/p";\nexport default function P() { return <a href={prefix + "/y"}>y</a>; }\n',
+  };
+  const producers = new Producers({ files: Object.keys(files), read: (f: string) => { const t = files[f]; if (t === undefined) throw new Error(`ENOENT ${f}`); return t; } });
+  assert.deepEqual(navigationsIn("app/x/page.tsx", files["app/x/page.tsx"]!, producers), { navigations: ["/scope/y"], rewrites: [], relative: [], opaque: false });
+  // A requested address the trace reads stays a request.
+  const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
+  const resolve = () => ["/api/a"];
+  assert.deepEqual(requestsIn("r.ts", `export function GET() { return fetch(ownHost("/api/a")); }`, new Set(), resolve), { paths: ["/api/a"], opaque: false });
+});
+
+
 // I6 (bench /email): a request to another host by a literal URL is never this app's route.
 test("requestsIn: a literal URL on another host is no request or navigation; a loopback host or a computed base still is", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
@@ -651,10 +689,10 @@ test("requestsIn: a literal URL on another host is no request or navigation; a l
   const named = `export async function GET() { await fetch("http://app:3000/api/a"); await fetch("https://API.Postmarkapp.com/email"); redirect("http://host.docker.internal:3000/sso"); await fetch("http://127.0.0.2:3000/api/d"); }`;
   assert.deepEqual(requestsIn("n.ts", named), { paths: ["/api/d"], opaque: false }, "unnamed, another host; any 127.x is this machine");
   const hosts = new Set(["app:3000", "host.docker.internal:3000"]);
-  assert.deepEqual(requestsIn("n.ts", named, new Set(), { ownHosts: hosts }), { paths: ["/api/a", "/api/d"], opaque: false });
+  assert.deepEqual(requestsIn("n.ts", named, new Set(), undefined, hosts), { paths: ["/api/a", "/api/d"], opaque: false });
   const { navigationsIn } = require("../src/footprint/test-bound") as typeof import("../src/footprint/test-bound");
   assert.deepEqual(navigationsIn("n.ts", named), { navigations: [], rewrites: [], relative: [], opaque: false }, "a redirect to another host is no navigation of this app");
-  assert.deepEqual(navigationsIn("n.ts", named, hosts), { navigations: ["/sso"], rewrites: [], relative: [], opaque: false }, "to the app's own host, it is");
+  assert.deepEqual(navigationsIn("n.ts", named, undefined, hosts), { navigations: ["/sso"], rewrites: [], relative: [], opaque: false }, "to the app's own host, it is");
   const { hostsOf } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
   assert.deepEqual([...hostsOf(["http://App:3000/health", "https://web.internal:8443/", "http://localhost:3000", "not a url", "/relative"])], ["app:3000", "web.internal:8443", "localhost:3000"]);
 });
