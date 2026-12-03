@@ -182,7 +182,7 @@ test("the client chunks and stylesheets a client reference manifest names are in
 
 test("requestsIn: a source's literal requests are paths, from the server or a client; one it can't read is opaque", () => {
   const { requestsIn } = require("../src/reach/adapters/fetch") as typeof import("../src/reach/adapters/fetch");
-  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/:id/edit"], navigations: [], opaque: false });
+  assert.deepEqual(requestsIn("a.ts", `export async function GET() { await fetch("/api/items?x=1"); return fetch(\`/c/\${id}/edit\`); }`), { paths: ["/api/items", "/c/*+/edit"], navigations: [], opaque: false });
   assert.deepEqual(requestsIn("b.tsx", `"use client";\nexport function B() { axios.post("/api/save"); }`), { paths: ["/api/save"], navigations: [], opaque: false });
   assert.deepEqual(requestsIn("c.ts", `export function C(url: string) { return fetch(url); }`), { paths: [], navigations: [], opaque: true });
   // A `.get` on something not proven a client is no request, as the reach reads it.
@@ -336,6 +336,13 @@ test("the closure budget counts distinct ids plus each route's set references, n
   assert.equal(closures(build(), undefined, measure).closureBudgetExceeded, false);
   assert.equal(closures(build(), undefined, measure - 1).closureBudgetExceeded, true);
   assert.ok(measure <= perRoute + all.routes.length);
+});
+
+test("a consumer whose request folds to *+ still consumes the deeper route it may reach (A3)", () => {
+  const requests = new Map<string, RouteRequests>([["src/app/api/items/route.ts", { paths: ["/w/*+"], opaque: false }]]);
+  const all = closures(build((f) => f.set("server/app-paths-manifest.json", JSON.stringify({ "/sso/page": "app/sso/page.js", "/api/items/route": "app/api/items/route.js", "/w/page": "app/w/page.js", "/w/deep/er/page": "app/w/deep/er/page.js" }))), requests);
+  assert.deepEqual(route(all, "route:/w/deep/er").consumers, ["route:/api/items"]);
+  assert.deepEqual(route(all, "route:/w").consumers, [], "*+ needs a segment");
 });
 
 // ---- review fixes (sol, opus on A2) ----
@@ -592,7 +599,7 @@ test("requestsIn: a Link, an anchor, a form action, router.push/replace/prefetch
   assert.deepEqual(one("a.tsx", `import Link from "next/link";\nexport default function P() { return <Link href="/c/timing/dispatch-board">go</Link>; }`), { paths: [], navigations: ["/c/timing/dispatch-board"], opaque: false });
   assert.deepEqual(one("b.tsx", `export default function P() { return <a href="/y?x=1">y</a>; }`), { paths: [], navigations: ["/y"], opaque: false });
   assert.deepEqual(one("c.tsx", `export default function P() { return <form action="/api/save" method="post"><button /></form>; }`), { paths: [], navigations: ["/api/save"], opaque: false });
-  assert.deepEqual(one("d.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P() { const router = useRouter(); return <button onClick={() => { router.push("/y"); router.replace(\`/z/\${id}\`); router.prefetch("/w"); }} />; }`), { paths: [], navigations: ["/w", "/y", "/z/:id"], opaque: false });
+  assert.deepEqual(one("d.tsx", `"use client";\nimport { useRouter } from "next/navigation";\nexport function P() { const router = useRouter(); return <button onClick={() => { router.push("/y"); router.replace(\`/z/\${id}\`); router.prefetch("/w"); }} />; }`), { paths: [], navigations: ["/w", "/y", "/z/*+"], opaque: false });
   assert.deepEqual(one("e.ts", `import { redirect, permanentRedirect } from "next/navigation";\nexport function GET() { if (x) permanentRedirect("/old"); redirect("/y"); }`), { paths: [], navigations: ["/old", "/y"], opaque: false });
   assert.deepEqual(one("f.ts", `import { NextResponse } from "next/server";\nexport function GET(req: Request) { return NextResponse.redirect(new URL("/c/timing/dispatch-board", req.url), 303); }`), { paths: [], navigations: ["/c/timing/dispatch-board"], opaque: false });
   assert.deepEqual(one("g.ts", `import { revalidatePath } from "next/cache";\nexport async function save() { "use server"; revalidatePath("/list"); }`), { paths: [], navigations: ["/list"], opaque: false });

@@ -6,7 +6,7 @@
 import ts from "typescript";
 import type { ConventionFactory, Node } from "../convention";
 import type { FileFacts, Sym } from "../graph";
-import { surfaceMeetsPath } from "../match";
+import { surfaceMeetsFetched } from "../match";
 import { staticChain } from "../syntax";
 import { hostsOf } from "./hosts";
 
@@ -151,6 +151,16 @@ export function requestsIn(
   return { paths: [...paths].sort(), navigations: [...navigations].sort(), opaque };
 }
 
+/** The own-host fetched paths a surface meets through the index the reach uses (tests, A3). */
+export function meetingPaths(paths: readonly string[], surface: string): string[] {
+  const index = new PathIndex<string>();
+  for (const p of paths) {
+    const fetched = fetchedPath(p);
+    if (fetched) index.add(fetched, p);
+  }
+  return index.meeting(surface);
+}
+
 /** The names a module exports that a client factory made (`export const api = axios.create(…)`). */
 export function exportedClients(text: string): Set<string> {
   const out = new Set<string>();
@@ -162,22 +172,41 @@ const marksOf = (sym: Sym): Marks => (sym.marks.fetch ??= {}) as Marks;
 const clientsOf = (facts: FileFacts): Set<string> => (facts.data.fetchClients ??= new Set<string>()) as Set<string>;
 
 /**
- * A fetched address as a footprint would read it: no host, no query, and `${id}` as a
- * folded segment. A server fetching its own absolute URL is the same route, whatever the
- * host. Null with no path to read.
+ * A fetched address as a footprint would read it: no host, no query, dot segments resolved
+ * as the URL standard does, and a segment holding `${x}` as `*+`, one or more segments of
+ * anything (PQA-3201 A3: a value may hold `/`, so one `:id` could miss a deeper route). A
+ * server fetching its own absolute URL is the same route, whatever the host. Null with no
+ * path to read.
  */
 function fetchedPath(literal: string): Fetched | null {
   const address = literal.replace(/^(?:https?:)?\/\/[^/]*/, "").replace(/^\$\{x\}(?=\/)/, "");
   if (!address.startsWith("/")) return null;
-  const path = address.split(/[?#]/)[0]!.replace(/\$\{x\}/g, ":id");
+  const raw = address.split(/[?#]/)[0]!;
+  const resolved = raw.includes("${x}") ? raw : dotless(raw);
+  const path = resolved
+    .split("/")
+    .map((segment) => (segment.includes("${x}") ? "*+" : segment))
+    .join("/");
   return { path: path.length > 1 ? path.replace(/\/+$/, "") : path, own: literal.startsWith("/") && !literal.startsWith("//") };
+}
+
+/** `.` and `..` segments resolved, as a request resolves them (`/c/../status` is `/status`). */
+function dotless(path: string): string {
+  const out: string[] = [];
+  for (const segment of path.split("/").slice(1)) {
+    if (segment === ".") continue;
+    if (segment === "..") out.pop();
+    else out.push(segment);
+  }
+  return `/${out.join("/")}`;
 }
 
 /** The address in a call's first argument, however it's written, with `${x}` for what's computed. */
 function addressOf(node: ts.Expression | undefined): string | null {
   if (!node) return null;
   if (ts.isStringLiteralLike(node)) return node.text;
-  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => `\${x}${span.literal.text}`).join("");
+  // A literal interpolation is its text (`${""}`, `${"../status"}`); anything else is `${x}`.
+  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => `${ts.isStringLiteralLike(span.expression) ? span.expression.text : "${x}"}${span.literal.text}`).join("");
   if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL") return addressOf(node.arguments?.[0]);
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
     const left = addressOf(node.left) ?? "${x}";
@@ -213,12 +242,16 @@ const pathOf = (call: ts.CallExpression): Fetched | null => {
  * share a word with the route: `${GITHUB}/repos/${o}/${r}/${id}` isn't `/:org/settings/:p`.
  */
 function bridges(surface: string, path: string, ownPath: boolean): boolean {
-  if (!surfaceMeetsPath(surface, path)) return false;
+  if (!surfaceMeetsFetched(surface, path)) return false;
   const have = path.split("/").filter(Boolean);
   if (have.length === 0) return true;
-  if (ownPath) return have.some((segment) => !segment.startsWith(":"));
+  const word = (segment: string) => !segment.startsWith(":") && segment !== "*+";
+  if (ownPath) return have.some(word);
   const want = surface.split("/").filter(Boolean);
-  return want.some((segment, i) => !/^(?::|\*)/.test(segment) && have[i] !== undefined && !have[i]!.startsWith(":") && segment.toLowerCase() === have[i]!.toLowerCase());
+  const literal = (segment: string) => !/^(?::|\*)/.test(segment);
+  // After a `*+` positions shift: any word in common, which the positional rule implies.
+  if (have.includes("*+")) return want.some((segment) => literal(segment) && have.some((h) => word(h) && segment.toLowerCase() === h.toLowerCase()));
+  return want.some((segment, i) => literal(segment) && have[i] !== undefined && !have[i]!.startsWith(":") && segment.toLowerCase() === have[i]!.toLowerCase());
 }
 
 /** Fetched paths by their segments, so a surface finds what might meet it without trying them all. */
@@ -249,14 +282,22 @@ class PathIndex<T> {
       for (const child of node.children.values()) collect(child);
     };
     const visit = (node: TrieNode<T>, at: number) => {
+      // A fetched `*+` takes one or more of the surface's segments: everything beneath it, checked whole.
+      const many = node.children.get("*+");
+      if (many && at < want.length) collect(many);
       if (at === want.length) {
         for (const entry of node.values) if (bridges(surface, entry.fetched.path, entry.fetched.own)) found!.push(entry.value);
         return;
       }
       const segment = want[at]!;
       if (segment === "*" || segment === "**") return collect(node);
+      // One or more segments, then the rest: everything beneath, which `bridges` then checks whole.
+      if (segment === "*+") {
+        for (const child of node.children.values()) collect(child);
+        return;
+      }
       if (segment.startsWith(":")) {
-        for (const child of node.children.values()) visit(child, at + 1);
+        for (const [key, child] of node.children) if (key !== "*+") visit(child, at + 1);
         return;
       }
       for (const key of new Set([normal(segment), ":id"])) {
@@ -265,6 +306,7 @@ class PathIndex<T> {
       }
     };
     visit(this.root, 0);
+    found = [...new Set(found)];
     this.memo.set(surface, found);
     return found;
   }

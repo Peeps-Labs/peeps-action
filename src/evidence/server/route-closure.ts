@@ -20,7 +20,7 @@
  */
 import path from "node:path/posix";
 import { dataRoutePage, nextEntry } from "../../reach/adapters/next";
-import { surfaceMeetsPath } from "../../reach/match";
+import { surfaceMeetsFetched } from "../../reach/match";
 import type { BuildInput, Fingerprint, ScriptIndex } from "../fingerprint/rules";
 import type { AdmissionFlag, RouteBuild, RouteClosures, RouteFlag } from "./bound-types";
 import { closureSetsOf } from "./closure-sets";
@@ -327,7 +327,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const staticRoutes: string[] = [];
   for (const { path: served, file } of input.publicFiles ?? []) {
     const id = `route:${served}`;
-    if (closures.has(id) || appPatterns.some((pattern) => surfaceMeetsPath(pattern, served))) continue;
+    if (closures.has(id) || appPatterns.some((pattern) => surfaceMeetsFetched(pattern, served))) continue;
     closures.set(id, new Set([`file:${file}`]));
     staticRoutes.push(id);
   }
@@ -375,7 +375,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const targetsOf = new Map<string, string[]>();
   const targets = (p: string) => {
     let hit = targetsOf.get(p);
-    if (!hit) targetsOf.set(p, (hit = placed.filter(([, pattern]) => surfaceMeetsPath(pattern, p)).map(([id]) => id)));
+    if (!hit) targetsOf.set(p, (hit = placed.filter(([, pattern]) => surfaceMeetsFetched(pattern, p)).map(([id]) => id)));
     return hit;
   };
   // A path no route serves (review Fable final B2): a public file or Next's own `/_next/*` is
@@ -384,7 +384,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   // when the build has it. With none, the route's dispatch is opaque rather than the target vanishing.
   const recordIds = new Set(placed.map(([id]) => id));
   const notFound = ["route:/_not-found", "route:/404", "route:/_error"].find((id) => recordIds.has(id)) ?? null;
-  const served = (p: string) => p.startsWith("/_next/") || staticRoutes.some((id) => surfaceMeetsPath(id.slice("route:".length), p));
+  const served = (p: string) => p.startsWith("/_next/") || staticRoutes.some((id) => surfaceMeetsFetched(id.slice("route:".length), p));
   const reach = (id: string, requested: string, edge: (target: string) => void) => {
     // A `/_next/data/<buildId>/<path>.json` request runs that page's data handler: a request to the page; one whose page can't be read could be any page's.
     const data = dataRoutePage(requested);
