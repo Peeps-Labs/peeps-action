@@ -122,6 +122,9 @@ test("harnessJobOf: the app start, the suite's config, every global setup and te
   const served = (webServer: unknown) => harnessJobOf(env, { ...list, config: { ...list.config, webServer } } as never, "/repo/e2e", []).webServer;
   assert.equal(served({ command: "npx next start -p 3200", url: "http://localhost:3200" }), "npx next start -p 3200");
   for (const other of [undefined, null, [{ command: "next start" }], { command: "next start", cwd: "../app" }, { url: "http://x" }]) assert.equal(served(other), null, JSON.stringify(other));
+  // Where Playwright runs that command: the config's directory, so its package scripts resolve there (review Fable final, non-blocking 1).
+  assert.equal(job.webServerDir, "/repo/e2e");
+  assert.equal(harnessJobOf(env, { ...list, config: { ...list.config, configFile: undefined } } as never, "/repo/e2e", []).webServerDir, null);
   // A --list that couldn't say every hook: the fixtures component is unreadable, never the first hook alone (review sol P1-5).
   assert.equal(harnessJobOf(env, { ...list, config: { ...list.config, globalSetups: undefined } }, "/repo/e2e", []).hooksUnreadable, true);
   // A project the JSON gave no retries for leaves retries out, never a guess.
