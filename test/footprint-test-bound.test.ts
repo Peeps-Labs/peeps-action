@@ -442,6 +442,36 @@ test("public file", async ({ page }) => { await page.goto("/robots.txt"); });`),
   assert.ok(routesOf(got.get("public file")).includes("/robots.txt"));
 });
 
+// Coordinator, after the Fable final review: a path no route serves is the not-found record's, as route-closure records it
+// (App `/_not-found`, else a Pages `/404`, else `/_error`), so the bound names a record; with none the literal path stays and
+// the server reads it as unbounded. A `/_next/data/<buildId>/<path>.json` request runs the page's data handler: the page's route.
+test("a request to a path no route serves binds the not-found record when the app has one, the literal path otherwise; a /_next/data request is its page's", () => {
+  const got = run(
+    {
+      "bench-tests/q17.spec.ts": spec(`test("api nowhere", async ({ request }) => { await request.get("/nowhere"); });
+test("data", async ({ request }) => { await request.get("/_next/data/abc123/old.json"); });
+test("data index", async ({ request }) => { await request.get("/_next/data/abc123/index.json"); });
+test("data unread", async ({ request }) => { await request.get(\`/_next/data/\${id}\`); });
+test("public file", async ({ request }) => { await request.get("/robots.txt"); });`),
+    },
+    { "pages/old.tsx": "export default function Old() { return null; }\n", "pages/index.tsx": "export default function Home() { return null; }\n", "public/robots.txt": "User-agent: *\n" },
+  );
+  assert.deepEqual(routesOf(got.get("api nowhere")), ["/_not-found", "/api/bench/test-reset"], "the App Router's not-found record");
+  assert.deepEqual(routesOf(got.get("data")), ["/api/bench/test-reset", "/old"]);
+  assert.deepEqual(routesOf(got.get("data index")), ["/", "/api/bench/test-reset"]);
+  assert.equal(causeOf(got.get("data unread")), "address", "a data request whose page can't be read");
+  assert.deepEqual(routesOf(got.get("public file")), ["/api/bench/test-reset", "/robots.txt"], "a public file is itself");
+  // Pages Router only: a 404 page with code, else _error, else the literal path (no record: the server reads it as unbounded).
+  const pagesOnly = (extra: Record<string, string>) => {
+    const tree: Record<string, string> = { ...extra, "pages/old.tsx": "export default function Old() { return null; }\n", "a.spec.ts": 'import { test } from "@playwright/test";\ntest("a", async ({ request }) => { await request.get("/nowhere"); });\n' };
+    const [result] = testBounds({ files: Object.keys(tree), read: (f) => tree[f]!, specs: ["a.spec.ts"], appRoots: [""] });
+    return result!.bound.state === "verified" ? result!.bound.routes : result!.bound;
+  };
+  assert.deepEqual(pagesOnly({ "pages/404.tsx": "export default function NF() { return null; }\n", "pages/_error.tsx": "export default function E() { return null; }\n" }), ["/404"]);
+  assert.deepEqual(pagesOnly({ "pages/_error.tsx": "export default function E() { return null; }\n" }), ["/_error"]);
+  assert.deepEqual(pagesOnly({}), ["/nowhere"]);
+});
+
 test("A5-10: fixtures through a re-export, a spec-local extend, module-level helpers, top-level hooks of a fixture module, and named hook callbacks", () => {
   const got = run({
     "bench-tests/fx-base.ts": `import { test as base } from "@playwright/test";
