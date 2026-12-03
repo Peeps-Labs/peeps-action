@@ -15,6 +15,7 @@ import { ACTION_VERSION } from "../version";
 import { encodePayload, RECORDING_CODEC_VERSION } from "./codec";
 import { referencesOf, unfactor, type Enrichment } from "./enrich-wire";
 import { closedWorld } from "./closed-world";
+import { hostsOf } from "../reach/adapters/hosts";
 import { harnessDigests, harnessEnvNames, type HarnessInput, type HarnessProject } from "./harness";
 import { runBundled } from "../reach/process";
 import type { Fingerprint } from "./fingerprint/rules";
@@ -66,6 +67,14 @@ export interface PrepareInput {
 export interface ScanExtras {
   repoRoot: string;
   suite?: { config: string | null; specs: string[]; globalSetups: string[] };
+  /** The app's own hosts (`host[:port]`): a literal request to one is a request to this app (review Fable final, non-blocking 5). */
+  ownHosts?: string[];
+}
+
+/** The hosts the job knows as the app's: the app-start's ready URL and each project's baseURL. */
+export function ownHostsOf(harness: HarnessJob | undefined): string[] {
+  if (!harness) return [];
+  return [...hostsOf([...(harness.appStart ? [harness.appStart.readyUrl] : []), ...(harness.projects ?? []).flatMap((p) => (p.use?.baseURL === undefined ? [] : [p.use.baseURL]))])];
 }
 
 /** What the job knows of its harness before the scanner reads the suite. Paths are absolute. */
@@ -73,6 +82,8 @@ export interface HarnessJob {
   appStart: { start: string; readyUrl: string } | null;
   /** Playwright's one webServer command, when its config has exactly one run in its own directory; null otherwise. */
   webServer?: string | null;
+  /** The directory Playwright runs that command in (its config's), absolute; null when unknown, so no script of it is read. */
+  webServerDir?: string | null;
   /** The names the action adds to the Playwright run's environment. */
   extraEnv: string[];
   /** The environment the tests run in, to read the bound names' values from. */
@@ -208,7 +219,7 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
       // Realpath'd as the root is: a workspace under a symlink (`/var` → `/private/var`) still reads in the repository (review Fable A2 #6).
       const rel = (file: string) => path.relative(repoRoot, realOf(file)).split(path.sep).join("/");
       const suite = input.harness ? { config: input.harness.suite.config === null ? null : rel(input.harness.suite.config), specs: input.harness.suite.specs.map(rel), globalSetups: input.harness.suite.globalSetups.map(rel) } : undefined;
-      enriched = await (input.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...(suite ? { suite } : {}) });
+      enriched = await (input.enrich ?? scannerEnrich)(nextDir, sourcePrefix, fingerprint, { repoRoot, ...(suite ? { suite } : {}), ownHosts: ownHostsOf(input.harness) });
     } catch {
       enriched = null;
     }
@@ -231,8 +242,10 @@ export async function prepareImpact(input: PrepareInput, log: (line: string) => 
     if (omitted.length > 0) log(`the harness leaves out what the --list didn't say: ${omitted.join(", ")}`);
   }
   const closures = enriched ? unfactor(enriched.closures) : null;
-  // Whether Next itself serves the app: the action's app-start, else Playwright's webServer command, through the app's package scripts (all_routes precision, v).
-  const world = closures !== null && closedWorld({ start: input.harness ? (input.harness.appStart?.start ?? input.harness.webServer ?? null) : null, scripts: packageScripts(input.appDir), admission: closures.admission });
+  // Whether Next itself serves the app: the action's app-start, run in the app's directory, else Playwright's webServer
+  // command, run in its config's; each through the package scripts of where it runs, under the job's environment (all_routes precision, v).
+  const serving = input.harness?.appStart ? { start: input.harness.appStart.start, dir: input.appDir } : input.harness?.webServer ? { start: input.harness.webServer, dir: input.harness.webServerDir ?? null } : null;
+  const world = closures !== null && closedWorld({ start: serving?.start ?? null, scripts: serving?.dir ? packageScripts(serving.dir) : null, admission: closures.admission, env: input.harness?.env ?? null });
   if (closures) log(`route evidence: ${world ? "Next itself serves the app (a closed world)" : "not proven that Next itself serves the app, so no closed world"}`);
   const projects: PreparedProject[] = [];
   for (const collect of asked) {

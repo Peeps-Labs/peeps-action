@@ -8,6 +8,9 @@ import type { ConventionFactory, Node } from "../convention";
 import type { FileFacts, Sym } from "../graph";
 import { surfaceMeetsPath } from "../match";
 import { staticChain } from "../syntax";
+import { hostsOf } from "./hosts";
+
+export { hostsOf };
 
 const CALLABLE = new Set(["fetch", "$fetch", "ofetch", "got", "ky", "axios", "superagent"]);
 const CLIENT = new Set(["axios", "ky", "got", "ofetch", "superagent", "$fetch"]);
@@ -26,12 +29,18 @@ const ROUTER_METHODS = new Set(["push", "replace", "prefetch"]);
 const NAVIGATING_ATTRIBUTES: Record<string, string> = { Link: "href", a: "href", form: "action" };
 
 /** Hosts that are this machine: a URL on one may be the app's own. */
-const LOOPBACK_HOSTS = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::[^/]*)?$/i;
-/** A literal URL on another host (`https://api.postmarkapp.com/email`): never a request to this app (I6). A computed host or base stays a path. */
-const foreignHost = (address: string): boolean => {
+const LOOPBACK_HOSTS = /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0(?:\.0\.0\.0)?|\[::1?\])(?::[^/]*)?$/i;
+/**
+ * A literal URL on another host (`https://api.postmarkapp.com/email`): never a request to this app (I6).
+ * A computed host or base stays a path, and so does one of the app's own hosts (`http://app:3000`, a
+ * container's name the job's ready URL or a project's baseURL names; review Fable final, non-blocking 5).
+ */
+export const foreignHost = (address: string, ownHosts: ReadonlySet<string> = NO_HOSTS): boolean => {
   const host = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i.exec(address)?.[1];
-  return host !== undefined && !host.includes("${x}") && !LOOPBACK_HOSTS.test(host);
+  return host !== undefined && !host.includes("${x}") && !LOOPBACK_HOSTS.test(host) && !ownHosts.has(host.toLowerCase());
 };
+const NO_HOSTS: ReadonlySet<string> = new Set();
+
 
 /** A fetched path, and whether it was written from `/` rather than after a base or a host. */
 interface Fetched {
@@ -57,10 +66,11 @@ export function requestsIn(
   file: string,
   text: string,
   importedClients: ReadonlySet<string> = new Set(),
-  /** `navigation: false` reads the code's own requests only (a test's bound follows links and redirects by its own rules, A5). */
-  options: { navigation?: boolean } = {},
+  /** `navigation: false` reads the code's own requests only (a test's bound follows links and redirects by its own rules, A5); `ownHosts`: the app's own, as `hostsOf` gives them. */
+  options: { navigation?: boolean; ownHosts?: ReadonlySet<string> } = {},
 ): { paths: string[]; navigations: string[]; opaque: boolean } {
   const navigation = options.navigation !== false;
+  const foreign = (address: string) => foreignHost(address, options.ownHosts);
   // Where the code sends the browser (or Next) apart from what it requests: the server follows them callee-ward only (orchestrator ruling 1).
   const navigations = new Set<string>();
   const paths = new Set<string>();
@@ -91,7 +101,7 @@ export function requestsIn(
       opaque = true;
       return;
     }
-    if (foreignHost(address)) return;
+    if (foreign(address)) return;
     const path = fetchedPath(address);
     if (path !== null) navigations.add(path.path);
   };
@@ -102,7 +112,7 @@ export function requestsIn(
         const client = request.direct || (request.root !== undefined && clients.has(request.root));
         const address = addressOf(node.arguments[0]);
         const path = address === null ? null : fetchedPath(address);
-        if (address !== null && foreignHost(address)) {
+        if (address !== null && foreign(address)) {
           // Another host's: no edge, and nothing unread.
         } else if (path !== null) paths.add(path.path);
         else if (client) opaque = true;
