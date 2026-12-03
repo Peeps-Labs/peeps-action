@@ -212,15 +212,22 @@ test("B6: head-injected metadata files reach their segment's layout surface; rob
     "app/robots.ts": 'import { SITE } from "../lib/site";\nexport default function robots() { return { sitemap: SITE + "/sitemap.xml" }; }\n',
     "app/sitemap.ts": "export async function generateSitemaps() { return [{ id: 0 }, { id: 1 }]; }\nexport default function sitemap({ id }: { id: number }) { return []; }\n",
     "app/products/sitemap.ts": "export default function sitemap() { return []; }\n",
+    "app/docs/sitemap.ts": "// TODO: switch to generateSitemaps once the catalog is big\nexport default function sitemap() { return []; }\n",
+    "app/static/sitemap.xml": "<urlset />\n",
   };
   const without = (file: string) => Object.fromEntries(Object.entries(tree).filter(([f]) => f !== file));
+  const renamed = (from: string, to: string): FileChange => ({ path: to, oldPath: from, status: "renamed", binary: false, hunks: [{ newStart: 1, newCount: 1, removed: [], added: [tree[from]!.split("\n")[0]!] }] });
   const deleted = (file: string): FileChange => ({ path: file, status: "deleted", binary: false, hunks: [] });
   const added = (file: string): FileChange => ({ path: file, status: "added", binary: false, hunks: [{ newStart: 1, newCount: 1, removed: [], added: [tree[file]!.split("\n")[0]!] }] });
   const binary = (file: string): FileChange => ({ path: file, status: "modified", binary: true, hunks: [] });
   bounded(run(tree, [editAt(tree, "app/robots.ts", "sitemap:")]), ["/robots.txt"]);
   bounded(run(tree, [editAt(tree, "lib/site.ts", "SITE")]), ["/", "/robots.txt"]);
-  bounded(run(tree, [editAt(tree, "app/sitemap.ts", "export default")]), ["/sitemap/*"]);
-  bounded(run(tree, [editAt(tree, "app/products/sitemap.ts", "export default")]), ["/products/sitemap.xml"]);
+  // A sitemap code file serves /sitemap.xml, or /sitemap/<id>.xml with generateSitemaps: Next decides by export names, which the
+  // reach doesn't read, so both surfaces, always (Fable re-check 3, B7: a comment naming generateSitemaps must not narrow).
+  bounded(run(tree, [editAt(tree, "app/sitemap.ts", "export default")]), ["/sitemap.xml", "/sitemap/*"]);
+  bounded(run(tree, [editAt(tree, "app/products/sitemap.ts", "export default")]), ["/products/sitemap.xml", "/products/sitemap/*"]);
+  bounded(run(tree, [editAt(tree, "app/docs/sitemap.ts", "export default")]), ["/docs/sitemap.xml", "/docs/sitemap/*"]);
+  bounded(run(tree, [lineChange("app/static/sitemap.xml", 1)]), ["/static/sitemap.xml"]);
   // Injected into every page under the root: everything, as before the metadata entries.
   global(run(tree, [editAt(tree, "app/manifest.ts", "export default")]), "global_surface");
   global(run(tree, [editAt(tree, "app/opengraph-image.tsx", "export default")]), "global_surface");
@@ -235,9 +242,13 @@ test("B6: head-injected metadata files reach their segment's layout surface; rob
   bounded(run(without("app/manifest.ts"), [deleted("app/manifest.ts")]), ["/**"]);
   bounded(run(without("app/blog/opengraph-image.tsx"), [deleted("app/blog/opengraph-image.tsx")]), ["/blog/**"]);
   bounded(run(without("app/robots.ts"), [deleted("app/robots.ts")]), ["/robots.txt"]);
-  // A deleted sitemap can't be read for generateSitemaps: neither /sitemap.xml nor /sitemap/* is safe alone, so everything, as before.
-  global(run(without("app/sitemap.ts"), [deleted("app/sitemap.ts")]), "deleted_file");
-  global(run(without("app/products/sitemap.ts"), [deleted("app/products/sitemap.ts")]), "deleted_file");
+  // A deleted or renamed sitemap takes both surfaces of its path, nothing read (Fable re-check 3, B8): the old URL is met.
+  bounded(run(without("app/sitemap.ts"), [deleted("app/sitemap.ts")]), ["/sitemap.xml", "/sitemap/*"]);
+  bounded(run(without("app/products/sitemap.ts"), [deleted("app/products/sitemap.ts")]), ["/products/sitemap.xml", "/products/sitemap/*"]);
+  const moved = { ...without("app/products/sitemap.ts"), "app/store/sitemap.ts": tree["app/products/sitemap.ts"]! };
+  bounded(run(moved, [renamed("app/products/sitemap.ts", "app/store/sitemap.ts")]), ["/products/sitemap.xml", "/products/sitemap/*", "/store/sitemap.xml", "/store/sitemap/*"]);
+  const movedImage = { ...without("app/blog/opengraph-image.tsx"), "app/blog/[slug]/opengraph-image.tsx": tree["app/blog/opengraph-image.tsx"]! };
+  bounded(run(movedImage, [renamed("app/blog/opengraph-image.tsx", "app/blog/[slug]/opengraph-image.tsx")]), ["/blog/**", "/blog/:slug/**"]);
 });
 
 test("app/ without Next isn't a Next app: a plain file in it has no entry", () => {
