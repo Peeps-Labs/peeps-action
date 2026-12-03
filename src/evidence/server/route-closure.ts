@@ -375,14 +375,29 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
     if (!hit) targetsOf.set(p, (hit = placed.filter(([, pattern]) => surfaceMeetsFetched(pattern, p)).map(([id]) => id)));
     return hit;
   };
+  // A path no route serves (review Fable final B2): a public file or Next's own `/_next/*` is
+  // served with no app code, so nothing; anything else Next answers with its not-found handler
+  // (App `/_not-found`; Pages `/404` with code, else `/_error`), so the edge goes to that record
+  // when the build has it. With none, the route's dispatch is opaque rather than the target vanishing.
+  const recordIds = new Set(placed.map(([id]) => id));
+  const notFound = ["route:/_not-found", "route:/404", "route:/_error"].find((id) => recordIds.has(id)) ?? null;
+  const served = (p: string) => p.startsWith("/_next/") || staticRoutes.some((id) => surfaceMeetsFetched(id.slice("route:".length), p));
+  const reach = (id: string, p: string, edge: (target: string) => void) => {
+    const hit = targets(p);
+    if (hit.length > 0) for (const target of hit) edge(target);
+    else if (!served(p)) {
+      if (notFound !== null) edge(notFound);
+      else opaque.add(id);
+    }
+  };
   for (const [id, closure] of closures) {
     for (const key of closure) {
       if (!key.startsWith("file:")) continue;
       const requests = requestsOf(key.slice("file:".length));
       if (!requests) continue;
       if (requests.opaque) opaque.add(id);
-      for (const p of requests.paths) for (const target of targets(p)) if (target !== id) consumers.get(target)!.add(id);
-      for (const p of requests.navigations ?? []) for (const target of targets(p)) if (target !== id) navigates.get(id)!.add(target);
+      for (const p of requests.paths) reach(id, p, (target) => target !== id && consumers.get(target)!.add(id));
+      for (const p of requests.navigations ?? []) reach(id, p, (target) => target !== id && navigates.get(id)!.add(target));
     }
   }
   const actions = json(input.read, "server/server-reference-manifest.json");

@@ -205,6 +205,32 @@ test("the v3 fingerprint says whether Next itself serves the app: the app-start,
   assert.equal(await world({ ...HARNESS, appStart: null, webServer: "next start" }), true, "the action doesn't own the app: Playwright's webServer serves it");
   assert.equal(await world({ ...HARNESS, appStart: { start: "node server.js", readyUrl: "http://localhost:3000" }, webServer: "next start" }), false, "the app-start is what serves it");
   assert.equal(await world({ ...HARNESS, appStart: null, webServer: null }), false, "nothing known");
+  // Review Fable final (non-blocking 1): a webServer script resolves in the config's directory, where Playwright runs it, never the app's.
+  const e2e = path.join(path.dirname(app), "e2e");
+  await mkdir(e2e, { recursive: true });
+  await writeFile(path.join(e2e, "package.json"), JSON.stringify({ scripts: { start: "next start" } }));
+  await writeFile(path.join(app, "package.json"), JSON.stringify({ scripts: { start: "node server.js" } }));
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "npm start", webServerDir: e2e }), true, "the config directory's start script");
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "npm start" }), false, "no directory known to read the script from");
+  assert.equal(await world({ ...HARNESS, appStart: null, webServer: "npm start", webServerDir: app }), false, "the app's own script is a custom server");
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npm start", readyUrl: "http://localhost:3000" }, webServerDir: e2e }), false, "the action's app-start runs in the app's directory");
+  // The job's environment the app inherits: a preload there wraps the start.
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npx next start -p 3200", readyUrl: "http://localhost:3200" }, env: { NODE_OPTIONS: "--require ./hook.cjs" } }), false, "a preload in the job's NODE_OPTIONS");
+  assert.equal(await world({ ...HARNESS, appStart: { start: "npx next start -p 3200", readyUrl: "http://localhost:3200" }, env: { NODE_OPTIONS: "--max-old-space-size=4096" } }), true);
+});
+
+// Review Fable final (non-blocking 5): a literal URL on the app's own host is a request to this app, so the scanner is told the hosts.
+test("the enrichment is told the app's own hosts: the app-start's ready URL and each project's baseURL, as host[:port]", async (t) => {
+  const { app, sha } = await repository(t);
+  const hosts = async (harness: import("../src/evidence/job").HarnessJob | undefined) => {
+    let seen: string[] | undefined | null = null;
+    await prepare({ appDir: app, sha, eventName: "push", leg: "e2e", collect: [{ projectId: "p1", ...collect, codecVersion: 3 }], repository: await localRepository(app), transport: transport(), fingerprint: async (d, p) => fingerprintNextDir(d, p), enrich: async (d, p, fp, extras) => ((seen = extras.ownHosts), enrichNextDir(d, p, fp, extras.repoRoot, extras.suite, undefined, extras.ownHosts)), harness, states: everyState, writer: 3 }, () => {});
+    return seen;
+  };
+  const { enrichNextDir } = await import("../src/evidence/enrich");
+  assert.deepEqual(await hosts({ ...HARNESS, appStart: { start: "next start", readyUrl: "http://app:3000/health" }, projects: [{ name: "a", use: { baseURL: "https://web.internal:8443/" } }, { name: "b", use: { baseURL: "not a url" } }, { name: "c" }] }), ["app:3000", "web.internal:8443"]);
+  assert.deepEqual(await hosts({ ...HARNESS, appStart: null }), []);
+  assert.deepEqual(await hosts(undefined), []);
 });
 
 test("a route evidence scan that throws or runs out of time still uploads today's fingerprint (review opus #1e)", async (t) => {
