@@ -45,6 +45,8 @@ export interface TestBoundInput {
   appRoots: string[];
   /** Global setup and teardown modules, repo-relative: their work is in every test's bound. */
   globalSetups?: string[];
+  /** The app's own hosts (`host[:port]`, `hostsOf`): a literal URL on one is a request to this app, not another host's (review Fable final, non-blocking 5). */
+  ownHosts?: string[];
 }
 
 export interface TestBoundResult {
@@ -71,6 +73,7 @@ const MAX_DEPTH = 6;
 const UNREAD = "\u0002";
 /** A proven origin at the head of an address. */
 const ORIGIN = "\u0001";
+const NO_HOSTS: ReadonlySet<string> = new Set();
 
 /**
  * Playwright methods that send nothing a document's closure doesn't already hold: reads,
@@ -205,11 +208,11 @@ function appAddress(node: ts.Expression | undefined, depth = 0): string | null {
  * `*+`), or null. A proven origin before the path is dropped; an unproven leading value may
  * be an origin or a path prefix, so both the bare path and `/*+` before it (review A5-2).
  */
-function appPaths(node: ts.Expression | undefined): string[] | null {
+function appPaths(node: ts.Expression | undefined, ownHosts: ReadonlySet<string> = NO_HOSTS): string[] | null {
   const address = appAddress(node);
   if (address === null) return null;
-  // A literal URL on another host is no request to this app (I6: the bench's Postmark `/email`).
-  if (foreignHost(address)) return [];
+  // A literal URL on another host is no request to this app (I6: the bench's Postmark `/email`); on one of the app's own hosts it is (review Fable final, non-blocking 5).
+  if (foreignHost(address, ownHosts)) return [];
   const proven = address.replace(/^(?:\$\{origin\})+(?=\/|$)/, "");
   const bare = proven.replace(/^(?:\$\{x\})+(?=\/)/, "");
   const one = fetchedPath(bare === "" ? "/" : bare)?.path ?? null;
@@ -243,7 +246,8 @@ function isHeadersObject(o: ts.ObjectLiteralExpression): boolean {
   return ts.isNewExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === "Headers";
 }
 
-export function appEdges(file: string, text: string): AppEdges {
+/** `ownHosts`: the app's own hosts (`hostsOf`), so a literal URL on one is this app's edge. */
+export function appEdges(file: string, text: string, ownHosts: ReadonlySet<string> = NO_HOSTS): AppEdges {
   const source = parse(file, text);
   if (!source) return UNREAD_EDGES();
   const imports = importsOf(source);
@@ -309,7 +313,7 @@ export function appEdges(file: string, text: string): AppEdges {
       out.relative.push(raw);
       return;
     }
-    const paths = appPaths(node);
+    const paths = appPaths(node, ownHosts);
     if (paths === null) out[kind === "links" ? "unresolvedLinks" : kind === "requests" ? "unresolvedRequests" : "unresolvedRedirects"] = true;
     else out[kind].push(...paths);
   };
@@ -395,7 +399,7 @@ export function appEdges(file: string, text: string): AppEdges {
   // Clients made by a factory or imported (`api.get`): the reach's own reading of requests.
   try {
     // Its own requests: links and redirects are read above.
-    const more = requestsIn(file, text);
+    const more = requestsIn(file, text, new Set(), { ownHosts });
     out.requests.push(...more.paths);
     if (more.opaque) out.unresolvedRequests = true;
   } catch {
@@ -410,8 +414,8 @@ export function appEdges(file: string, text: string): AppEdges {
  * rewrite runs its target's handler for this request, so it is a request; a relative target is
  * resolved by each route that holds the source. A navigation whose target isn't read is opaque.
  */
-export function navigationsIn(file: string, text: string): { navigations: string[]; rewrites: string[]; relative: string[]; opaque: boolean } {
-  const e = appEdges(file, text);
+export function navigationsIn(file: string, text: string, ownHosts: ReadonlySet<string> = NO_HOSTS): { navigations: string[]; rewrites: string[]; relative: string[]; opaque: boolean } {
+  const e = appEdges(file, text, ownHosts);
   const sorted = (xs: string[]) => [...new Set(xs)].sort();
   return { navigations: sorted([...e.links, ...e.redirects, ...e.revalidates]), rewrites: sorted(e.rewrites), relative: sorted(e.relative), opaque: e.unresolvedLinks || e.unresolvedRedirects };
 }
@@ -427,11 +431,12 @@ export function appGraph(input: TestBoundInput): RouteEdges[] {
     }
   };
   const edgesOf = new Map<string, AppEdges>();
+  const own = new Set(input.ownHosts ?? []);
   const moduleEdges = (file: string): AppEdges => {
     let edges = edgesOf.get(file);
     if (!edges) {
       const t = text(file);
-      edges = t === null ? UNREAD_EDGES() : appEdges(file, t);
+      edges = t === null ? UNREAD_EDGES() : appEdges(file, t, own);
       edgesOf.set(file, edges);
     }
     return edges;
