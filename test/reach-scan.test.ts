@@ -185,8 +185,9 @@ test("a component imported by two pages reaches both; a page importing a page re
 });
 
 test("a route's file not known to Next's conventions has no entry", () => {
-  const tree = { ...NEXT, "app/sitemap.ts": "export default function s() {}\n", "app/(.)photo/page.tsx": "export default function p() {}\n" };
-  global(run(tree, [lineChange("app/sitemap.ts", 1)]), "no_entry");
+  // `app/sitemap.ts` is a metadata route (`/sitemap.xml`) since Fable re-check B4; a name no convention knows still has none.
+  const tree = { ...NEXT, "app/sitemap.config.ts": "export default function s() {}\n", "app/(.)photo/page.tsx": "export default function p() {}\n" };
+  global(run(tree, [lineChange("app/sitemap.config.ts", 1)]), "no_entry");
   global(run(tree, [lineChange("app/(.)photo/page.tsx", 1)]), "no_entry");
 });
 
