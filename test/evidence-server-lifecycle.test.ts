@@ -216,6 +216,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/missing") { res.statusCode = 404; return res.end("no"); }
   if (url.pathname === "/hang") return;
+  if (url.pathname === "/slow") { await new Promise((r) => setTimeout(r, 300)); return res.end("late"); }
   if (url.pathname === "/flood") {
     const n = Number(url.searchParams.get("n"));
     for (let i = 0; i < n; i += 64) await Promise.all(Array.from({ length: Math.min(64, n - i) }, (_, j) => get("/f/" + (i + j))));
@@ -476,4 +477,38 @@ test("an upgrade (a WebSocket) is one line, with no status, ended when its socke
   assert.equal(log.state, "ok");
   assert.deepEqual(log.lines.map((l) => [l.path, l.status, l.endMs !== null]), [["/socket", null, true]]);
   assert.equal(log.inFlight, 0);
+});
+
+// A12 replay group A: a request the client gave up on, whose handler still finished, is drained; one whose handler never ends isn't.
+test("an aborted request records when its handler ended the response, if it did: the connection's close is its end, the handler's end is apart", async () => {
+  const command = await loggingCommand();
+  const base = command.readyUrl.replace("/ready", "");
+  const { coverage } = await runOnce(command, { dir: path.join(command.cwd, "cov"), preload: PRELOAD, kind: "spec", probe: true }, async () => {
+    await (await fetch(base + "/work")).text();
+    for (const p of ["/slow", "/hang"]) {
+      const abort = new AbortController();
+      const pending = fetch(base + p, { signal: abort.signal }).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 50));
+      abort.abort();
+      await pending;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+    return 0;
+  });
+  const log = coverage.requests!;
+  assert.equal(log.state, "ok", JSON.stringify(log));
+  const [work, slow, hang] = log.lines;
+  assert.equal(work!.status, 200);
+  assert.ok(typeof work!.handlerEndMs === "number" && work!.handlerEndMs <= work!.endMs!, "a finished response: its handler ended it first");
+  assert.deepEqual([slow!.path, slow!.status], ["/slow", null]);
+  assert.ok(typeof slow!.handlerEndMs === "number" && slow!.handlerEndMs >= slow!.endMs! + 100, JSON.stringify(slow));
+  assert.deepEqual([hang!.path, hang!.status, hang!.handlerEndMs], ["/hang", null, undefined]);
+});
+
+test("requestLog: a line's handler end, when present, must be a number; absent stays absent", async () => {
+  const { requestLog } = await import("../src/evidence/server/request-log");
+  const raw = (extra: object) => ({ complete: true, overflow: false, uncounted: [], inFlight: 0, lines: [{ seq: 0, method: "GET", path: "/a", forwarded: null, probe: false, startMs: 1, status: null, endMs: 2, ...extra }] });
+  assert.equal(requestLog([1], new Map([[1, raw({ handlerEndMs: 5 })]])).lines[0]!.handlerEndMs, 5);
+  assert.equal("handlerEndMs" in requestLog([1], new Map([[1, raw({})]])).lines[0]!, false);
+  assert.equal(requestLog([1], new Map([[1, raw({ handlerEndMs: "x" })]])).state, "request_log_lost");
 });

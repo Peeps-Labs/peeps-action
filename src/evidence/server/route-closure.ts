@@ -20,7 +20,7 @@
  */
 import path from "node:path/posix";
 import { dataRoutePage, nextEntry } from "../../reach/adapters/next";
-import { surfaceMeetsPath } from "../../reach/match";
+import { surfaceMeetsFetched } from "../../reach/match";
 import type { BuildInput, Fingerprint, ScriptIndex } from "../fingerprint/rules";
 import type { AdmissionFlag, RouteBuild, RouteClosures, RouteFlag } from "./bound-types";
 import { closureSetsOf } from "./closure-sets";
@@ -31,6 +31,8 @@ export interface RouteRequests {
   paths: string[];
   /** Where it navigates (a link, a form, the router, a redirect), apart from what it requests; absent is none. */
   navigations?: string[];
+  /** Literal targets relative to the page (`../y`): each route holding the source resolves them against its own path. */
+  relative?: string[];
   /** It also requests, or navigates to, an address the scanner can't read. */
   opaque: boolean;
 }
@@ -197,6 +199,18 @@ function outputPath(file: string): string | null {
   return page === "index" ? "/" : `/${page}`;
 }
 
+/** A relative target against a route's path, as a browser resolves it: `../y` from `/a/b` is `/y`; query and fragment dropped. */
+export function resolveRelative(base: string, relative: string): string {
+  const target = relative.split(/[?#]/)[0]!;
+  const segments = base.split("/").filter(Boolean).slice(0, -1);
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") segments.pop();
+    else segments.push(part);
+  }
+  return `/${segments.join("/")}`;
+}
+
 export function routeClosures(input: RouteBuildInput): RouteClosures {
   const admitted = new Set<AdmissionFlag>();
   const unreadable = () => admitted.add("manifests_unreadable");
@@ -327,7 +341,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const staticRoutes: string[] = [];
   for (const { path: served, file } of input.publicFiles ?? []) {
     const id = `route:${served}`;
-    if (closures.has(id) || appPatterns.some((pattern) => surfaceMeetsPath(pattern, served))) continue;
+    if (closures.has(id) || appPatterns.some((pattern) => surfaceMeetsFetched(pattern, served))) continue;
     closures.set(id, new Set([`file:${file}`]));
     staticRoutes.push(id);
   }
@@ -372,10 +386,11 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   const opaque = new Set<string>();
   const requestsOf = (source: string) => input.requestsFor?.(source, serverSources.has(source)) ?? input.requests?.get(source);
   const placed = [...new Map(routes.filter((e) => e.pattern !== null).map((e) => [e.id, e.pattern!])).entries()];
+  const patternOfId = new Map(placed);
   const targetsOf = new Map<string, string[]>();
   const targets = (p: string) => {
     let hit = targetsOf.get(p);
-    if (!hit) targetsOf.set(p, (hit = placed.filter(([, pattern]) => surfaceMeetsPath(pattern, p)).map(([id]) => id)));
+    if (!hit) targetsOf.set(p, (hit = placed.filter(([, pattern]) => surfaceMeetsFetched(pattern, p)).map(([id]) => id)));
     return hit;
   };
   // A path no route serves (review Fable final B2): a public file or Next's own `/_next/*` is
@@ -384,7 +399,7 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
   // when the build has it. With none, the route's dispatch is opaque rather than the target vanishing.
   const recordIds = new Set(placed.map(([id]) => id));
   const notFound = ["route:/_not-found", "route:/404", "route:/_error"].find((id) => recordIds.has(id)) ?? null;
-  const served = (p: string) => p.startsWith("/_next/") || staticRoutes.some((id) => surfaceMeetsPath(id.slice("route:".length), p));
+  const served = (p: string) => p.startsWith("/_next/") || staticRoutes.some((id) => surfaceMeetsFetched(id.slice("route:".length), p));
   const reach = (id: string, requested: string, edge: (target: string) => void) => {
     // A `/_next/data/<buildId>/<path>.json` request runs that page's data handler: a request to the page; one whose page can't be read could be any page's.
     const data = dataRoutePage(requested);
@@ -407,6 +422,12 @@ export function routeClosures(input: RouteBuildInput): RouteClosures {
       if (requests.opaque) opaque.add(id);
       for (const p of requests.paths) reach(id, p, (target) => target !== id && consumers.get(target)!.add(id));
       for (const p of requests.navigations ?? []) reach(id, p, (target) => target !== id && navigates.get(id)!.add(target));
+      if ((requests.relative ?? []).length > 0) {
+        const base = patternOfId.get(id);
+        // A route with no path of its own can't resolve a relative target: it could be any.
+        if (base === undefined) opaque.add(id);
+        else for (const relative of requests.relative ?? []) reach(id, resolveRelative(base, relative), (target) => target !== id && navigates.get(id)!.add(target));
+      }
     }
   }
   const actions = json(input.read, "server/server-reference-manifest.json");

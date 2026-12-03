@@ -1114,3 +1114,32 @@ test("too many surfaces is global", () => {
   for (let i = 0; i < 2001; i++) tree[`app/p${i}/page.tsx`] = 'import { x } from "../../lib/x";\nexport default function P() { return x(); }\n';
   global(run(tree, [lineChange("lib/x.ts", 1)]), "too_many_surfaces");
 });
+
+// ---------------------------------------------------------------------------
+// PQA-3201 A3: an interpolated segment folds to *+, which only widens
+// ---------------------------------------------------------------------------
+
+test("a fetch of /c/${c.id} reaches a two-segment route, which the old one-segment :id fold missed", () => {
+  const tree = {
+    ...NEXT,
+    "app/c/timing/fleet-status/page.tsx": "export default function P() {}\n",
+    "app/c/[id]/page.tsx": "export default function P() {}\n",
+    "app/sweep/page.tsx": "export default async function P() { return Promise.all(CHALLENGES.map((c) => fetch(`/c/${c.id}`))); }\n",
+  };
+  bounded(run(tree, [lineChange("app/c/timing/fleet-status/page.tsx", 1)]), ["/c/timing/fleet-status", "/sweep"]);
+  bounded(run(tree, [lineChange("app/c/[id]/page.tsx", 1)]), ["/c/:id", "/sweep"]);
+});
+
+test("a literal interpolation is inlined, not folded: /c/${\"\"} is /c and /c/${\"../status\"} is /status", () => {
+  const tree = {
+    ...NEXT,
+    "app/c/[id]/page.tsx": "export default function P() {}\n",
+    "app/c/page.tsx": "export default function P() {}\n",
+    "app/status/page.tsx": "export default function P() {}\n",
+    "app/empty/page.tsx": 'export default async function P() { return fetch(`/c/${""}`); }\n',
+    "app/up/page.tsx": 'export default async function P() { return fetch(`/c/${"../status"}`); }\n',
+  };
+  bounded(run(tree, [lineChange("app/c/[id]/page.tsx", 1)]), ["/c/:id"]);
+  bounded(run(tree, [lineChange("app/c/page.tsx", 1)]), ["/c", "/empty"]);
+  bounded(run(tree, [lineChange("app/status/page.tsx", 1)]), ["/status", "/up"]);
+});
