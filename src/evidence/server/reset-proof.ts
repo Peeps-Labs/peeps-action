@@ -50,7 +50,14 @@ export function ancestorsOf(root: ts.Node, target: ts.Node): ts.Node[] {
   return at === target ? path : [];
 }
 
-export type ResetShape = { prefix: string; keys: "symbol" | "any" } | { notTotal: string };
+/**
+ * `over`: which keys the loop visits (`Object.getOwnPropertySymbols` only Symbols, `Object.keys` only strings,
+ * `Reflect.ownKeys` both); `named`: the form the key's name takes (`Symbol.keyFor`/`.description` a Symbol's,
+ * `String()` a string's), null with no name read. Both must fit every fill's key kind (`store-reach.ts`, Fable B3/B5):
+ * a Symbol loop visits no string slot, `String(sym)` is `"Symbol(…)"` and starts with no prefix, `Symbol.keyFor` of a
+ * string throws and `.description` of one is undefined.
+ */
+export type ResetShape = { prefix: string; over: "symbols" | "strings" | "all"; named: "symbol" | "string" | null } | { notTotal: string };
 
 /**
  * Whether a registry function is the total reset's shape, and its prefix filter ("" for none):
@@ -81,33 +88,35 @@ export function resetShape(source: ts.SourceFile, fn: ts.FunctionLikeDeclaration
   const over = unwrap(loop.expression);
   if (!ts.isCallExpression(over) || over.arguments.length !== 1 || !isIdent(unwrap(over.arguments[0]!), slots)) return { notTotal: `it iterates something other than the registry's own keys: ${short(source, over)}` };
   const callee = over.expression.getText(source);
-  const keys = callee === "Object.getOwnPropertySymbols" || callee === "Reflect.ownKeys" ? "symbol" : callee === "Object.keys" || callee === "Object.getOwnPropertyNames" ? "any" : null;
-  if (keys === null) return { notTotal: `it iterates the registry with ${callee}, which Peeps doesn't read` };
-  if (callee === "Reflect.ownKeys") void 0;
+  const visits = callee === "Reflect.ownKeys" ? "all" : callee === "Object.getOwnPropertySymbols" ? "symbols" : callee === "Object.keys" || callee === "Object.getOwnPropertyNames" ? "strings" : null;
+  if (visits === null) return { notTotal: `it iterates the registry with ${callee}, which Peeps doesn't read` };
   // The loop's body: [const name = Symbol.keyFor(k)] [if (!name?.startsWith(PREFIX)) continue;] delete slots[k]; [out.push(...)]
   const statements = ts.isBlock(loop.statement) ? [...loop.statement.statements] : [loop.statement];
   let i = 0;
   let named: string | null = null;
+  let form: "symbol" | "string" | null = null;
   const first = statements[i];
   if (first && ts.isVariableStatement(first) && first.declarationList.declarations.length === 1) {
     const d = first.declarationList.declarations[0]!;
     const value = d.initializer && unwrap(d.initializer);
-    if (ts.isIdentifier(d.name) && value && keyName(value, key, keys)) {
+    const read = value ? keyName(value, key) : null;
+    if (ts.isIdentifier(d.name) && read !== null) {
       named = d.name.text;
+      form = read;
       i++;
-    } else if (ts.isIdentifier(d.name) && value && keyName(value, key, keys === "symbol" ? "any" : "symbol")) {
-      return { notTotal: `its key's name doesn't fit its keys: ${short(source, first)}` };
     }
   }
   let prefix = "";
   const filter = statements[i];
   if (filter && ts.isIfStatement(filter)) {
     // The names that aren't the module's constant here: the reset's own parameters, its key and the key's name.
-    const shadowing = new Set([...fn.parameters.flatMap((p) => (ts.isIdentifier(p.name) ? [p.name.text] : [])), key, ...(named === null ? [] : [named])]);
-    const p = prefixFilter(filter, key, named, keys, strings, shadowing);
+    // Every name a parameter binds, destructured ones included (`{ PREFIX }`, `[PREFIX]`, `{ scope: PREFIX }`; Fable re-check B5).
+    const shadowing = new Set([...fn.parameters.flatMap((p) => boundNames(p.name)), key, ...(named === null ? [] : [named])]);
+    const p = prefixFilter(filter, key, named, strings, shadowing);
     if (p === null) return { notTotal: `it drops its slots only on a condition: ${short(source, filter)}` };
-    if (typeof p === "object") return { notTotal: p.notTotal };
-    prefix = p;
+    if ("notTotal" in p) return { notTotal: p.notTotal };
+    prefix = p.prefix;
+    form ??= p.form;
     i++;
   }
   const drop = statements[i];
@@ -119,24 +128,30 @@ export function resetShape(source: ts.SourceFile, fn: ts.FunctionLikeDeclaration
     if (ts.isExpressionStatement(rest) && pushesLocal(unwrap(rest.expression), locals)) continue;
     return { notTotal: `its loop does more than drop: ${short(source, rest)}` };
   }
-  return { prefix, keys };
+  return { prefix, over: visits, named: form };
 }
 
-/** The key's name, in the form that fits its keys: `Symbol.keyFor(k)` or `k.description` over Symbol keys, `String(k)` over string keys. */
-function keyName(value: ts.Expression, key: string, keys: "symbol" | "any"): boolean {
+/** The names a binding declares: an identifier, or every leaf of an object or array pattern. */
+function boundNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((element) => (ts.isBindingElement(element) ? boundNames(element.name) : []));
+}
+
+/** The key's name and its form: `Symbol.keyFor(k)` or `k.description` name a Symbol, `String(k)` a string; null for anything else. */
+function keyName(value: ts.Expression, key: string): "symbol" | "string" | null {
   if (ts.isCallExpression(value) && value.arguments.length === 1 && isIdent(unwrap(value.arguments[0]!), key)) {
     const callee = value.expression;
-    if (keys === "symbol") return ts.isPropertyAccessExpression(callee) && isIdent(callee.expression, "Symbol") && callee.name.text === "keyFor";
-    return isIdent(callee, "String");
+    if (ts.isPropertyAccessExpression(callee) && isIdent(callee.expression, "Symbol") && callee.name.text === "keyFor") return "symbol";
+    return isIdent(callee, "String") ? "string" : null;
   }
-  return keys === "symbol" && ts.isPropertyAccessExpression(value) && isIdent(unwrap(value.expression), key) && value.name.text === "description";
+  return ts.isPropertyAccessExpression(value) && isIdent(unwrap(value.expression), key) && value.name.text === "description" ? "symbol" : null;
 }
 
 /**
  * `if (!X?.startsWith(PREFIX)) continue;` where X is the key's name: the prefix, null for any other
  * condition, or why the prefix can't be read (`PREFIX` shadowed by a parameter or the loop's own names).
  */
-function prefixFilter(filter: ts.IfStatement, key: string, named: string | null, keys: "symbol" | "any", strings: ReadonlyMap<string, string>, shadowing: ReadonlySet<string>): string | { notTotal: string } | null {
+function prefixFilter(filter: ts.IfStatement, key: string, named: string | null, strings: ReadonlyMap<string, string>, shadowing: ReadonlySet<string>): { prefix: string; form: "symbol" | "string" | null } | { notTotal: string } | null {
   if (filter.elseStatement) return null;
   const then = ts.isBlock(filter.thenStatement) && filter.thenStatement.statements.length === 1 ? filter.thenStatement.statements[0]! : filter.thenStatement;
   if (!ts.isContinueStatement(then) || then.label) return null;
@@ -145,12 +160,14 @@ function prefixFilter(filter: ts.IfStatement, key: string, named: string | null,
   const call = unwrap(test.operand);
   if (!ts.isCallExpression(call) || call.arguments.length !== 1 || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "startsWith") return null;
   const subject = unwrap(call.expression.expression);
-  if (!((named !== null && isIdent(subject, named)) || keyName(subject, key, keys))) return null;
+  const form = named !== null && isIdent(subject, named) ? null : keyName(subject, key);
+  if (!((named !== null && isIdent(subject, named)) || form !== null)) return null;
   const arg = unwrap(call.arguments[0]!);
-  if (ts.isStringLiteralLike(arg)) return arg.text;
+  if (ts.isStringLiteralLike(arg)) return { prefix: arg.text, form };
   if (ts.isIdentifier(arg)) {
     if (shadowing.has(arg.text)) return { notTotal: `its prefix ${arg.text} is a parameter or a local of the reset, not the module's constant` };
-    return strings.get(arg.text) ?? null;
+    const prefix = strings.get(arg.text);
+    return prefix === undefined ? null : { prefix, form };
   }
   return null;
 }
