@@ -52,7 +52,7 @@ export const next: ConventionFactory = ({ files, read }) => {
     refusal: () => (moved ? "next_config_routing" : null),
     isGlobalFile: (file) => CONFIG.test(path.basename(file)) || belowRoots(file, roots).some((rest) => ROOT_LAYOUT.test(rest) || ROOT_FILE.test(rest)),
     isGlobalSymbol: (file) => belowRoots(file, roots).some((rest) => INSTRUMENTATION.test(rest)),
-    fileSurface: (file) => reachSurface(file, roots, read),
+    fileSurface: (file) => reachSurface(file, roots),
     ownsFile: (file) =>
       belowRoots(file, roots).some((rest) => /^(?:src\/)?(?:app|pages)\//.test(rest)) ||
       roots.some((root) => root !== "" && file.startsWith(`${root}/`) && !/(?:^|\/)(?:README|CHANGELOG|LICENSE)[^/]*$/i.test(file)),
@@ -121,13 +121,14 @@ const HEAD_INJECTED = /^(?:(?:icon|apple-icon|opengraph-image|twitter-image)\d*\
 const SITEMAP_CODE = /^sitemap\.[cm]?[jt]sx?$/;
 
 /**
- * What a file serves on the reach path (Fable re-check 2, B6): the metadata Next injects into every page's <head>
- * under its segment (`icon`, `apple-icon`, `opengraph-image`, `twitter-image`, `manifest`, `favicon.ico`) is that
- * segment's layout surface (`/**` at the root: everything, as a layout), never its own URL, since a change rewrites
- * every page beneath; a sitemap with `generateSitemaps` serves `/sitemap/<id>.xml`, so `/sitemap/*`; one that can't
- * be read (deleted) has no surface, as before. Everything else is `nextEntry`'s (robots, a plain sitemap, pages, routes).
+ * What a file serves on the reach path (Fable re-check 2, B6; re-check 3, B7/B8), by its path alone, present or
+ * gone: the metadata Next injects into every page's <head> under its segment (`icon`, `apple-icon`,
+ * `opengraph-image`, `twitter-image`, `manifest`, `favicon.ico`) is that segment's layout surface (`/**` at the root:
+ * everything, as a layout), never its own URL, since a change rewrites every page beneath; a sitemap code file serves
+ * `/sitemap.xml`, or `/sitemap/<id>.xml` when it exports `generateSitemaps`, which Next decides by export names the
+ * reach doesn't read, so both surfaces, always. Everything else is `nextEntry`'s (robots, a static sitemap.xml, pages, routes).
  */
-export function reachSurface(file: string, roots: string[], read: (file: string) => string): string | null {
+export function reachSurface(file: string, roots: string[]): string | string[] | null {
   for (const rest of belowRoots(file, roots)) {
     for (const dir of ["app/", "src/app/"]) {
       if (!rest.startsWith(dir)) continue;
@@ -136,15 +137,7 @@ export function reachSurface(file: string, roots: string[], read: (file: string)
       const segments = routeSegments(parts);
       if (segments === null) return null;
       if (HEAD_INJECTED.test(name) && metadataEntry(name) !== null) return join([...segments, "**"]);
-      if (SITEMAP_CODE.test(name)) {
-        let text: string;
-        try {
-          text = read(file);
-        } catch {
-          return null;
-        }
-        return /\bgenerateSitemaps\b/.test(text) ? join([...segments, "sitemap", "*"]) : join([...segments, "sitemap.xml"]);
-      }
+      if (SITEMAP_CODE.test(name)) return [join([...segments, "sitemap.xml"]), join([...segments, "sitemap", "*"])];
     }
   }
   return nextEntry(file, roots);
