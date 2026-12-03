@@ -19,7 +19,7 @@ type Input =
   | { kind: "testSources"; root: string; specs: string[]; globalSetups: string[]; deadlineMs: number }
   | { kind: "fingerprint"; root: string; nextDir: string; sourcePrefix: string }
   /** PQA-3201 A4: what each test can observe (A5, A6), and every route, for attribution. */
-  | { kind: "testBounds"; root: string; specs: string[]; appRoots: string[]; files?: string[]; globalSetups?: string[]; config?: string; hooksUnread?: boolean }
+  | { kind: "testBounds"; root: string; specs: string[]; appRoots: string[]; files?: string[]; globalSetups?: string[]; config?: string; hooksUnread?: boolean; ownHosts?: string[] }
   | {
       /** PQA-3201 A2: the v3 enrichment, in its own process after the fingerprint (`evidence/enrich.ts`). */
       kind: "enrich";
@@ -30,6 +30,8 @@ type Input =
       /** The fingerprint already taken, as the action wrote it. */
       fingerprintFile: string;
       suite?: { config: string | null; specs: string[]; globalSetups: string[] };
+      /** The app's own hosts (`host[:port]`): a literal request to one is this app's (review Fable final, non-blocking 5). */
+      ownHosts?: string[];
     };
 
 const SKIPPED = new Set(["node_modules", ".git", ".next", ".nuxt", ".turbo", ".cache", "dist", "build", "out", "coverage"]);
@@ -54,11 +56,11 @@ if (input.kind === "fingerprint") {
 } else if (input.kind === "enrich") {
   const fingerprint = fromWire(JSON.parse(readFileSync(input.fingerprintFile, "utf8")) as WireFingerprint);
   const repoRoot = input.repoRoot;
-  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}))));
+  process.stdout.write(JSON.stringify(enrichNextDir(input.nextDir, input.sourcePrefix, fingerprint, repoRoot, input.suite, () => listFiles(repoRoot, () => {}), input.ownHosts)));
 } else if (input.kind === "testBounds") {
   // The tracked tree only: an untracked file the run left behind is no part of what was tested.
   const files = input.files ?? listFiles(input.root, () => {});
-  process.stdout.write(JSON.stringify(testBoundsWithRoutes({ files, read, specs: input.specs, appRoots: input.appRoots, globalSetups: input.globalSetups, config: input.config, hooksUnread: input.hooksUnread })));
+  process.stdout.write(JSON.stringify(testBoundsWithRoutes({ files, read, specs: input.specs, appRoots: input.appRoots, globalSetups: input.globalSetups, config: input.config, hooksUnread: input.hooksUnread, ownHosts: input.ownHosts })));
 } else if (input.kind === "testSources") {
   const started = Date.now();
   const tick = () => {

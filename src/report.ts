@@ -36,6 +36,7 @@ import type { FootprintsV3Input } from "./evidence/recording";
 import type { TestBound } from "./evidence/server/bound-types";
 import type { TestBoundResult } from "./footprint/test-bound";
 import { runBundled } from "./reach/process";
+import { hostsOf } from "./reach/adapters/hosts";
 import { coverageConflictIn } from "./evidence/browser/conflict";
 import { membersOf, type AttemptRecord, type ContextMarker, type ServerEvidence } from "./evidence/members";
 import { collectTables } from "./evidence/pg/collector";
@@ -135,6 +136,7 @@ export function harnessJobOf(env: RunnerEnv, list: PlaywrightList, rootDirAbs: s
   return {
     appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
     webServer: singleWebServer(list.config.webServer),
+    webServerDir: list.config.configFile ? path.dirname(abs(list.config.configFile)) : null,
     extraEnv: [],
     env: { ...process.env, CI: "1" },
     // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
@@ -500,6 +502,7 @@ export function boundsRequestOf(env: RunnerEnv, specFiles: string[], list: Playw
   const rel = (file: string) => path.relative(env.workspace, file).split(path.sep).join("/");
   const appRoot = rel(env.workingDirectory);
   const hooks = [...(list.config.globalSetups ?? []), ...(list.config.globalTeardowns ?? [])];
+  const ownHosts = [...hostsOf([...(env.app ? [env.app.readyUrl] : []), ...(list.config.projects ?? []).flatMap((p) => (p.use?.baseURL === undefined ? [] : [p.use.baseURL]))])];
   return {
     kind: "testBounds" as const,
     root: env.workspace,
@@ -510,6 +513,8 @@ export function boundsRequestOf(env: RunnerEnv, specFiles: string[], list: Playw
     // Hooks the --list couldn't list while the config names one: what they do is unknown.
     ...(list.config.globalSetups === undefined && (list.config.globalSetup || list.config.globalTeardown) ? { hooksUnread: true } : {}),
     ...(list.config.configFile ? { config: rel(list.config.configFile) } : {}),
+    // The app's own hosts (the ready URL, a project's baseURL): a literal URL on one is this app's edge (review Fable final, non-blocking 5).
+    ...(ownHosts.length > 0 ? { ownHosts } : {}),
   };
 }
 
