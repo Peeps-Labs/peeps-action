@@ -95,6 +95,32 @@ export function nextEntry(file: string, roots: string[]): string | null {
   return null;
 }
 
+/**
+ * The App Router's metadata conventions (Fable re-check B4), each at the URL Next serves it, as the
+ * build's `app-paths-manifest` keys it (`/robots.txt/route`, `/icon.png/route`, `/opengraph-image/route`):
+ * a generated `robots.ts`, `sitemap.ts` or `manifest.ts` gets its file's extension; a generated image
+ * route is the bare name; a static file keeps its own name. `generateSitemaps` entries (`/sitemap/0.xml`)
+ * are not read here: a request to one keeps its literal path.
+ */
+const METADATA_GENERATED: Record<string, string> = { robots: "robots.txt", sitemap: "sitemap.xml", manifest: "manifest.webmanifest" };
+const METADATA_IMAGE = /^(?:icon|apple-icon|opengraph-image|twitter-image)\d*$/;
+const METADATA_STATIC = /^(?:robots\.txt|sitemap\.xml|manifest\.(?:json|webmanifest)|favicon\.ico|(?:icon|apple-icon|opengraph-image|twitter-image)\d*\.(?:ico|jpe?g|png|svg|gif|webp))$/;
+
+/** The URL segment a metadata file is served at, or null when the name is no metadata convention. */
+function metadataEntry(name: string): string | null {
+  if (METADATA_STATIC.test(name)) return name;
+  const code = /^([a-z-]+\d*)\.[cm]?[jt]sx?$/.exec(name);
+  if (!code) return null;
+  const stem = code[1]!;
+  if (Object.hasOwn(METADATA_GENERATED, stem)) return METADATA_GENERATED[stem]!;
+  return METADATA_IMAGE.test(stem) ? stem : null;
+}
+
+/** Whether a file name is an App Router metadata convention (`isMetadataFile("robots.ts")`). */
+export function isMetadataFile(name: string): boolean {
+  return metadataEntry(name) !== null;
+}
+
 function appEntry(rest: string): string | null {
   const parts = rest.split("/");
   const name = parts.pop()!;
@@ -102,6 +128,8 @@ function appEntry(rest: string): string | null {
   if (segments === null) return null;
   if (PAGE.test(name) || ROUTE.test(name)) return join(segments);
   if (BENEATH.test(name)) return join([...segments, "**"]);
+  const metadata = metadataEntry(name);
+  if (metadata !== null) return join([...segments, metadata]);
   return null;
 }
 
