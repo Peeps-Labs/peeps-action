@@ -253,5 +253,12 @@ test("the reset's answer is blind on the bench: its status asserted, its cleared
   assert.equal(resetAnswerBlind(fx(`for (let i = 0; i < 3; i++) { const res = await request.post("${RESET}"); expect(res.status()).toBe(200); }`)), false, "a loop");
   assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const other = { description: "" }; const { cleared } = await res.json(); other.description = cleared.join();`)), false, "a description of no pushed annotation");
   assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); await use2(res);`)), false, "passed on");
+  // Review Fable final (non-blocking 3): a call between the value and the description can reach a verdict; text formatting of the value can't.
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); testInfo.annotations.push({ type: "fresh", description: assertClean(cleared) }); function assertClean(n: string[]) { expect(n).toEqual([]); return String(n); }`)), false, "a call in the description");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); testInfo.annotations.push({ type: "fresh", description: \`\${expect(cleared).toEqual([])}\` });`)), false, "an assertion inside the description's template");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); mark.description = cleared.map(check).join();`)), false, "a callback over the value");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); mark.description = tag\`\${cleared}\`;`)), false, "a tagged template");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); mark.description = cleared.length ? \`cleared \${cleared.join(", ")}\` : "nothing to clear";`)), true, "the bench's own: text of the value");
+  assert.equal(resetAnswerBlind(fx(`const res = await request.post("${RESET}"); const { cleared } = await res.json(); mark.description = String(cleared.length) + cleared.toString() + cleared.slice(0, 3).join();`)), true, "text formatting only");
   assert.equal(resetAnswerBlind({ file: "f.ts", text: `export const test = base;\n` }), false, "no reset");
 });
