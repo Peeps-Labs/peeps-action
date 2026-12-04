@@ -558,8 +558,12 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   // For the repository's own text (file contents, grep lines, diffs, paths):
   // a short secret that is a common word (`test`, `admin`) would blank out
   // the code the agent edits, and a rewrite would save the marker into it.
-  // A secret a test prints still reaches only `redact`'s results.
-  let redactSource = makeRedactor(process.env, longSecrets(secrets));
+  // Built from the job's environment as it was before Peeps' variables were
+  // set, so a non-secret one (a URL, an email the specs also hold) doesn't
+  // mask the code either. What the tests write, which git ignores
+  // (`test-results/`, reports), is read with `redact` like their output.
+  const sourceEnv = { ...process.env };
+  let redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
 
   // The Peeps environment, known only once the session has attached. Handed to
   // each test process and never written to `process.env`: the redactor masks
@@ -586,6 +590,28 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       ...options,
     });
 
+  /**
+   * The redactor for a workspace file: `redact` for what git ignores (test
+   * output, reports) or when git can't say, `redactSource` for the rest.
+   * Asks git once per call; `--directory` lists an ignored folder as one
+   * entry instead of every file in it.
+   */
+  const fileRedactor = async (): Promise<(rel: string) => (text: string) => string> => {
+    let entries: string[];
+    try {
+      const { stdout } = await runGit(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { maxBuffer: 8 * 1024 * 1024 });
+      entries = stdout.split("\0").filter(Boolean);
+    } catch {
+      return () => redact;
+    }
+    const files = new Set(entries.filter((e) => !e.endsWith("/")));
+    const dirs = entries.filter((e) => e.endsWith("/"));
+    return (rel) => {
+      const r = path.posix.normalize(rel.split(path.sep).join("/")).replace(/^\.\//, "");
+      return files.has(r) || dirs.some((d) => r.startsWith(d)) ? redact : redactSource;
+    };
+  };
+
   // The commit under test, read before any tool can move HEAD:
   // `git_commit_push` commits before it pushes (and keeps the commit when the
   // push fails), so HEAD alone would let a heal's own commit vouch for a
@@ -601,7 +627,8 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       const info = await stat(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      return { path: str(args, "path"), content: redactSource(await readFile(abs, "utf8")) };
+      const redactFor = (await fileRedactor())(path.relative(workspace, abs));
+      return { path: str(args, "path"), content: redactFor(await readFile(abs, "utf8")) };
     },
 
     async list_files(args) {
@@ -646,6 +673,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       }
       const matches: Array<{ path: string; line: number; text: string }> = [];
       const listed = (await handlers.list_files!({ path: str(args, "path", false) || "." })) as { files: string[] };
+      const redactorOf = await fileRedactor();
       for (const rel of listed.files) {
         if (matches.length >= MAX_GREP_MATCHES) break;
         if (!GREP_FILE.test(rel)) continue;
@@ -660,7 +688,10 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
         }
         const lines = text.split("\n");
         for (let i = 0; i < lines.length && matches.length < MAX_GREP_MATCHES; i++) {
-          if (pattern.test(lines[i]!)) matches.push({ path: redactSource(rel), line: i + 1, text: redactSource(lines[i]!.slice(0, 300)) });
+          if (pattern.test(lines[i]!)) {
+            const redactFor = redactorOf(rel);
+            matches.push({ path: redactFor(rel), line: i + 1, text: redactFor(lines[i]!.slice(0, 300)) });
+          }
         }
       }
       return { matches, truncated: matches.length >= MAX_GREP_MATCHES };
@@ -681,9 +712,12 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
     async apply_patch(args) {
       // A unified diff applied with git so hunks, renames and new files all work.
       const patch = str(args, "patch");
-      if (patch.split("\n").some((l) => l.startsWith("+") && !l.startsWith("+++") && l.includes(REDACTED))) {
-        throw new ToolError(MASKED_WRITE);
-      }
+      // As write_file: refused only when the patch adds more markers than it
+      // removes, so a line that already held one can still be edited.
+      const lines = patch.split("\n");
+      const markers = (sign: string, header: string) =>
+        lines.filter((l) => l.startsWith(sign) && !l.startsWith(header)).reduce((n, l) => n + count(l, REDACTED), 0);
+      if (markers("+", "+++") > markers("-", "---")) throw new ToolError(MASKED_WRITE);
       const dir = await mkdtemp(path.join(tmpdir(), "peeps-patch-"));
       const file = path.join(dir, "change.patch");
       // A model's diff often ends without a newline, which git calls corrupt.
@@ -1080,7 +1114,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
     addSecrets: (values) => {
       secrets = [...secrets, ...values];
       redact = makeRedactor(process.env, secrets);
-      redactSource = makeRedactor(process.env, longSecrets(secrets));
+      redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
     },
   };
 }

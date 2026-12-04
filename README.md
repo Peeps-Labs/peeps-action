@@ -571,13 +571,14 @@ placeholder. An agent session (a heal or a new test) gets variables for the
 tests `run_tests` runs: those of the environment Peeps runs it in, or, when
 Peeps names none (a heal of a run your workflow started), those of your
 workflow's `peeps-environment`, as that run got. Each value is masked in the
-job log. In what the tests print back to Peeps' agent, a password or API key
-of 3 characters or more is masked whatever its name (one under 8 only as a
-word of its own, not inside a word, a path or a host name); in your
-repository's own files, diffs and search results only one of 8 or more is, so
-a password that is a common word doesn't hide your code. Other values are
-masked the way the job masks its own environment (8 characters or more). The
-agent can't write the mask into a file. The run that checks a fix gets them
+job log. In what the tests print back to Peeps' agent (their output, and files
+git ignores such as `test-results/`), a password or API key of 3 characters or
+more is masked whatever its name (one under 8 only as a word of its own, not
+inside a word, a path or a host name), and other values the way the job masks
+its own environment (8 characters or more). In your repository's own files,
+diffs and search results only a password or API key of 8 or more is, so a
+password that is a common word, or a URL your specs also hold, doesn't hide
+your code. The agent can't write the mask into a file. The run that checks a fix gets them
 too.
 
 ## Modes

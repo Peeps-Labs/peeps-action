@@ -6900,12 +6900,28 @@ function createToolServer(env, deps = {}) {
   const workspace = env.workspace;
   let secrets = [];
   let redact = makeRedactor(process.env, secrets);
-  let redactSource = makeRedactor(process.env, longSecrets(secrets));
+  const sourceEnv = { ...process.env };
+  let redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
   let testEnv = {};
   const runGit = (args, options = {}) => execFileAsync3("git", ["-c", `safe.directory=${workspace}`, ...args], {
     cwd: workspace,
     ...options
   });
+  const fileRedactor = async () => {
+    let entries;
+    try {
+      const { stdout } = await runGit(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { maxBuffer: 8 * 1024 * 1024 });
+      entries = stdout.split("\0").filter(Boolean);
+    } catch {
+      return () => redact;
+    }
+    const files = new Set(entries.filter((e) => !e.endsWith("/")));
+    const dirs = entries.filter((e) => e.endsWith("/"));
+    return (rel) => {
+      const r = import_node_path24.default.posix.normalize(rel.split(import_node_path24.default.sep).join("/")).replace(/^\.\//, "");
+      return files.has(r) || dirs.some((d) => r.startsWith(d)) ? redact : redactSource;
+    };
+  };
   const commitUnderTest = runGit(["rev-parse", "HEAD"]).then(
     (r) => r.stdout.trim() || null,
     () => null
@@ -6916,7 +6932,8 @@ function createToolServer(env, deps = {}) {
       const info = await (0, import_promises15.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      return { path: str2(args, "path"), content: redactSource(await (0, import_promises15.readFile)(abs, "utf8")) };
+      const redactFor = (await fileRedactor())(import_node_path24.default.relative(workspace, abs));
+      return { path: str2(args, "path"), content: redactFor(await (0, import_promises15.readFile)(abs, "utf8")) };
     },
     async list_files(args) {
       const dir = jail(workspace, str2(args, "path", false) || ".");
@@ -6955,6 +6972,7 @@ function createToolServer(env, deps = {}) {
       }
       const matches = [];
       const listed = await handlers.list_files({ path: str2(args, "path", false) || "." });
+      const redactorOf = await fileRedactor();
       for (const rel of listed.files) {
         if (matches.length >= MAX_GREP_MATCHES) break;
         if (!GREP_FILE.test(rel)) continue;
@@ -6966,7 +6984,10 @@ function createToolServer(env, deps = {}) {
         }
         const lines = text2.split("\n");
         for (let i = 0; i < lines.length && matches.length < MAX_GREP_MATCHES; i++) {
-          if (pattern.test(lines[i])) matches.push({ path: redactSource(rel), line: i + 1, text: redactSource(lines[i].slice(0, 300)) });
+          if (pattern.test(lines[i])) {
+            const redactFor = redactorOf(rel);
+            matches.push({ path: redactFor(rel), line: i + 1, text: redactFor(lines[i].slice(0, 300)) });
+          }
         }
       }
       return { matches, truncated: matches.length >= MAX_GREP_MATCHES };
@@ -6984,9 +7005,9 @@ function createToolServer(env, deps = {}) {
     },
     async apply_patch(args) {
       const patch = str2(args, "patch");
-      if (patch.split("\n").some((l) => l.startsWith("+") && !l.startsWith("+++") && l.includes(REDACTED))) {
-        throw new ToolError(MASKED_WRITE);
-      }
+      const lines = patch.split("\n");
+      const markers = (sign, header) => lines.filter((l) => l.startsWith(sign) && !l.startsWith(header)).reduce((n, l) => n + count(l, REDACTED), 0);
+      if (markers("+", "+++") > markers("-", "---")) throw new ToolError(MASKED_WRITE);
       const dir = await (0, import_promises15.mkdtemp)(import_node_path24.default.join((0, import_node_os9.tmpdir)(), "peeps-patch-"));
       const file = import_node_path24.default.join(dir, "change.patch");
       await (0, import_promises15.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
@@ -7285,7 +7306,7 @@ function createToolServer(env, deps = {}) {
     addSecrets: (values) => {
       secrets = [...secrets, ...values];
       redact = makeRedactor(process.env, secrets);
-      redactSource = makeRedactor(process.env, longSecrets(secrets));
+      redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
     }
   };
 }

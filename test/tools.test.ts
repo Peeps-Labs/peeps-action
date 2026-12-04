@@ -271,9 +271,30 @@ test("a short secret stays readable in the repository's own text, and no write s
     /refused: the content adds \[redacted\]/,
   );
   assert.match(await readFile(path.join(root, "login.spec.ts"), "utf8"), /s3cr3t-long-value/);
-  // A file that already held the marker can be rewritten without adding one.
+  // A file that already held the marker can be rewritten without adding one,
+  // with either tool.
   writeFileSync(path.join(root, "notes.md"), "shown as [redacted]\n");
   await server.handlers.write_file!({ path: "notes.md", content: "shown as [redacted], always\n" });
+  await server.handlers.apply_patch!({ patch: "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-shown as [redacted], always\n+shown as [redacted], still\n" });
+  assert.equal(await readFile(path.join(root, "notes.md"), "utf8"), "shown as [redacted], still\n");
+  // What the tests wrote, which git ignores, is read like their output: masked.
+  writeFileSync(path.join(root, ".gitignore"), "test-results/\n");
+  mkdirSync(path.join(root, "test-results", "a"), { recursive: true });
+  writeFileSync(path.join(root, "test-results", "a", "error-context.md"), "typed admin into the password field\n");
+  const output = (await server.handlers.read_file!({ path: "test-results/a/error-context.md" })) as { content: string };
+  assert.equal(output.content, "typed [redacted] into the password field\n");
+});
+
+test("a non-secret Send to CI value set after the server started doesn't mask the repository's code", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "peeps-mask-"));
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  writeFileSync(path.join(root, "app.config.ts"), "export const url = process.env.APP_URL ?? 'https://staging.example.com';\n");
+  const server = createToolServer(readRunnerEnv({ GITHUB_WORKSPACE: root }));
+  process.env.SHARED_TEST_APP_URL = "https://staging.example.com";
+  t.after(() => delete process.env.SHARED_TEST_APP_URL);
+  server.addSecrets([]);
+  const read = (await server.handlers.read_file!({ path: "app.config.ts" })) as { content: string };
+  assert.match(read.content, /https:\/\/staging\.example\.com/);
 });
 
 test("git_commit_push never stages a temporary WebdriverIO config the action wrote", async () => {
