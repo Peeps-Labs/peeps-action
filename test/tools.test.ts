@@ -283,6 +283,11 @@ test("a short secret stays readable in the repository's own text, and no write s
   writeFileSync(path.join(root, "test-results", "a", "error-context.md"), "typed admin into the password field\n");
   const output = (await server.handlers.read_file!({ path: "test-results/a/error-context.md" })) as { content: string };
   assert.equal(output.content, "typed [redacted] into the password field\n");
+  // However the path is spelled, as `jail` reads it.
+  const slashed = (await server.handlers.grep!({ pattern: "typed", path: "/test-results" })) as { matches: Array<{ text: string }> };
+  assert.equal(slashed.matches[0]!.text, "typed [redacted] into the password field");
+  const slashedRead = (await server.handlers.read_file!({ path: "/test-results/a/error-context.md" })) as { content: string };
+  assert.equal(slashedRead.content, "typed [redacted] into the password field\n");
 });
 
 test("a non-secret Send to CI value set after the server started doesn't mask the repository's code", async (t) => {

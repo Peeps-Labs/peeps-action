@@ -60,10 +60,13 @@ export interface ToolServer {
   /** What every process `run_tests` starts gets on top of the job's environment. */
   setTestEnv: (vars: Record<string, string>) => void;
   /**
-   * Mask these values in every result from now on, whatever their name: the
-   * session's "Send to CI" secrets (`exportAgentVariables`). Also re-reads the
-   * environment, so a variable set since the server started is masked by the
-   * job's own rule.
+   * The session's "Send to CI" secrets (`exportAgentVariables`), masked from
+   * now on whatever their name: in what the tests print and files git
+   * ignores at 3 characters or more (under 8 only as a word of their own),
+   * in the repository's text (files, grep, diffs, paths) at 8 or more. Also
+   * re-reads the environment for the first of those, so a variable set since
+   * the server started is masked there by the job's own rule, never in the
+   * repository's text.
    */
   addSecrets: (values: ReadonlyArray<string>) => void;
 }
@@ -593,8 +596,23 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   /**
    * The redactor for a workspace file: `redact` for what git ignores (test
    * output, reports) or when git can't say, `redactSource` for the rest.
-   * Asks git once per call; `--directory` lists an ignored folder as one
-   * entry instead of every file in it.
+   * `rel` is first resolved the way `jail` does, so `/test-results/…` or a
+   * backslashed path is looked up as git names it.
+   */
+  const repoRel = (rel: string) => path.relative(workspace, jail(workspace, rel)).split(path.sep).join("/");
+  /** One file: asks git about that path alone. */
+  const redactorForFile = async (rel: string): Promise<(text: string) => string> => {
+    try {
+      await runGit(["check-ignore", "-q", "--", repoRel(rel)]);
+      return redact;
+    } catch (error) {
+      // 1: not ignored. Anything else (not a repository, git failed): can't say.
+      return (error as { code?: unknown }).code === 1 ? redactSource : redact;
+    }
+  };
+  /**
+   * Many files (grep): one listing of what git ignores; `--directory` names
+   * an ignored folder as one entry instead of every file in it.
    */
   const fileRedactor = async (): Promise<(rel: string) => (text: string) => string> => {
     let entries: string[];
@@ -607,7 +625,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
     const files = new Set(entries.filter((e) => !e.endsWith("/")));
     const dirs = entries.filter((e) => e.endsWith("/"));
     return (rel) => {
-      const r = path.posix.normalize(rel.split(path.sep).join("/")).replace(/^\.\//, "");
+      const r = repoRel(rel);
       return files.has(r) || dirs.some((d) => r.startsWith(d)) ? redact : redactSource;
     };
   };
@@ -627,7 +645,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       const info = await stat(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      const redactFor = (await fileRedactor())(path.relative(workspace, abs));
+      const redactFor = await redactorForFile(str(args, "path"));
       return { path: str(args, "path"), content: redactFor(await readFile(abs, "utf8")) };
     },
 
@@ -951,7 +969,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
             const ignored = (await lit("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...stage))
               .stdout.split("\0").filter(Boolean);
             if (ignored.length > 0) {
-              throw new ToolError(`path is not committed because it is ignored by .gitignore: ${ignored.slice(0, 10).map(redact).join(", ")}`);
+              throw new ToolError(`path is not committed because it is ignored by .gitignore: ${ignored.slice(0, 10).map(redactSource).join(", ")}`);
             }
           }
         } catch (error) {
@@ -959,7 +977,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
           throw new ToolError(`could not read the listed paths' state: ${gitSaid(error)}`);
         }
         if (stage.length === 0) {
-          throw new ToolError(`nothing to commit? none of the listed paths exists or is tracked: ${skippedPaths.slice(0, 10).map(redact).join(", ")}`);
+          throw new ToolError(`nothing to commit? none of the listed paths exists or is tracked: ${skippedPaths.slice(0, 10).map(redactSource).join(", ")}`);
         }
       }
 
@@ -1029,7 +1047,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
           }
           if (unlisted.length > 0) {
             throw new ToolError(
-              `the commit holds paths that were not listed: ${unlisted.slice(0, 10).map(redact).join(", ")}` +
+              `the commit holds paths that were not listed: ${unlisted.slice(0, 10).map(redactSource).join(", ")}` +
                 `${unlisted.length > 10 ? ` and ${unlisted.length - 10} more` : ""}` +
                 " (a commit hook staged or committed them, or a listed file replaced a folder); nothing was pushed",
             );
@@ -1069,9 +1087,9 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
         branch,
         sha,
         summary: redact(commit.stdout.split("\n")[0] ?? ""),
-        committedPaths: committed.slice(0, MAX_COMMIT_PATHS).map(redact),
+        committedPaths: committed.slice(0, MAX_COMMIT_PATHS).map(redactSource),
         ...(committedPathsTruncated ? { committedPathsTruncated: true } : {}),
-        ...(paths === null ? {} : { skippedPaths: skippedPaths.map(redact) }),
+        ...(paths === null ? {} : { skippedPaths: skippedPaths.map(redactSource) }),
       };
     },
   };

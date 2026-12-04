@@ -6907,6 +6907,15 @@ function createToolServer(env, deps = {}) {
     cwd: workspace,
     ...options
   });
+  const repoRel = (rel) => import_node_path24.default.relative(workspace, jail(workspace, rel)).split(import_node_path24.default.sep).join("/");
+  const redactorForFile = async (rel) => {
+    try {
+      await runGit(["check-ignore", "-q", "--", repoRel(rel)]);
+      return redact;
+    } catch (error) {
+      return error.code === 1 ? redactSource : redact;
+    }
+  };
   const fileRedactor = async () => {
     let entries;
     try {
@@ -6918,7 +6927,7 @@ function createToolServer(env, deps = {}) {
     const files = new Set(entries.filter((e) => !e.endsWith("/")));
     const dirs = entries.filter((e) => e.endsWith("/"));
     return (rel) => {
-      const r = import_node_path24.default.posix.normalize(rel.split(import_node_path24.default.sep).join("/")).replace(/^\.\//, "");
+      const r = repoRel(rel);
       return files.has(r) || dirs.some((d) => r.startsWith(d)) ? redact : redactSource;
     };
   };
@@ -6932,7 +6941,7 @@ function createToolServer(env, deps = {}) {
       const info = await (0, import_promises15.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      const redactFor = (await fileRedactor())(import_node_path24.default.relative(workspace, abs));
+      const redactFor = await redactorForFile(str2(args, "path"));
       return { path: str2(args, "path"), content: redactFor(await (0, import_promises15.readFile)(abs, "utf8")) };
     },
     async list_files(args) {
@@ -7178,7 +7187,7 @@ function createToolServer(env, deps = {}) {
           if (stage.length > 0) {
             const ignored = (await lit("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...stage)).stdout.split("\0").filter(Boolean);
             if (ignored.length > 0) {
-              throw new ToolError(`path is not committed because it is ignored by .gitignore: ${ignored.slice(0, 10).map(redact).join(", ")}`);
+              throw new ToolError(`path is not committed because it is ignored by .gitignore: ${ignored.slice(0, 10).map(redactSource).join(", ")}`);
             }
           }
         } catch (error) {
@@ -7186,7 +7195,7 @@ function createToolServer(env, deps = {}) {
           throw new ToolError(`could not read the listed paths' state: ${gitSaid(error)}`);
         }
         if (stage.length === 0) {
-          throw new ToolError(`nothing to commit? none of the listed paths exists or is tracked: ${skippedPaths.slice(0, 10).map(redact).join(", ")}`);
+          throw new ToolError(`nothing to commit? none of the listed paths exists or is tracked: ${skippedPaths.slice(0, 10).map(redactSource).join(", ")}`);
         }
       }
       await git("config", "user.name", "peeps[bot]");
@@ -7240,7 +7249,7 @@ function createToolServer(env, deps = {}) {
           }
           if (unlisted.length > 0) {
             throw new ToolError(
-              `the commit holds paths that were not listed: ${unlisted.slice(0, 10).map(redact).join(", ")}${unlisted.length > 10 ? ` and ${unlisted.length - 10} more` : ""} (a commit hook staged or committed them, or a listed file replaced a folder); nothing was pushed`
+              `the commit holds paths that were not listed: ${unlisted.slice(0, 10).map(redactSource).join(", ")}${unlisted.length > 10 ? ` and ${unlisted.length - 10} more` : ""} (a commit hook staged or committed them, or a listed file replaced a folder); nothing was pushed`
             );
           }
           throw new ToolError("a commit hook made another commit after this one; both were undone and nothing was pushed");
@@ -7272,9 +7281,9 @@ function createToolServer(env, deps = {}) {
         branch,
         sha,
         summary: redact(commit.stdout.split("\n")[0] ?? ""),
-        committedPaths: committed.slice(0, MAX_COMMIT_PATHS).map(redact),
+        committedPaths: committed.slice(0, MAX_COMMIT_PATHS).map(redactSource),
         ...committedPathsTruncated ? { committedPathsTruncated: true } : {},
-        ...paths === null ? {} : { skippedPaths: skippedPaths.map(redact) }
+        ...paths === null ? {} : { skippedPaths: skippedPaths.map(redactSource) }
       };
     }
   };
