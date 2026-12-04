@@ -481,7 +481,22 @@ export function makeRedactor(env: NodeJS.ProcessEnv, secrets: ReadonlyArray<stri
       .join("|"),
     "g",
   );
-  return (text) => text.replace(pattern, "[redacted]");
+  return (text) => text.replace(pattern, REDACTED);
+}
+
+const REDACTED = "[redacted]";
+
+/** Refused: a write that would save a masked value's marker into the repository. */
+const MASKED_WRITE =
+  "refused: the content adds [redacted], which stands for a value masked in what you read, not text to save; write the real code, or leave those lines as they are";
+
+function count(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+/** The known secrets masked in the repository's own text too. */
+function longSecrets(secrets: ReadonlyArray<string>): string[] {
+  return secrets.filter((v) => v.length >= 8);
 }
 
 /** The shortest known secret `makeRedactor` masks. */
@@ -540,6 +555,11 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   const workspace = env.workspace;
   let secrets: ReadonlyArray<string> = [];
   let redact = makeRedactor(process.env, secrets);
+  // For the repository's own text (file contents, grep lines, diffs, paths):
+  // a short secret that is a common word (`test`, `admin`) would blank out
+  // the code the agent edits, and a rewrite would save the marker into it.
+  // A secret a test prints still reaches only `redact`'s results.
+  let redactSource = makeRedactor(process.env, longSecrets(secrets));
 
   // The Peeps environment, known only once the session has attached. Handed to
   // each test process and never written to `process.env`: the redactor masks
@@ -581,7 +601,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       const info = await stat(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      return { path: str(args, "path"), content: redact(await readFile(abs, "utf8")) };
+      return { path: str(args, "path"), content: redactSource(await readFile(abs, "utf8")) };
     },
 
     async list_files(args) {
@@ -640,7 +660,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
         }
         const lines = text.split("\n");
         for (let i = 0; i < lines.length && matches.length < MAX_GREP_MATCHES; i++) {
-          if (pattern.test(lines[i]!)) matches.push({ path: redact(rel), line: i + 1, text: redact(lines[i]!.slice(0, 300)) });
+          if (pattern.test(lines[i]!)) matches.push({ path: redactSource(rel), line: i + 1, text: redactSource(lines[i]!.slice(0, 300)) });
         }
       }
       return { matches, truncated: matches.length >= MAX_GREP_MATCHES };
@@ -651,6 +671,8 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       const abs = jailForWrite(workspace, rel);
       const content = str(args, "content");
       if (content.length > MAX_FILE_BYTES) throw new ToolError("content too large");
+      const before = await readFile(abs, "utf8").catch(() => "");
+      if (count(content, REDACTED) > count(before, REDACTED)) throw new ToolError(MASKED_WRITE);
       await ensureParentDirInside(workspace, abs);
       await writeFile(abs, content, "utf8");
       return { path: rel, bytes: Buffer.byteLength(content) };
@@ -659,6 +681,9 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
     async apply_patch(args) {
       // A unified diff applied with git so hunks, renames and new files all work.
       const patch = str(args, "patch");
+      if (patch.split("\n").some((l) => l.startsWith("+") && !l.startsWith("+++") && l.includes(REDACTED))) {
+        throw new ToolError(MASKED_WRITE);
+      }
       const dir = await mkdtemp(path.join(tmpdir(), "peeps-patch-"));
       const file = path.join(dir, "change.patch");
       // A model's diff often ends without a newline, which git calls corrupt.
@@ -677,7 +702,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       } catch (error) {
         const e = error as { stderr?: string; message: string };
         // Redacted: `git apply` echoes patch context, which is file content.
-        throw new ToolError(`git apply failed: ${redact((e.stderr ?? e.message).slice(0, 2000))}`);
+        throw new ToolError(`git apply failed: ${redactSource((e.stderr ?? e.message).slice(0, 2000))}`);
       }
       const { stdout } = await runGit(["status", "--porcelain"]);
       return {
@@ -834,7 +859,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
 
     async git_diff() {
       const { stdout } = await runGit(["diff"], { maxBuffer: 8 * 1024 * 1024 });
-      return { diff: redact(stdout.slice(0, MAX_FILE_BYTES)) };
+      return { diff: redactSource(stdout.slice(0, MAX_FILE_BYTES)) };
     },
 
     async git_commit_push(args) {
@@ -1055,6 +1080,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
     addSecrets: (values) => {
       secrets = [...secrets, ...values];
       redact = makeRedactor(process.env, secrets);
+      redactSource = makeRedactor(process.env, longSecrets(secrets));
     },
   };
 }

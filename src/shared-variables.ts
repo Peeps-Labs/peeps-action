@@ -25,8 +25,10 @@ export interface SharedVariable {
   key: string;
   value: string;
   /**
-   * A password or API key. An agent job masks it in every result whatever its
-   * length; Peeps from before this sends none, and then every value counts.
+   * A password or API key. An agent job masks it whatever its name: 3
+   * characters or more, under 8 only as a word of its own and only in what
+   * its tests print (`makeRedactor`). Peeps from before this sends none, and
+   * then every value counts.
    */
   secret?: boolean;
 }
@@ -182,8 +184,9 @@ export async function exportDispatchedVariables(env: RunnerEnv, peeps: PeepsClie
  * environment Peeps handed the session, asked for by the session; with none
  * handed (a heal of a run the workflow started), those of the workflow's own
  * `peeps-environment`, as its report run got. Returns the secrets it set, for
- * the tool server to mask in every result whatever their length; the rest it
- * masks by the job's rule for environment variables. GitHub only, like the rest.
+ * the tool server to mask whatever their name (`makeRedactor` has the rule);
+ * the rest it masks by the job's rule for environment variables. GitHub only,
+ * like the rest.
  */
 export async function exportAgentVariables(
   env: RunnerEnv,

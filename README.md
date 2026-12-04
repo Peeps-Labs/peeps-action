@@ -571,10 +571,14 @@ placeholder. An agent session (a heal or a new test) gets variables for the
 tests `run_tests` runs: those of the environment Peeps runs it in, or, when
 Peeps names none (a heal of a run your workflow started), those of your
 workflow's `peeps-environment`, as that run got. Each value is masked in the
-job log. In the results Peeps' agent reads, a password or API key of 3
-characters or more is masked whatever its name (one under 8 only as a word of
-its own, not inside a word, a path or a host name), and other values the way the job masks its own
-environment (8 characters or more). The run that checks a fix gets them too.
+job log. In what the tests print back to Peeps' agent, a password or API key
+of 3 characters or more is masked whatever its name (one under 8 only as a
+word of its own, not inside a word, a path or a host name); in your
+repository's own files, diffs and search results only one of 8 or more is, so
+a password that is a common word doesn't hide your code. Other values are
+masked the way the job masks its own environment (8 characters or more). The
+agent can't write the mask into a file. The run that checks a fix gets them
+too.
 
 ## Modes
 
@@ -806,8 +810,9 @@ access token Peeps was given (Maintainer).
   Peeps names none (a heal of a pull request's run), those of the workflow's
   `peeps-environment`. Each value is masked in the job log. In tool results a
   password or API key of 3 characters or more is masked whatever its name (one
-  under 8 only as a word of its own), and other values as the job's own
-  environment is (8 characters or more). A session Peeps names an environment
+  under 8 only as a word of its own, and only in what the tests print), and
+  other values as the job's own environment is (8 characters or more). A write
+  that would save the mask into a file is refused. A session Peeps names an environment
   for needs a Peeps that sends them; with an older one it runs without them, as
   before.
 

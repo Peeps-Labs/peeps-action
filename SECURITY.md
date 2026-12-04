@@ -140,11 +140,13 @@ which URL runs.
 mode job in that environment, a `report` mode job that names it with
 `peeps-environment`, and an `agent` mode session Peeps runs in that environment
 or, when Peeps names none, whose workflow names it with `peeps-environment`.
-In an agent session a password or API key of 3 characters or more is masked
-in every tool result too, whatever its name (one under 8 only as a word of its
-own, so a 1- or 2-character secret is not masked there), and any other value as the job's own environment
-is (8 characters or more), so Peeps' agent reads the mask, not the secret; the
-code it writes still runs with them. Peeps sends it only to a job whose OIDC
+In an agent session a password or API key is masked in tool results too,
+whatever its name: in what the tests print at 3 characters or more (under 8
+only as a word of its own), and in the repository's own files, diffs and search
+results at 8 or more. So a 1- or 2-character secret is never masked there, and
+one of 3 to 7 is not masked where your repository's code holds it. Any other
+value is masked as the job's own environment is (8 characters or more). Peeps'
+agent reads the mask, not the secret; the code it writes still runs with them. Peeps sends it only to a job whose OIDC
 token proves your
 repository, and the action masks each value in the job log before anything else
 runs, then sets it for the test process unless your workflow sets that name

@@ -248,6 +248,34 @@ test("a symlinked folder that stays inside the workspace is allowed", async () =
   assert.ok((await stat(path.join(ws, "real/sub"))).isDirectory());
 });
 
+test("a short secret stays readable in the repository's own text, and no write saves the mask", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "peeps-mask-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  git("init", "-q");
+  git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "init");
+  writeFileSync(path.join(root, "login.spec.ts"), "test('signs in', () => { role('admin'); token('s3cr3t-long-value'); });\n");
+  const server = createToolServer(readRunnerEnv({ GITHUB_WORKSPACE: root }));
+  server.addSecrets(["test", "admin", "s3cr3t-long-value"]);
+  // Source: a short secret that is a common word is left alone; a long one is masked.
+  const read = (await server.handlers.read_file!({ path: "login.spec.ts" })) as { content: string };
+  assert.equal(read.content, "test('signs in', () => { role('admin'); token('[redacted]'); });\n");
+  const grep = (await server.handlers.grep!({ pattern: "signs" })) as { matches: Array<{ text: string }> };
+  assert.match(grep.matches[0]!.text, /^test\('signs in'/);
+  // A rewrite that would save the mask is refused, and the file is unchanged.
+  await assert.rejects(
+    server.handlers.write_file!({ path: "login.spec.ts", content: read.content.replace("signs in", "logs in") }),
+    /refused: the content adds \[redacted\]/,
+  );
+  await assert.rejects(
+    server.handlers.apply_patch!({ patch: "--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1 @@\n+const t = '[redacted]';\n" }),
+    /refused: the content adds \[redacted\]/,
+  );
+  assert.match(await readFile(path.join(root, "login.spec.ts"), "utf8"), /s3cr3t-long-value/);
+  // A file that already held the marker can be rewritten without adding one.
+  writeFileSync(path.join(root, "notes.md"), "shown as [redacted]\n");
+  await server.handlers.write_file!({ path: "notes.md", content: "shown as [redacted], always\n" });
+});
+
 test("git_commit_push never stages a temporary WebdriverIO config the action wrote", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "peeps-commit-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });

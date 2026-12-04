@@ -2083,11 +2083,11 @@ function attribute(input2) {
     const excess = /* @__PURE__ */ new Set();
     let servedUnexplained = false;
     if (invocation.log.state === "ok" && !stopped) {
-      for (const [k, count] of seen) {
-        if ((served2.get(k) ?? 0) < count) refuse("served_unexplained", null, k.slice(k.indexOf(" ") + 1));
+      for (const [k, count2] of seen) {
+        if ((served2.get(k) ?? 0) < count2) refuse("served_unexplained", null, k.slice(k.indexOf(" ") + 1));
       }
-      for (const [k, count] of served2) {
-        if (count <= (seen.get(k) ?? 0)) continue;
+      for (const [k, count2] of served2) {
+        if (count2 <= (seen.get(k) ?? 0)) continue;
         const page = pageOf(k.slice(k.indexOf(" ") + 1));
         if (page === "static") continue;
         const route = page === null ? void 0 : knownRoute(page);
@@ -2602,7 +2602,7 @@ async function collectTables(dir, settle = SETTLE) {
 }
 function tablesOfLog(texts) {
   const owing = /* @__PURE__ */ new Map();
-  const count = (session, text2) => {
+  const count2 = (session, text2) => {
     const key = JSON.stringify([session, text2]);
     const tally = owing.get(key) ?? { owed: 0, plans: 0 };
     owing.set(key, tally);
@@ -2623,7 +2623,7 @@ function tablesOfLog(texts) {
       if (entry.kind === "other") continue;
       if (entry.kind === "error") {
         if (previous !== null) {
-          count(entry.session, previous.text).owed -= previous.owed;
+          count2(entry.session, previous.text).owed -= previous.owed;
           errored += 1;
         }
         continue;
@@ -2633,7 +2633,7 @@ function tablesOfLog(texts) {
         const owed = plansOwed(entry.text);
         if (owed === null) reasons.push("pg_statements_unexplained");
         else {
-          count(entry.session, entry.text).owed += owed;
+          count2(entry.session, entry.text).owed += owed;
           justLogged.set(entry.session, { text: entry.text, owed });
         }
         continue;
@@ -2644,7 +2644,7 @@ function tablesOfLog(texts) {
         reasons.push(tables.reason);
         continue;
       }
-      count(entry.session, tables.query).plans += 1;
+      count2(entry.session, tables.query).plans += 1;
       for (const name of tables.reads) keys.add(`table:r:${name}`);
       for (const name of tables.writes) keys.add(`table:w:${name}`);
     }
@@ -3155,8 +3155,8 @@ async function recordServer(input2) {
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say4(`${label}: server evidence partial (${own.reasons.join(", ")})`);
-      for (const [id, { count, file, unplanned }] of after) {
-        if (count === (before.get(id)?.count ?? 0)) continue;
+      for (const [id, { count: count2, file, unplanned }] of after) {
+        if (count2 === (before.get(id)?.count ?? 0)) continue;
         if (unplanned) {
           invocation.tests.push(id);
           continue;
@@ -6860,7 +6860,15 @@ function makeRedactor(env, secrets = []) {
     values.map((v) => v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_]|[A-Za-z0-9_][./-])${escape(v)}(?![A-Za-z0-9_]|[./-][A-Za-z0-9_])`).join("|"),
     "g"
   );
-  return (text2) => text2.replace(pattern, "[redacted]");
+  return (text2) => text2.replace(pattern, REDACTED);
+}
+var REDACTED = "[redacted]";
+var MASKED_WRITE = "refused: the content adds [redacted], which stands for a value masked in what you read, not text to save; write the real code, or leave those lines as they are";
+function count(text2, needle) {
+  return text2.split(needle).length - 1;
+}
+function longSecrets(secrets) {
+  return secrets.filter((v) => v.length >= 8);
 }
 var MIN_SECRET_LENGTH = 3;
 function isSecretish(key) {
@@ -6892,6 +6900,7 @@ function createToolServer(env, deps = {}) {
   const workspace = env.workspace;
   let secrets = [];
   let redact = makeRedactor(process.env, secrets);
+  let redactSource = makeRedactor(process.env, longSecrets(secrets));
   let testEnv = {};
   const runGit = (args, options = {}) => execFileAsync3("git", ["-c", `safe.directory=${workspace}`, ...args], {
     cwd: workspace,
@@ -6907,7 +6916,7 @@ function createToolServer(env, deps = {}) {
       const info = await (0, import_promises15.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      return { path: str2(args, "path"), content: redact(await (0, import_promises15.readFile)(abs, "utf8")) };
+      return { path: str2(args, "path"), content: redactSource(await (0, import_promises15.readFile)(abs, "utf8")) };
     },
     async list_files(args) {
       const dir = jail(workspace, str2(args, "path", false) || ".");
@@ -6957,7 +6966,7 @@ function createToolServer(env, deps = {}) {
         }
         const lines = text2.split("\n");
         for (let i = 0; i < lines.length && matches.length < MAX_GREP_MATCHES; i++) {
-          if (pattern.test(lines[i])) matches.push({ path: redact(rel), line: i + 1, text: redact(lines[i].slice(0, 300)) });
+          if (pattern.test(lines[i])) matches.push({ path: redactSource(rel), line: i + 1, text: redactSource(lines[i].slice(0, 300)) });
         }
       }
       return { matches, truncated: matches.length >= MAX_GREP_MATCHES };
@@ -6967,12 +6976,17 @@ function createToolServer(env, deps = {}) {
       const abs = jailForWrite(workspace, rel);
       const content = str2(args, "content");
       if (content.length > MAX_FILE_BYTES) throw new ToolError("content too large");
+      const before = await (0, import_promises15.readFile)(abs, "utf8").catch(() => "");
+      if (count(content, REDACTED) > count(before, REDACTED)) throw new ToolError(MASKED_WRITE);
       await ensureParentDirInside(workspace, abs);
       await (0, import_promises15.writeFile)(abs, content, "utf8");
       return { path: rel, bytes: Buffer.byteLength(content) };
     },
     async apply_patch(args) {
       const patch = str2(args, "patch");
+      if (patch.split("\n").some((l) => l.startsWith("+") && !l.startsWith("+++") && l.includes(REDACTED))) {
+        throw new ToolError(MASKED_WRITE);
+      }
       const dir = await (0, import_promises15.mkdtemp)(import_node_path24.default.join((0, import_node_os9.tmpdir)(), "peeps-patch-"));
       const file = import_node_path24.default.join(dir, "change.patch");
       await (0, import_promises15.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
@@ -6984,7 +6998,7 @@ function createToolServer(env, deps = {}) {
         await runGit(["apply", "--recount", "--whitespace=nowarn", file]);
       } catch (error) {
         const e = error;
-        throw new ToolError(`git apply failed: ${redact((e.stderr ?? e.message).slice(0, 2e3))}`);
+        throw new ToolError(`git apply failed: ${redactSource((e.stderr ?? e.message).slice(0, 2e3))}`);
       }
       const { stdout } = await runGit(["status", "--porcelain"]);
       return {
@@ -7106,7 +7120,7 @@ function createToolServer(env, deps = {}) {
     },
     async git_diff() {
       const { stdout } = await runGit(["diff"], { maxBuffer: 8 * 1024 * 1024 });
-      return { diff: redact(stdout.slice(0, MAX_FILE_BYTES)) };
+      return { diff: redactSource(stdout.slice(0, MAX_FILE_BYTES)) };
     },
     async git_commit_push(args) {
       const branch = str2(args, "branch");
@@ -7271,6 +7285,7 @@ function createToolServer(env, deps = {}) {
     addSecrets: (values) => {
       secrets = [...secrets, ...values];
       redact = makeRedactor(process.env, secrets);
+      redactSource = makeRedactor(process.env, longSecrets(secrets));
     }
   };
 }
