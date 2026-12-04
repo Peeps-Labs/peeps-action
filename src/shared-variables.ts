@@ -110,9 +110,10 @@ interface VariablesAnswer {
 
 /**
  * Ask Peeps for the variables and export them. Never fails the job: a test
- * that needs one fails on its own. `quietWhenNotFound` is for a run Peeps
- * started, which asks on every run: one with no environment, or a Peeps that
- * predates this, answers 404, and that is not worth a warning.
+ * that needs one fails on its own. `quietWhen` lists the statuses answered
+ * with a note instead of a warning, for a job that asks on every run: a run
+ * Peeps started with no environment answers 404, and an agent session handed
+ * none 404, or 400 from a Peeps that predates session asks.
  */
 async function fetchAndExport(
   peeps: PeepsClient,

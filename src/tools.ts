@@ -471,11 +471,13 @@ export function makeRedactor(env: NodeJS.ProcessEnv, secrets: ReadonlyArray<stri
   ].sort((a, b) => b.length - a.length);
   if (values.length === 0) return (t) => t;
   const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // A short secret is a word on its own, never part of one: a password
-  // `test` must not blank out `tests/test_a.py`.
+  // A short secret is a word on its own, never part of one, nor a segment of
+  // a path, a host name or a hyphenated name: a password `test` must not
+  // blank out `tests/test_a.py`, nor `ios` turn `specs/ios/a.ts` into a path
+  // the agent can't open. A sentence's closing `.` or `-` still ends one.
   const pattern = new RegExp(
     values
-      .map((v) => (v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_])${escape(v)}(?![A-Za-z0-9_])`))
+      .map((v) => (v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_]|[A-Za-z0-9_][./-])${escape(v)}(?![A-Za-z0-9_]|[./-][A-Za-z0-9_])`))
       .join("|"),
     "g",
   );

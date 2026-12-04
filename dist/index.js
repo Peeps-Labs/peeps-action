@@ -6857,7 +6857,7 @@ function makeRedactor(env, secrets = []) {
   if (values.length === 0) return (t) => t;
   const escape = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(
-    values.map((v) => v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_])${escape(v)}(?![A-Za-z0-9_])`).join("|"),
+    values.map((v) => v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_]|[A-Za-z0-9_][./-])${escape(v)}(?![A-Za-z0-9_]|[./-][A-Za-z0-9_])`).join("|"),
     "g"
   );
   return (text2) => text2.replace(pattern, "[redacted]");

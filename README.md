@@ -528,7 +528,7 @@ https://docs.peepsai.com/repository/vercel-previews.
 | `github-token` | no, defaults to the job's `GITHUB_TOKEN` | Reads the pull request's deployments for `preview`. Removed from the action's environment before anything runs, so test processes don't inherit it |
 | `app-start` | no | With `app-ready-url`: the command that starts your app (from `working-directory`) for server evidence on recorded pushes. The suite then runs in runs of two test files, each against a fresh start of the app the action owns, after one run with no tests (started beside the fingerprint); your config's `webServer` isn't used for those runs. Setup (dependency) projects run once per run, and `test-results/` keeps only the last run (the HTML report has all) |
 | `app-ready-url` | no | With `app-start`: a URL that answers 2xx once the app serves |
-| `peeps-environment` | no | `report` mode: the Peeps environment whose **Send to CI** variables this run gets, e.g. `dev` (see "Variables from Peeps"). GitHub only |
+| `peeps-environment` | no | `report` mode, and an `agent` session Peeps names no environment for (a heal of a run your workflow started): the Peeps environment whose **Send to CI** variables the tests get, e.g. `dev` (see "Variables from Peeps"). GitHub only |
 | `peeps-project` | with several projects | With `peeps-environment`: the Peeps project's acronym, for a repository that backs more than one project with an environment of that name |
 | `app-reset` | no | With `app-start`: run before each of those runs to put the app's state back, for example by cloning a seeded template database. `PEEPS_INVOCATION` is `ambient` for the first run and `spec` after, here and in the tests' environment |
 
@@ -573,7 +573,7 @@ Peeps names none (a heal of a run your workflow started), those of your
 workflow's `peeps-environment`, as that run got. Each value is masked in the
 job log. In the results Peeps' agent reads, a password or API key of 3
 characters or more is masked whatever its name (one under 8 only as a word of
-its own, not inside a path), and other values the way the job masks its own
+its own, not inside a word, a path or a host name), and other values the way the job masks its own
 environment (8 characters or more). The run that checks a fix gets them too.
 
 ## Modes

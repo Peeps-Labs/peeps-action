@@ -138,6 +138,10 @@ test("a short known secret is masked as a word, never inside one", () => {
   assert.equal(redact("password=test pin 4821."), "password=[redacted] pin [redacted].");
   // Part of a word or a path: left alone, so the agent can still open it.
   assert.equal(redact("tests/test_a.py ran 14821 times"), "tests/test_a.py ran 14821 times");
+  // A path segment, a host label or a hyphenated part: left alone too.
+  assert.equal(redact("specs/test/a.ts https://test.example.com sign-test-1"), "specs/test/a.ts https://test.example.com sign-test-1");
+  // Quoted, after a colon, or closing a sentence: still masked.
+  assert.equal(redact('"test" user:4821 was test.'), '"[redacted]" user:[redacted] was [redacted].');
   // Under 3 characters: not masked at all.
   assert.equal(redact("ab"), "ab");
 });
