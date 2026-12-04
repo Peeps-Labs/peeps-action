@@ -55,7 +55,8 @@ export interface RunnerEnv {
   /**
    * GitHub only: the Peeps environment (and, for a repository that backs two
    * projects, the project's acronym) whose "Send to CI" variables a run the
-   * workflow started gets (`shared-variables.ts`). Null when not asked for.
+   * workflow started gets, and an agent session Peeps hands no environment
+   * (`shared-variables.ts`). Null when not asked for.
    */
   sharedVariablesFrom?: { environment: string; project: string | null } | null;
 }

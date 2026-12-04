@@ -528,7 +528,7 @@ https://docs.peepsai.com/repository/vercel-previews.
 | `github-token` | no, defaults to the job's `GITHUB_TOKEN` | Reads the pull request's deployments for `preview`. Removed from the action's environment before anything runs, so test processes don't inherit it |
 | `app-start` | no | With `app-ready-url`: the command that starts your app (from `working-directory`) for server evidence on recorded pushes. The suite then runs in runs of two test files, each against a fresh start of the app the action owns, after one run with no tests (started beside the fingerprint); your config's `webServer` isn't used for those runs. Setup (dependency) projects run once per run, and `test-results/` keeps only the last run (the HTML report has all) |
 | `app-ready-url` | no | With `app-start`: a URL that answers 2xx once the app serves |
-| `peeps-environment` | no | `report` mode: the Peeps environment whose **Send to CI** variables this run gets, e.g. `dev` (see "Variables from Peeps"). GitHub only |
+| `peeps-environment` | no | `report` mode, and an `agent` session Peeps names no environment for (a heal of a run your workflow started): the Peeps environment whose **Send to CI** variables the tests get, e.g. `dev` (see "Variables from Peeps"). GitHub only |
 | `peeps-project` | with several projects | With `peeps-environment`: the Peeps project's acronym, for a repository that backs more than one project with an environment of that name |
 | `app-reset` | no | With `app-start`: run before each of those runs to put the app's state back, for example by cloning a seeded template database. `PEEPS_INVOCATION` is `ambient` for the first run and `spec` after, here and in the tests' environment |
 
@@ -567,8 +567,19 @@ always has.
 GitHub Actions only for now: GitLab can't mask a value while a job runs, so
 there the action sets none of them. An `inventory` run Peeps starts doesn't get
 them either, so a config that needs one to list its tests should fall back to a
-placeholder. The agent session that writes a fix or a
-new test never gets them; the run that checks a fix does.
+placeholder. An agent session (a heal or a new test) gets variables for the
+tests `run_tests` runs: those of the environment Peeps runs it in, or, when
+Peeps names none (a heal of a run your workflow started), those of your
+workflow's `peeps-environment`, as that run got. Each value is masked in the
+job log. In what the tests print back to Peeps' agent (their output, and files
+git ignores such as `test-results/`), a password or API key of 3 characters or
+more is masked whatever its name (one under 8 only as a word of its own, not
+inside a word, a path or a host name), and other values the way the job masks
+its own environment (8 characters or more). In your repository's own files,
+diffs and search results only a password or API key of 8 or more is, so a
+password that is a common word, or a URL your specs also hold, doesn't hide
+your code. The agent can't write the mask into a file. The run that checks a fix gets them
+too.
 
 ## Modes
 
@@ -791,6 +802,20 @@ action detects GitLab from `GITLAB_CI` and reads:
 Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
+
+## 1.18.0
+
+- Variables from Peeps: an agent session (a heal or a new test) now gets
+  **Send to CI** variables for its `run_tests`, so a heal of a test that signs
+  in can run it: those of the environment Peeps runs the session in, or, when
+  Peeps names none (a heal of a pull request's run), those of the workflow's
+  `peeps-environment`. Each value is masked in the job log. In tool results a
+  password or API key of 3 characters or more is masked whatever its name (one
+  under 8 only as a word of its own, and only in what the tests print), and
+  other values as the job's own environment is (8 characters or more). A write
+  that would save the mask into a file is refused. A session Peeps names an environment
+  for needs a Peeps that sends them; with an older one it runs without them, as
+  before.
 
 ## 1.17.0
 

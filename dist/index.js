@@ -778,7 +778,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path7 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.17.0";
+var ACTION_VERSION = "1.18.0";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -2083,11 +2083,11 @@ function attribute(input2) {
     const excess = /* @__PURE__ */ new Set();
     let servedUnexplained = false;
     if (invocation.log.state === "ok" && !stopped) {
-      for (const [k, count] of seen) {
-        if ((served2.get(k) ?? 0) < count) refuse("served_unexplained", null, k.slice(k.indexOf(" ") + 1));
+      for (const [k, count2] of seen) {
+        if ((served2.get(k) ?? 0) < count2) refuse("served_unexplained", null, k.slice(k.indexOf(" ") + 1));
       }
-      for (const [k, count] of served2) {
-        if (count <= (seen.get(k) ?? 0)) continue;
+      for (const [k, count2] of served2) {
+        if (count2 <= (seen.get(k) ?? 0)) continue;
         const page = pageOf(k.slice(k.indexOf(" ") + 1));
         if (page === "static") continue;
         const route = page === null ? void 0 : knownRoute(page);
@@ -2602,7 +2602,7 @@ async function collectTables(dir, settle = SETTLE) {
 }
 function tablesOfLog(texts) {
   const owing = /* @__PURE__ */ new Map();
-  const count = (session, text2) => {
+  const count2 = (session, text2) => {
     const key = JSON.stringify([session, text2]);
     const tally = owing.get(key) ?? { owed: 0, plans: 0 };
     owing.set(key, tally);
@@ -2623,7 +2623,7 @@ function tablesOfLog(texts) {
       if (entry.kind === "other") continue;
       if (entry.kind === "error") {
         if (previous !== null) {
-          count(entry.session, previous.text).owed -= previous.owed;
+          count2(entry.session, previous.text).owed -= previous.owed;
           errored += 1;
         }
         continue;
@@ -2633,7 +2633,7 @@ function tablesOfLog(texts) {
         const owed = plansOwed(entry.text);
         if (owed === null) reasons.push("pg_statements_unexplained");
         else {
-          count(entry.session, entry.text).owed += owed;
+          count2(entry.session, entry.text).owed += owed;
           justLogged.set(entry.session, { text: entry.text, owed });
         }
         continue;
@@ -2644,7 +2644,7 @@ function tablesOfLog(texts) {
         reasons.push(tables.reason);
         continue;
       }
-      count(entry.session, tables.query).plans += 1;
+      count2(entry.session, tables.query).plans += 1;
       for (const name of tables.reads) keys.add(`table:r:${name}`);
       for (const name of tables.writes) keys.add(`table:w:${name}`);
     }
@@ -3155,8 +3155,8 @@ async function recordServer(input2) {
       const mapped = footprint(coverage);
       const own = servedTainted ? taint(mapped) : mapped;
       if (own.reasons.length > 0) say4(`${label}: server evidence partial (${own.reasons.join(", ")})`);
-      for (const [id, { count, file, unplanned }] of after) {
-        if (count === (before.get(id)?.count ?? 0)) continue;
+      for (const [id, { count: count2, file, unplanned }] of after) {
+        if (count2 === (before.get(id)?.count ?? 0)) continue;
         if (unplanned) {
           invocation.tests.push(id);
           continue;
@@ -4492,35 +4492,36 @@ async function fetchAndExport(peeps, body, options) {
   try {
     answer = await peeps.post("/api/v1/ci/environment-variables", body);
   } catch (error) {
-    if (options.quietWhenNotFound && error instanceof PeepsHttpError && error.status === 404) {
+    if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
       console.log("[peeps] no variables from Peeps for this run");
-      return;
+      return [];
     }
     const message = error instanceof Error ? error.message : String(error);
     console.log(
       `::warning::Could not get the variables of ${options.asked}; the tests run without them. ${nameForLog(message)}`
     );
-    return;
+    return [];
   }
   const variables = Array.isArray(answer.variables) ? answer.variables : [];
   const where = `Peeps ${nameForLog(answer.project ?? "")} environment ${nameForLog(answer.environment ?? "")}`;
   if (variables.length === 0) {
     console.log(`[peeps] ${where} has no variables switched on for CI`);
-    return;
+    return [];
   }
-  exportSharedVariables(variables, { source: where });
+  const { set } = exportSharedVariables(variables, { source: where });
+  return variables.filter((v) => set.includes(v.key) && v.secret !== false).map((v) => v.value);
 }
 async function exportWorkflowVariables(env, peeps) {
   const from = env.sharedVariablesFrom;
-  if (!from) return;
+  if (!from) return [];
   if (env.platform !== "github") {
     console.log("[peeps] peeps-environment is ignored outside GitHub Actions: GitLab cannot mask a value in the job log.");
-    return;
+    return [];
   }
-  await fetchAndExport(
+  return fetchAndExport(
     peeps,
     { environment: from.environment, project: from.project },
-    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhenNotFound: false }
+    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhen: [] }
   );
 }
 async function exportDispatchedVariables(env, peeps) {
@@ -4528,7 +4529,16 @@ async function exportDispatchedVariables(env, peeps) {
   await fetchAndExport(
     peeps,
     { batchId: env.sessionId },
-    { asked: "this run's Peeps environment", quietWhenNotFound: true }
+    { asked: "this run's Peeps environment", quietWhen: [404] }
+  );
+}
+async function exportAgentVariables(env, peeps, options) {
+  if (!options.handed) return exportWorkflowVariables(env, peeps);
+  if (env.platform !== "github" || !env.sessionId) return [];
+  return fetchAndExport(
+    peeps,
+    { sessionId: env.sessionId },
+    { asked: "this session's Peeps environment", quietWhen: [400, 404] }
   );
 }
 
@@ -6835,12 +6845,32 @@ async function commitPaths(workspace, value) {
   }
   return [...out];
 }
-function makeRedactor(env) {
-  const values = Object.entries(env).filter(([k, v]) => v && v.length >= 8 && isSecretish(k)).map(([, v]) => v).sort((a, b) => b.length - a.length);
+function makeRedactor(env, secrets = []) {
+  const values = [
+    .../* @__PURE__ */ new Set([
+      ...Object.entries(env).filter(([k, v]) => v && v.length >= 8 && isSecretish(k)).map(([, v]) => v),
+      // Values known to be secrets (Peeps' "Send to CI" variables), whatever
+      // their name; anything shorter than this would cut up ordinary text.
+      ...secrets.filter((v) => v.length >= MIN_SECRET_LENGTH)
+    ])
+  ].sort((a, b) => b.length - a.length);
   if (values.length === 0) return (t) => t;
-  const pattern = new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  return (text2) => text2.replace(pattern, "[redacted]");
+  const escape = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    values.map((v) => v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_]|[A-Za-z0-9_][./-])${escape(v)}(?![A-Za-z0-9_]|[./-][A-Za-z0-9_])`).join("|"),
+    "g"
+  );
+  return (text2) => text2.replace(pattern, REDACTED);
 }
+var REDACTED = "[redacted]";
+var MASKED_WRITE = "refused: the content adds [redacted], which stands for a value masked in what you read, not text to save; write the real code, or leave those lines as they are";
+function count(text2, needle) {
+  return text2.split(needle).length - 1;
+}
+function longSecrets(secrets) {
+  return secrets.filter((v) => v.length >= 8);
+}
+var MIN_SECRET_LENGTH = 3;
 function isSecretish(key) {
   if (ALWAYS_MASK_KEYS.has(key)) return true;
   if (SAFE_ENV_KEYS.has(key)) return false;
@@ -6868,12 +6898,39 @@ var ALWAYS_MASK_KEYS = /* @__PURE__ */ new Set([
 var SAFE_ENV_KEYS = /* @__PURE__ */ new Set(["PATH", "HOME", "PWD", "SHELL", "LANG", "TERM", "NODE_OPTIONS", "CI", "BASE_URL", "PEEPS_API_URL", "PEEPS_PREVIEW_URL"]);
 function createToolServer(env, deps = {}) {
   const workspace = env.workspace;
-  const redact = makeRedactor(process.env);
+  let secrets = [];
+  let redact = makeRedactor(process.env, secrets);
+  const sourceEnv = { ...process.env };
+  let redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
   let testEnv = {};
   const runGit = (args, options = {}) => execFileAsync3("git", ["-c", `safe.directory=${workspace}`, ...args], {
     cwd: workspace,
     ...options
   });
+  const repoRel = (rel) => import_node_path24.default.relative(workspace, jail(workspace, rel)).split(import_node_path24.default.sep).join("/");
+  const redactorForFile = async (rel) => {
+    try {
+      await runGit(["check-ignore", "-q", "--", repoRel(rel)]);
+      return redact;
+    } catch (error) {
+      return error.code === 1 ? redactSource : redact;
+    }
+  };
+  const fileRedactor = async () => {
+    let entries;
+    try {
+      const { stdout } = await runGit(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { maxBuffer: 8 * 1024 * 1024 });
+      entries = stdout.split("\0").filter(Boolean);
+    } catch {
+      return () => redact;
+    }
+    const files = new Set(entries.filter((e) => !e.endsWith("/")));
+    const dirs = entries.filter((e) => e.endsWith("/"));
+    return (rel) => {
+      const r = repoRel(rel);
+      return files.has(r) || dirs.some((d) => r.startsWith(d)) ? redact : redactSource;
+    };
+  };
   const commitUnderTest = runGit(["rev-parse", "HEAD"]).then(
     (r) => r.stdout.trim() || null,
     () => null
@@ -6884,7 +6941,8 @@ function createToolServer(env, deps = {}) {
       const info = await (0, import_promises15.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-      return { path: str2(args, "path"), content: redact(await (0, import_promises15.readFile)(abs, "utf8")) };
+      const redactFor = await redactorForFile(str2(args, "path"));
+      return { path: str2(args, "path"), content: redactFor(await (0, import_promises15.readFile)(abs, "utf8")) };
     },
     async list_files(args) {
       const dir = jail(workspace, str2(args, "path", false) || ".");
@@ -6923,6 +6981,7 @@ function createToolServer(env, deps = {}) {
       }
       const matches = [];
       const listed = await handlers.list_files({ path: str2(args, "path", false) || "." });
+      const redactorOf = await fileRedactor();
       for (const rel of listed.files) {
         if (matches.length >= MAX_GREP_MATCHES) break;
         if (!GREP_FILE.test(rel)) continue;
@@ -6934,7 +6993,10 @@ function createToolServer(env, deps = {}) {
         }
         const lines = text2.split("\n");
         for (let i = 0; i < lines.length && matches.length < MAX_GREP_MATCHES; i++) {
-          if (pattern.test(lines[i])) matches.push({ path: redact(rel), line: i + 1, text: redact(lines[i].slice(0, 300)) });
+          if (pattern.test(lines[i])) {
+            const redactFor = redactorOf(rel);
+            matches.push({ path: redactFor(rel), line: i + 1, text: redactFor(lines[i].slice(0, 300)) });
+          }
         }
       }
       return { matches, truncated: matches.length >= MAX_GREP_MATCHES };
@@ -6944,12 +7006,17 @@ function createToolServer(env, deps = {}) {
       const abs = jailForWrite(workspace, rel);
       const content = str2(args, "content");
       if (content.length > MAX_FILE_BYTES) throw new ToolError("content too large");
+      const before = await (0, import_promises15.readFile)(abs, "utf8").catch(() => "");
+      if (count(content, REDACTED) > count(before, REDACTED)) throw new ToolError(MASKED_WRITE);
       await ensureParentDirInside(workspace, abs);
       await (0, import_promises15.writeFile)(abs, content, "utf8");
       return { path: rel, bytes: Buffer.byteLength(content) };
     },
     async apply_patch(args) {
       const patch = str2(args, "patch");
+      const lines = patch.split("\n");
+      const markers = (sign, header) => lines.filter((l) => l.startsWith(sign) && !l.startsWith(header)).reduce((n, l) => n + count(l, REDACTED), 0);
+      if (markers("+", "+++") > markers("-", "---")) throw new ToolError(MASKED_WRITE);
       const dir = await (0, import_promises15.mkdtemp)(import_node_path24.default.join((0, import_node_os9.tmpdir)(), "peeps-patch-"));
       const file = import_node_path24.default.join(dir, "change.patch");
       await (0, import_promises15.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
@@ -6961,12 +7028,12 @@ function createToolServer(env, deps = {}) {
         await runGit(["apply", "--recount", "--whitespace=nowarn", file]);
       } catch (error) {
         const e = error;
-        throw new ToolError(`git apply failed: ${redact((e.stderr ?? e.message).slice(0, 2e3))}`);
+        throw new ToolError(`git apply failed: ${redactSource((e.stderr ?? e.message).slice(0, 2e3))}`);
       }
       const { stdout } = await runGit(["status", "--porcelain"]);
       return {
         applied: true,
-        changedFiles: stdout.trim().split("\n").filter(Boolean).map(redact)
+        changedFiles: stdout.trim().split("\n").filter(Boolean).map(redactSource)
       };
     },
     async run_tests(args) {
@@ -7063,7 +7130,7 @@ function createToolServer(env, deps = {}) {
     },
     async git_status() {
       const { stdout } = await runGit(["status", "--porcelain"]);
-      const changedFiles = stdout.trim().split("\n").filter(Boolean).map(redact);
+      const changedFiles = stdout.trim().split("\n").filter(Boolean).map(redactSource);
       let digests;
       try {
         digests = await changedFilesWithDigests(workspace, runGit);
@@ -7075,15 +7142,15 @@ function createToolServer(env, deps = {}) {
         changedFiles,
         files: digests.files.map((f) => ({
           ...f,
-          path: redact(f.path),
-          ...f.from === void 0 ? {} : { from: redact(f.from) }
+          path: redactSource(f.path),
+          ...f.from === void 0 ? {} : { from: redactSource(f.from) }
         })),
         filesTruncated: digests.truncated
       };
     },
     async git_diff() {
       const { stdout } = await runGit(["diff"], { maxBuffer: 8 * 1024 * 1024 });
-      return { diff: redact(stdout.slice(0, MAX_FILE_BYTES)) };
+      return { diff: redactSource(stdout.slice(0, MAX_FILE_BYTES)) };
     },
     async git_commit_push(args) {
       const branch = str2(args, "branch");
@@ -7120,7 +7187,7 @@ function createToolServer(env, deps = {}) {
           if (stage.length > 0) {
             const ignored = (await lit("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...stage)).stdout.split("\0").filter(Boolean);
             if (ignored.length > 0) {
-              throw new ToolError(`path is not committed because it is ignored by .gitignore: ${ignored.slice(0, 10).map(redact).join(", ")}`);
+              throw new ToolError(`path is not committed because it is ignored by .gitignore: ${ignored.slice(0, 10).map(redactSource).join(", ")}`);
             }
           }
         } catch (error) {
@@ -7128,7 +7195,7 @@ function createToolServer(env, deps = {}) {
           throw new ToolError(`could not read the listed paths' state: ${gitSaid(error)}`);
         }
         if (stage.length === 0) {
-          throw new ToolError(`nothing to commit? none of the listed paths exists or is tracked: ${skippedPaths.slice(0, 10).map(redact).join(", ")}`);
+          throw new ToolError(`nothing to commit? none of the listed paths exists or is tracked: ${skippedPaths.slice(0, 10).map(redactSource).join(", ")}`);
         }
       }
       await git("config", "user.name", "peeps[bot]");
@@ -7182,7 +7249,7 @@ function createToolServer(env, deps = {}) {
           }
           if (unlisted.length > 0) {
             throw new ToolError(
-              `the commit holds paths that were not listed: ${unlisted.slice(0, 10).map(redact).join(", ")}${unlisted.length > 10 ? ` and ${unlisted.length - 10} more` : ""} (a commit hook staged or committed them, or a listed file replaced a folder); nothing was pushed`
+              `the commit holds paths that were not listed: ${unlisted.slice(0, 10).map(redactSource).join(", ")}${unlisted.length > 10 ? ` and ${unlisted.length - 10} more` : ""} (a commit hook staged or committed them, or a listed file replaced a folder); nothing was pushed`
             );
           }
           throw new ToolError("a commit hook made another commit after this one; both were undone and nothing was pushed");
@@ -7214,9 +7281,9 @@ function createToolServer(env, deps = {}) {
         branch,
         sha,
         summary: redact(commit.stdout.split("\n")[0] ?? ""),
-        committedPaths: committed.slice(0, MAX_COMMIT_PATHS).map(redact),
+        committedPaths: committed.slice(0, MAX_COMMIT_PATHS).map(redactSource),
         ...committedPathsTruncated ? { committedPathsTruncated: true } : {},
-        ...paths === null ? {} : { skippedPaths: skippedPaths.map(redact) }
+        ...paths === null ? {} : { skippedPaths: skippedPaths.map(redactSource) }
       };
     }
   };
@@ -7244,6 +7311,11 @@ function createToolServer(env, deps = {}) {
     handlers,
     setTestEnv: (vars) => {
       testEnv = vars;
+    },
+    addSecrets: (values) => {
+      secrets = [...secrets, ...values];
+      redact = makeRedactor(process.env, secrets);
+      redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
     }
   };
 }
@@ -7487,11 +7559,12 @@ function frameworkOf(env) {
 async function runAgent(env, peeps, options = {}) {
   if (!env.sessionId) throw new Error("`session-id` is required in agent mode (Peeps passes it)");
   const server = createToolServer(env);
+  let jobRedact = makeRedactor(process.env);
   const framework = frameworkOf(env);
   let device = null;
   if (env.deviceTools) {
     if (framework === "appium") {
-      device = createDeviceTools(env, { redact: makeRedactor(process.env), deps: options.deviceDeps });
+      device = createDeviceTools(env, { redact: (text2) => jobRedact(text2), deps: options.deviceDeps });
     } else {
       console.log(`[peeps] device-tools is for Appium suites; this one is ${framework}, so no device tools are offered`);
     }
@@ -7511,8 +7584,12 @@ async function runAgent(env, peeps, options = {}) {
   );
   const expiresAt = new Date(attach.expiresAt).getTime();
   console.log(`[peeps] agent session ${attach.sessionId} (${attach.kind}) attached; ${specs.length} tools; cap ${attach.expiresAt}`);
-  const environment = planEnvironmentVariables(attachEnvironment(attach.environment), process.env);
+  const handed = attachEnvironment(attach.environment);
+  const environment = planEnvironmentVariables(handed, process.env);
   if (environment.log) console.log(environment.log);
+  const secrets = await exportAgentVariables(env, peeps, { handed: handed !== null });
+  jobRedact = makeRedactor(process.env, secrets);
+  server.addSecrets(secrets);
   server.setTestEnv(environment.vars);
   const host = device;
   const onSignal = (signal) => {
