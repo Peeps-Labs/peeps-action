@@ -10,8 +10,11 @@
  * wins, the same rule as `BASE_URL`, and the log names variables, never their
  * values. GitHub only: GitLab has no way to mask a value while a job runs.
  *
- * Agent mode never gets them: its tools read the environment on Peeps' agent's
- * behalf. The run that checks a fix is a run Peeps started, so it does.
+ * A heal's or a generation's agent job asks once it has attached: by its
+ * session when Peeps handed it an environment, else by the workflow's own
+ * `peeps-environment`, so the tests its `run_tests` runs read them. The tool
+ * server masks each value in every result Peeps' agent reads (`addSecrets`).
+ * The run that checks a fix is a run Peeps started, so it asks by its batch.
  */
 
 import type { RunnerEnv } from "./env";
@@ -21,6 +24,11 @@ import { PeepsHttpError, type PeepsClient } from "./peeps";
 export interface SharedVariable {
   key: string;
   value: string;
+  /**
+   * A password or API key. An agent job masks it in every result whatever its
+   * length; Peeps from before this sends none, and then every value counts.
+   */
+  secret?: boolean;
 }
 
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -109,46 +117,49 @@ interface VariablesAnswer {
 async function fetchAndExport(
   peeps: PeepsClient,
   body: Record<string, unknown>,
-  options: { asked: string; quietWhenNotFound: boolean },
-): Promise<void> {
+  options: { asked: string; quietWhen: ReadonlyArray<number> },
+): Promise<string[]> {
   let answer: VariablesAnswer;
   try {
     answer = await peeps.post<VariablesAnswer>("/api/v1/ci/environment-variables", body);
   } catch (error) {
-    if (options.quietWhenNotFound && error instanceof PeepsHttpError && error.status === 404) {
+    if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
       console.log("[peeps] no variables from Peeps for this run");
-      return;
+      return [];
     }
     const message = error instanceof Error ? error.message : String(error);
     console.log(
       `::warning::Could not get the variables of ${options.asked}; the tests run without them. ${nameForLog(message)}`,
     );
-    return;
+    return [];
   }
   const variables = Array.isArray(answer.variables) ? answer.variables : [];
   const where = `Peeps ${nameForLog(answer.project ?? "")} environment ${nameForLog(answer.environment ?? "")}`;
   if (variables.length === 0) {
     console.log(`[peeps] ${where} has no variables switched on for CI`);
-    return;
+    return [];
   }
-  exportSharedVariables(variables, { source: where });
+  const { set } = exportSharedVariables(variables, { source: where });
+  // The secrets set, for an agent job's results. The rest are in the
+  // environment now, which its redactor already reads by its own rule.
+  return variables.filter((v) => set.includes(v.key) && v.secret !== false).map((v) => v.value);
 }
 
 /**
  * A run the workflow started: ask Peeps for the `peeps-environment` input's
  * variables and export them.
  */
-export async function exportWorkflowVariables(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
+export async function exportWorkflowVariables(env: RunnerEnv, peeps: PeepsClient): Promise<string[]> {
   const from = env.sharedVariablesFrom;
-  if (!from) return;
+  if (!from) return [];
   if (env.platform !== "github") {
     console.log("[peeps] peeps-environment is ignored outside GitHub Actions: GitLab cannot mask a value in the job log.");
-    return;
+    return [];
   }
-  await fetchAndExport(
+  return fetchAndExport(
     peeps,
     { environment: from.environment, project: from.project },
-    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhenNotFound: false },
+    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhen: [] },
   );
 }
 
@@ -161,6 +172,29 @@ export async function exportDispatchedVariables(env: RunnerEnv, peeps: PeepsClie
   await fetchAndExport(
     peeps,
     { batchId: env.sessionId },
-    { asked: "this run's Peeps environment", quietWhenNotFound: true },
+    { asked: "this run's Peeps environment", quietWhen: [404] },
+  );
+}
+
+/**
+ * A heal's or a generation's agent job, once attached: the variables of the
+ * environment Peeps handed the session, asked for by the session; with none
+ * handed (a heal of a run the workflow started), those of the workflow's own
+ * `peeps-environment`, as its report run got. Returns the secrets it set, for
+ * the tool server to mask in every result whatever their length; the rest it
+ * masks by the job's rule for environment variables. GitHub only, like the rest.
+ */
+export async function exportAgentVariables(
+  env: RunnerEnv,
+  peeps: PeepsClient,
+  options: { handed: boolean },
+): Promise<string[]> {
+  if (!options.handed) return exportWorkflowVariables(env, peeps);
+  if (env.platform !== "github" || !env.sessionId) return [];
+  // 404: nothing switched on, or none handed; 400: a Peeps from before this.
+  return fetchAndExport(
+    peeps,
+    { sessionId: env.sessionId },
+    { asked: "this session's Peeps environment", quietWhen: [400, 404] },
   );
 }

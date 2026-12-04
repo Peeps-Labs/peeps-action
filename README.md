@@ -567,8 +567,14 @@ always has.
 GitHub Actions only for now: GitLab can't mask a value while a job runs, so
 there the action sets none of them. An `inventory` run Peeps starts doesn't get
 them either, so a config that needs one to list its tests should fall back to a
-placeholder. The agent session that writes a fix or a
-new test never gets them; the run that checks a fix does.
+placeholder. An agent session (a heal or a new test) gets variables for the
+tests `run_tests` runs: those of the environment Peeps runs it in, or, when
+Peeps names none (a heal of a run your workflow started), those of your
+workflow's `peeps-environment`, as that run got. Each value is masked in the
+job log. In the results Peeps' agent reads, a password or API key of 3
+characters or more is masked whatever its name (one under 8 only as a word of
+its own, not inside a path), and other values the way the job masks its own
+environment (8 characters or more). The run that checks a fix gets them too.
 
 ## Modes
 
@@ -791,6 +797,19 @@ action detects GitLab from `GITLAB_CI` and reads:
 Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
+
+## 1.18.0
+
+- Variables from Peeps: an agent session (a heal or a new test) now gets
+  **Send to CI** variables for its `run_tests`, so a heal of a test that signs
+  in can run it: those of the environment Peeps runs the session in, or, when
+  Peeps names none (a heal of a pull request's run), those of the workflow's
+  `peeps-environment`. Each value is masked in the job log. In tool results a
+  password or API key of 3 characters or more is masked whatever its name (one
+  under 8 only as a word of its own), and other values as the job's own
+  environment is (8 characters or more). A session Peeps names an environment
+  for needs a Peeps that sends them; with an older one it runs without them, as
+  before.
 
 ## 1.17.0
 

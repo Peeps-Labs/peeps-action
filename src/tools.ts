@@ -59,6 +59,13 @@ export interface ToolServer {
   handlers: Record<string, ToolHandler>;
   /** What every process `run_tests` starts gets on top of the job's environment. */
   setTestEnv: (vars: Record<string, string>) => void;
+  /**
+   * Mask these values in every result from now on, whatever their name: the
+   * session's "Send to CI" secrets (`exportAgentVariables`). Also re-reads the
+   * environment, so a variable set since the server started is masked by the
+   * job's own rule.
+   */
+  addSecrets: (values: ReadonlyArray<string>) => void;
 }
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -451,15 +458,32 @@ export async function commitPaths(workspace: string, value: unknown): Promise<st
  * the secrets the customer exposed to this job. Cheap, and it closes the
  * obvious leak (a test printing `process.env.TOKEN` into a trace or stdout).
  */
-export function makeRedactor(env: NodeJS.ProcessEnv): (text: string) => string {
-  const values = Object.entries(env)
-    .filter(([k, v]) => v && v.length >= 8 && isSecretish(k))
-    .map(([, v]) => v!)
-    .sort((a, b) => b.length - a.length);
+export function makeRedactor(env: NodeJS.ProcessEnv, secrets: ReadonlyArray<string> = []): (text: string) => string {
+  const values = [
+    ...new Set([
+      ...Object.entries(env)
+        .filter(([k, v]) => v && v.length >= 8 && isSecretish(k))
+        .map(([, v]) => v!),
+      // Values known to be secrets (Peeps' "Send to CI" variables), whatever
+      // their name; anything shorter than this would cut up ordinary text.
+      ...secrets.filter((v) => v.length >= MIN_SECRET_LENGTH),
+    ]),
+  ].sort((a, b) => b.length - a.length);
   if (values.length === 0) return (t) => t;
-  const pattern = new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // A short secret is a word on its own, never part of one: a password
+  // `test` must not blank out `tests/test_a.py`.
+  const pattern = new RegExp(
+    values
+      .map((v) => (v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_])${escape(v)}(?![A-Za-z0-9_])`))
+      .join("|"),
+    "g",
+  );
   return (text) => text.replace(pattern, "[redacted]");
 }
+
+/** The shortest known secret `makeRedactor` masks. */
+export const MIN_SECRET_LENGTH = 3;
 
 function isSecretish(key: string): boolean {
   if (ALWAYS_MASK_KEYS.has(key)) return true;
@@ -512,7 +536,8 @@ export interface ToolServerDeps {
 
 export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): ToolServer {
   const workspace = env.workspace;
-  const redact = makeRedactor(process.env);
+  let secrets: ReadonlyArray<string> = [];
+  let redact = makeRedactor(process.env, secrets);
 
   // The Peeps environment, known only once the session has attached. Handed to
   // each test process and never written to `process.env`: the redactor masks
@@ -1024,6 +1049,10 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
     handlers,
     setTestEnv: (vars) => {
       testEnv = vars;
+    },
+    addSecrets: (values) => {
+      secrets = [...secrets, ...values];
+      redact = makeRedactor(process.env, secrets);
     },
   };
 }

@@ -778,7 +778,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path7 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.17.0";
+var ACTION_VERSION = "1.18.0";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -4492,35 +4492,36 @@ async function fetchAndExport(peeps, body, options) {
   try {
     answer = await peeps.post("/api/v1/ci/environment-variables", body);
   } catch (error) {
-    if (options.quietWhenNotFound && error instanceof PeepsHttpError && error.status === 404) {
+    if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
       console.log("[peeps] no variables from Peeps for this run");
-      return;
+      return [];
     }
     const message = error instanceof Error ? error.message : String(error);
     console.log(
       `::warning::Could not get the variables of ${options.asked}; the tests run without them. ${nameForLog(message)}`
     );
-    return;
+    return [];
   }
   const variables = Array.isArray(answer.variables) ? answer.variables : [];
   const where = `Peeps ${nameForLog(answer.project ?? "")} environment ${nameForLog(answer.environment ?? "")}`;
   if (variables.length === 0) {
     console.log(`[peeps] ${where} has no variables switched on for CI`);
-    return;
+    return [];
   }
-  exportSharedVariables(variables, { source: where });
+  const { set } = exportSharedVariables(variables, { source: where });
+  return variables.filter((v) => set.includes(v.key) && v.secret !== false).map((v) => v.value);
 }
 async function exportWorkflowVariables(env, peeps) {
   const from = env.sharedVariablesFrom;
-  if (!from) return;
+  if (!from) return [];
   if (env.platform !== "github") {
     console.log("[peeps] peeps-environment is ignored outside GitHub Actions: GitLab cannot mask a value in the job log.");
-    return;
+    return [];
   }
-  await fetchAndExport(
+  return fetchAndExport(
     peeps,
     { environment: from.environment, project: from.project },
-    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhenNotFound: false }
+    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhen: [] }
   );
 }
 async function exportDispatchedVariables(env, peeps) {
@@ -4528,7 +4529,16 @@ async function exportDispatchedVariables(env, peeps) {
   await fetchAndExport(
     peeps,
     { batchId: env.sessionId },
-    { asked: "this run's Peeps environment", quietWhenNotFound: true }
+    { asked: "this run's Peeps environment", quietWhen: [404] }
+  );
+}
+async function exportAgentVariables(env, peeps, options) {
+  if (!options.handed) return exportWorkflowVariables(env, peeps);
+  if (env.platform !== "github" || !env.sessionId) return [];
+  return fetchAndExport(
+    peeps,
+    { sessionId: env.sessionId },
+    { asked: "this session's Peeps environment", quietWhen: [400, 404] }
   );
 }
 
@@ -6835,12 +6845,24 @@ async function commitPaths(workspace, value) {
   }
   return [...out];
 }
-function makeRedactor(env) {
-  const values = Object.entries(env).filter(([k, v]) => v && v.length >= 8 && isSecretish(k)).map(([, v]) => v).sort((a, b) => b.length - a.length);
+function makeRedactor(env, secrets = []) {
+  const values = [
+    .../* @__PURE__ */ new Set([
+      ...Object.entries(env).filter(([k, v]) => v && v.length >= 8 && isSecretish(k)).map(([, v]) => v),
+      // Values known to be secrets (Peeps' "Send to CI" variables), whatever
+      // their name; anything shorter than this would cut up ordinary text.
+      ...secrets.filter((v) => v.length >= MIN_SECRET_LENGTH)
+    ])
+  ].sort((a, b) => b.length - a.length);
   if (values.length === 0) return (t) => t;
-  const pattern = new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  const escape = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    values.map((v) => v.length >= 8 ? escape(v) : `(?<![A-Za-z0-9_])${escape(v)}(?![A-Za-z0-9_])`).join("|"),
+    "g"
+  );
   return (text2) => text2.replace(pattern, "[redacted]");
 }
+var MIN_SECRET_LENGTH = 3;
 function isSecretish(key) {
   if (ALWAYS_MASK_KEYS.has(key)) return true;
   if (SAFE_ENV_KEYS.has(key)) return false;
@@ -6868,7 +6890,8 @@ var ALWAYS_MASK_KEYS = /* @__PURE__ */ new Set([
 var SAFE_ENV_KEYS = /* @__PURE__ */ new Set(["PATH", "HOME", "PWD", "SHELL", "LANG", "TERM", "NODE_OPTIONS", "CI", "BASE_URL", "PEEPS_API_URL", "PEEPS_PREVIEW_URL"]);
 function createToolServer(env, deps = {}) {
   const workspace = env.workspace;
-  const redact = makeRedactor(process.env);
+  let secrets = [];
+  let redact = makeRedactor(process.env, secrets);
   let testEnv = {};
   const runGit = (args, options = {}) => execFileAsync3("git", ["-c", `safe.directory=${workspace}`, ...args], {
     cwd: workspace,
@@ -7244,6 +7267,10 @@ function createToolServer(env, deps = {}) {
     handlers,
     setTestEnv: (vars) => {
       testEnv = vars;
+    },
+    addSecrets: (values) => {
+      secrets = [...secrets, ...values];
+      redact = makeRedactor(process.env, secrets);
     }
   };
 }
@@ -7487,11 +7514,12 @@ function frameworkOf(env) {
 async function runAgent(env, peeps, options = {}) {
   if (!env.sessionId) throw new Error("`session-id` is required in agent mode (Peeps passes it)");
   const server = createToolServer(env);
+  let jobRedact = makeRedactor(process.env);
   const framework = frameworkOf(env);
   let device = null;
   if (env.deviceTools) {
     if (framework === "appium") {
-      device = createDeviceTools(env, { redact: makeRedactor(process.env), deps: options.deviceDeps });
+      device = createDeviceTools(env, { redact: (text2) => jobRedact(text2), deps: options.deviceDeps });
     } else {
       console.log(`[peeps] device-tools is for Appium suites; this one is ${framework}, so no device tools are offered`);
     }
@@ -7511,8 +7539,12 @@ async function runAgent(env, peeps, options = {}) {
   );
   const expiresAt = new Date(attach.expiresAt).getTime();
   console.log(`[peeps] agent session ${attach.sessionId} (${attach.kind}) attached; ${specs.length} tools; cap ${attach.expiresAt}`);
-  const environment = planEnvironmentVariables(attachEnvironment(attach.environment), process.env);
+  const handed = attachEnvironment(attach.environment);
+  const environment = planEnvironmentVariables(handed, process.env);
   if (environment.log) console.log(environment.log);
+  const secrets = await exportAgentVariables(env, peeps, { handed: handed !== null });
+  jobRedact = makeRedactor(process.env, secrets);
+  server.addSecrets(secrets);
   server.setTestEnv(environment.vars);
   const host = device;
   const onSignal = (signal) => {

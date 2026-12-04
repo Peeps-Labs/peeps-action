@@ -133,6 +133,15 @@ test("the redactor masks the longest match first", () => {
   assert.equal(redact("abcdefghijkl"), "[redacted]");
 });
 
+test("a short known secret is masked as a word, never inside one", () => {
+  const redact = makeRedactor({}, ["test", "4821", "ab"]);
+  assert.equal(redact("password=test pin 4821."), "password=[redacted] pin [redacted].");
+  // Part of a word or a path: left alone, so the agent can still open it.
+  assert.equal(redact("tests/test_a.py ran 14821 times"), "tests/test_a.py ran 14821 times");
+  // Under 3 characters: not masked at all.
+  assert.equal(redact("ab"), "ab");
+});
+
 test("patchPaths reports both sides of a rename", async () => {
   const runGit = (_args: string[]) =>
     Promise.resolve({ stdout: "1\t1\told/name.ts => new/name.ts\n" });
