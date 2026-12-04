@@ -741,7 +741,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       const { stdout } = await runGit(["status", "--porcelain"]);
       return {
         applied: true,
-        changedFiles: stdout.trim().split("\n").filter(Boolean).map(redact),
+        changedFiles: stdout.trim().split("\n").filter(Boolean).map(redactSource),
       };
     },
 
@@ -867,10 +867,11 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
 
     async git_status() {
       const { stdout } = await runGit(["status", "--porcelain"]);
-      // Redacted like every other result: a path can carry a secret (a branch
-      // or fixture named after one), and `git_diff` next door already did this.
+      // Redacted like `git_diff` next door, with the source rule: a path can
+      // carry a secret (a fixture named after one), and the agent must be able
+      // to match these paths to what `read_file` and `grep` show.
       // As before, for every Peeps server that reads only this.
-      const changedFiles = stdout.trim().split("\n").filter(Boolean).map(redact);
+      const changedFiles = stdout.trim().split("\n").filter(Boolean).map(redactSource);
       // `files` is additive and must never cost a caller `changedFiles`: when
       // the listing fails, it is left out and the failure said.
       let digests;
@@ -884,8 +885,8 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
         changedFiles,
         files: digests.files.map((f) => ({
           ...f,
-          path: redact(f.path),
-          ...(f.from === undefined ? {} : { from: redact(f.from) }),
+          path: redactSource(f.path),
+          ...(f.from === undefined ? {} : { from: redactSource(f.from) }),
         })),
         filesTruncated: digests.truncated,
       };

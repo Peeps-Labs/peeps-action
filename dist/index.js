@@ -7024,7 +7024,7 @@ function createToolServer(env, deps = {}) {
       const { stdout } = await runGit(["status", "--porcelain"]);
       return {
         applied: true,
-        changedFiles: stdout.trim().split("\n").filter(Boolean).map(redact)
+        changedFiles: stdout.trim().split("\n").filter(Boolean).map(redactSource)
       };
     },
     async run_tests(args) {
@@ -7121,7 +7121,7 @@ function createToolServer(env, deps = {}) {
     },
     async git_status() {
       const { stdout } = await runGit(["status", "--porcelain"]);
-      const changedFiles = stdout.trim().split("\n").filter(Boolean).map(redact);
+      const changedFiles = stdout.trim().split("\n").filter(Boolean).map(redactSource);
       let digests;
       try {
         digests = await changedFilesWithDigests(workspace, runGit);
@@ -7133,8 +7133,8 @@ function createToolServer(env, deps = {}) {
         changedFiles,
         files: digests.files.map((f) => ({
           ...f,
-          path: redact(f.path),
-          ...f.from === void 0 ? {} : { from: redact(f.from) }
+          path: redactSource(f.path),
+          ...f.from === void 0 ? {} : { from: redactSource(f.from) }
         })),
         filesTruncated: digests.truncated
       };

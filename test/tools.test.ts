@@ -295,6 +295,14 @@ test("a non-secret Send to CI value set after the server started doesn't mask th
   server.addSecrets([]);
   const read = (await server.handlers.read_file!({ path: "app.config.ts" })) as { content: string };
   assert.match(read.content, /https:\/\/staging\.example\.com/);
+  // git_status names a changed file the way read_file and grep do, even
+  // when a non-secret value set since is in its name.
+  process.env.SHARED_TEST_SPEC = "checkout1";
+  t.after(() => delete process.env.SHARED_TEST_SPEC);
+  server.addSecrets([]);
+  writeFileSync(path.join(root, "checkout1.spec.ts"), "it('x', () => {});\n");
+  const status = (await server.handlers.git_status!({})) as { changedFiles: string[] };
+  assert.ok(status.changedFiles.some((f) => f.endsWith("checkout1.spec.ts")), JSON.stringify(status));
 });
 
 test("git_commit_push never stages a temporary WebdriverIO config the action wrote", async () => {
