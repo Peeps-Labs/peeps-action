@@ -23,6 +23,7 @@ import type { RunnerEnv } from "./env";
 import { hideEnvironmentUrls, type PlanEnvironment, planEnvironmentVariables } from "./environment";
 import type { PeepsClient } from "./peeps";
 import { resolveFramework } from "./pytest";
+import { exportAgentVariables } from "./shared-variables";
 import { createToolServer, makeRedactor, type ToolHandler } from "./tools";
 import { ACTION_VERSION } from "./version";
 
@@ -54,11 +55,14 @@ function frameworkOf(env: RunnerEnv): string {
 export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: AgentOptions = {}): Promise<void> {
   if (!env.sessionId) throw new Error("`session-id` is required in agent mode (Peeps passes it)");
   const server = createToolServer(env);
+  // The job's secret-looking values, masked in every result; read again once
+  // the session's "Send to CI" variables are set, below.
+  let jobRedact = makeRedactor(process.env);
   const framework = frameworkOf(env);
   let device: DeviceToolHost | null = null;
   if (env.deviceTools) {
     if (framework === "appium") {
-      device = createDeviceTools(env, { redact: makeRedactor(process.env), deps: options.deviceDeps });
+      device = createDeviceTools(env, { redact: (text) => jobRedact(text), deps: options.deviceDeps });
     } else {
       console.log(`[peeps] device-tools is for Appium suites; this one is ${framework}, so no device tools are offered`);
     }
@@ -80,8 +84,18 @@ export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: Agen
   console.log(`[peeps] agent session ${attach.sessionId} (${attach.kind}) attached; ${specs.length} tools; cap ${attach.expiresAt}`);
   // Before anything starts: an environment this action cannot read stops the
   // job here, with no test run and no device session opened.
-  const environment = planEnvironmentVariables(attachEnvironment(attach.environment), process.env);
+  const handed = attachEnvironment(attach.environment);
+  const environment = planEnvironmentVariables(handed, process.env);
   if (environment.log) console.log(environment.log);
+  // "Send to CI" variables: the handed environment's, else the workflow's own
+  // `peeps-environment`'s. Masked in the job log and in every result Peeps'
+  // agent reads, so a test that signs in runs here as it does in a run there
+  // (shared-variables.ts).
+  const secrets = await exportAgentVariables(env, peeps, { handed: handed !== null });
+  // Rebuilt even with no secret: a variable just set is in the environment,
+  // which each redactor reads only when it is built.
+  jobRedact = makeRedactor(process.env, secrets);
+  server.addSecrets(secrets);
   server.setTestEnv(environment.vars);
   // However the job ends: a run_tests still running WebdriverIO is stopped and
   // its temporary config removed; Appium and the device session are closed.

@@ -137,8 +137,19 @@ which URL runs.
 
 **Peeps can send your runs the variables you turn on in Peeps.** A variable with
 **Send to CI** on in a Peeps environment, a password included, reaches a `run`
-mode job in that environment, and a `report` mode job that names it with
-`peeps-environment`. Peeps sends it only to a job whose OIDC token proves your
+mode job in that environment, a `report` mode job that names it with
+`peeps-environment`, and an `agent` mode session Peeps runs in that environment
+or, when Peeps names none, whose workflow names it with `peeps-environment`.
+In an agent session a password or API key is masked in tool results too,
+whatever its name: in what the tests print, and files git ignores, at 3
+characters or more (under 8 only as a word of its own), and in the
+repository's other files, diffs and search results at 8 or more. So a 1- or
+2-character secret is never masked there, and one of 3 to 7 is not masked
+where your repository's code, or a test output git doesn't ignore, holds it.
+Any other value is masked in what the tests print as the job's own
+environment is (8 characters or more). Peeps'
+agent reads the mask, not the secret; the code it writes still runs with them. Peeps sends it only to a job whose OIDC
+token proves your
 repository, and the action masks each value in the job log before anything else
 runs, then sets it for the test process unless your workflow sets that name
 itself. It never sets names that change how a program starts or that the CI

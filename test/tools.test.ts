@@ -133,6 +133,19 @@ test("the redactor masks the longest match first", () => {
   assert.equal(redact("abcdefghijkl"), "[redacted]");
 });
 
+test("a short known secret is masked as a word, never inside one", () => {
+  const redact = makeRedactor({}, ["test", "4821", "ab"]);
+  assert.equal(redact("password=test pin 4821."), "password=[redacted] pin [redacted].");
+  // Part of a word or a path: left alone, so the agent can still open it.
+  assert.equal(redact("tests/test_a.py ran 14821 times"), "tests/test_a.py ran 14821 times");
+  // A path segment, a host label or a hyphenated part: left alone too.
+  assert.equal(redact("specs/test/a.ts https://test.example.com sign-test-1"), "specs/test/a.ts https://test.example.com sign-test-1");
+  // Quoted, after a colon, or closing a sentence: still masked.
+  assert.equal(redact('"test" user:4821 was test.'), '"[redacted]" user:[redacted] was [redacted].');
+  // Under 3 characters: not masked at all.
+  assert.equal(redact("ab"), "ab");
+});
+
 test("patchPaths reports both sides of a rename", async () => {
   const runGit = (_args: string[]) =>
     Promise.resolve({ stdout: "1\t1\told/name.ts => new/name.ts\n" });
@@ -233,6 +246,68 @@ test("a symlinked folder that stays inside the workspace is allowed", async () =
   await symlink(path.join(ws, "real"), path.join(ws, "alias"));
   await ensureParentDirInside(ws, jailForWrite(ws, "alias/sub/x.spec.ts"));
   assert.ok((await stat(path.join(ws, "real/sub"))).isDirectory());
+});
+
+test("a short secret stays readable in the repository's own text, and no write saves the mask", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "peeps-mask-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  git("init", "-q");
+  git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "init");
+  writeFileSync(path.join(root, "login.spec.ts"), "test('signs in', () => { role('admin'); token('s3cr3t-long-value'); });\n");
+  const server = createToolServer(readRunnerEnv({ GITHUB_WORKSPACE: root }));
+  server.addSecrets(["test", "admin", "s3cr3t-long-value"]);
+  // Source: a short secret that is a common word is left alone; a long one is masked.
+  const read = (await server.handlers.read_file!({ path: "login.spec.ts" })) as { content: string };
+  assert.equal(read.content, "test('signs in', () => { role('admin'); token('[redacted]'); });\n");
+  const grep = (await server.handlers.grep!({ pattern: "signs" })) as { matches: Array<{ text: string }> };
+  assert.match(grep.matches[0]!.text, /^test\('signs in'/);
+  // A rewrite that would save the mask is refused, and the file is unchanged.
+  await assert.rejects(
+    server.handlers.write_file!({ path: "login.spec.ts", content: read.content.replace("signs in", "logs in") }),
+    /refused: the content adds \[redacted\]/,
+  );
+  await assert.rejects(
+    server.handlers.apply_patch!({ patch: "--- a/x.ts\n+++ b/x.ts\n@@ -0,0 +1 @@\n+const t = '[redacted]';\n" }),
+    /refused: the content adds \[redacted\]/,
+  );
+  assert.match(await readFile(path.join(root, "login.spec.ts"), "utf8"), /s3cr3t-long-value/);
+  // A file that already held the marker can be rewritten without adding one,
+  // with either tool.
+  writeFileSync(path.join(root, "notes.md"), "shown as [redacted]\n");
+  await server.handlers.write_file!({ path: "notes.md", content: "shown as [redacted], always\n" });
+  await server.handlers.apply_patch!({ patch: "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-shown as [redacted], always\n+shown as [redacted], still\n" });
+  assert.equal(await readFile(path.join(root, "notes.md"), "utf8"), "shown as [redacted], still\n");
+  // What the tests wrote, which git ignores, is read like their output: masked.
+  writeFileSync(path.join(root, ".gitignore"), "test-results/\n");
+  mkdirSync(path.join(root, "test-results", "a"), { recursive: true });
+  writeFileSync(path.join(root, "test-results", "a", "error-context.md"), "typed admin into the password field\n");
+  const output = (await server.handlers.read_file!({ path: "test-results/a/error-context.md" })) as { content: string };
+  assert.equal(output.content, "typed [redacted] into the password field\n");
+  // However the path is spelled, as `jail` reads it.
+  const slashed = (await server.handlers.grep!({ pattern: "typed", path: "/test-results" })) as { matches: Array<{ text: string }> };
+  assert.equal(slashed.matches[0]!.text, "typed [redacted] into the password field");
+  const slashedRead = (await server.handlers.read_file!({ path: "/test-results/a/error-context.md" })) as { content: string };
+  assert.equal(slashedRead.content, "typed [redacted] into the password field\n");
+});
+
+test("a non-secret Send to CI value set after the server started doesn't mask the repository's code", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "peeps-mask-"));
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  writeFileSync(path.join(root, "app.config.ts"), "export const url = process.env.APP_URL ?? 'https://staging.example.com';\n");
+  const server = createToolServer(readRunnerEnv({ GITHUB_WORKSPACE: root }));
+  process.env.SHARED_TEST_APP_URL = "https://staging.example.com";
+  t.after(() => delete process.env.SHARED_TEST_APP_URL);
+  server.addSecrets([]);
+  const read = (await server.handlers.read_file!({ path: "app.config.ts" })) as { content: string };
+  assert.match(read.content, /https:\/\/staging\.example\.com/);
+  // git_status names a changed file the way read_file and grep do, even
+  // when a non-secret value set since is in its name.
+  process.env.SHARED_TEST_SPEC = "checkout1";
+  t.after(() => delete process.env.SHARED_TEST_SPEC);
+  server.addSecrets([]);
+  writeFileSync(path.join(root, "checkout1.spec.ts"), "it('x', () => {});\n");
+  const status = (await server.handlers.git_status!({})) as { changedFiles: string[] };
+  assert.ok(status.changedFiles.some((f) => f.endsWith("checkout1.spec.ts")), JSON.stringify(status));
 });
 
 test("git_commit_push never stages a temporary WebdriverIO config the action wrote", async () => {

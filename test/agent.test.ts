@@ -118,7 +118,9 @@ async function hookJob(t: { after: (fn: () => Promise<void>) => void }): Promise
   await writeFile(
     path.join(ws, ".peeps/run-tests"),
     `#!/bin/sh\nprintf '<testsuite><testcase classname="tests.test_a" name="${TITLE}" file="tests/test_a.py"/></testsuite>' > "$1"\n` +
-      `echo "BASE_URL=$BASE_URL"\necho "PEEPS_BASE_URL=$PEEPS_BASE_URL"\necho "PEEPS_ENVIRONMENT=$PEEPS_ENVIRONMENT"\n`,
+      `echo "BASE_URL=$BASE_URL"\necho "PEEPS_BASE_URL=$PEEPS_BASE_URL"\necho "PEEPS_ENVIRONMENT=$PEEPS_ENVIRONMENT"\n` +
+      `echo "SESSION_TEST_MEMBER_EMAIL=$SESSION_TEST_MEMBER_EMAIL"\necho "CI_SESSION_TEST_PIN=$CI_SESSION_TEST_PIN"\n` +
+      `echo "SESSION_TEST_PLATFORM=$SESSION_TEST_PLATFORM"\necho "spec: specs/ios/sign-in.e2e.ts"\n`,
   );
   await chmod(path.join(ws, ".peeps/run-tests"), 0o755);
   await writeFile(path.join(ws, "tests/test_a.py"), "def test_a(): pass\n");
@@ -133,14 +135,22 @@ interface RunResult {
   result: { outputTail: string; results: Array<{ title: string; titleRedacted?: boolean }> };
 }
 
-/** A session that attaches with `answer`, asks for one run_tests, then ends. */
-function sessionAnswering(answer: Record<string, unknown>) {
+/**
+ * A session that attaches with `answer`, asks for one run_tests, then ends.
+ * Its environment's "Send to CI" variables are `variables`.
+ */
+function sessionAnswering(answer: Record<string, unknown>, variables: Array<{ key: string; value: string; secret?: boolean }> = []) {
   const delivered: RunResult[] = [];
+  const asked: unknown[] = [];
   let polls = 0;
   const peeps = {
     post: async (route: string, body: unknown) => {
       if (route.endsWith("/attach")) {
         return { sessionId: "s1", kind: "heal", expiresAt: new Date(Date.now() + 60_000).toISOString(), ...answer };
+      }
+      if (route === "/api/v1/ci/environment-variables") {
+        asked.push(body);
+        return { project: "IOS", environment: "dev", variables };
       }
       delivered.push(body as RunResult);
       return {};
@@ -151,7 +161,7 @@ function sessionAnswering(answer: Record<string, unknown>) {
       return { call: { id: "c1", seq: 1, tool: "run_tests", args: { file: "tests/test_a.py" } } };
     },
   } as unknown as PeepsClient;
-  return { peeps, delivered, polls: () => polls };
+  return { peeps, delivered, asked, polls: () => polls };
 }
 
 /** Runs with no `BASE_URL` of the workflow's, or with `workflow`'s. */
@@ -232,6 +242,74 @@ test("the environment stays out of the action's own process.env, so its values a
   // would not catch a write made after: ask the environment itself too.
   assert.deepEqual({ ...process.env }, before);
   assert.equal(makeRedactor(process.env)(TITLE), TITLE);
+});
+
+/** Runs as a GitHub Actions job, which is where Peeps sends variables. */
+function onGitHubActions(t: { after: (fn: () => void) => void }) {
+  const previous = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = "true";
+  t.after(() => {
+    delete process.env.SESSION_TEST_MEMBER_EMAIL;
+    delete process.env.CI_SESSION_TEST_PIN;
+    delete process.env.SESSION_TEST_PLATFORM;
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = previous;
+  });
+}
+
+test("a session handed an environment runs its tests with that environment's Send to CI variables, masked in what goes back", async (t) => {
+  workflowBaseUrl(t);
+  onGitHubActions(t);
+  const lines = t.mock.method(console, "log", () => {});
+  const session = sessionAnswering({ environment: { name: "dev", baseUrl: null } }, [
+    // Text, long enough for the job's own rule for environment variables.
+    { key: "SESSION_TEST_MEMBER_EMAIL", value: "member@example.com", secret: false },
+    // A secret: short, and a name that rule skips by prefix, masked anyway.
+    { key: "CI_SESSION_TEST_PIN", value: "4821", secret: true },
+    // Short text: masking it would blank out every path that holds it.
+    { key: "SESSION_TEST_PLATFORM", value: "ios", secret: false },
+  ]);
+  await runAgent(await hookJob(t), session.peeps);
+  assert.deepEqual(session.asked, [{ sessionId: "s1" }]);
+  const out = session.delivered[0]!;
+  assert.equal(out.ok, true, JSON.stringify(out));
+  // The test process read them; Peeps' agent reads only the mask.
+  assert.match(out.result.outputTail, /^SESSION_TEST_MEMBER_EMAIL=\[redacted\]$/m);
+  assert.match(out.result.outputTail, /^CI_SESSION_TEST_PIN=\[redacted\]$/m);
+  assert.doesNotMatch(JSON.stringify(out), /member@example\.com|4821/);
+  assert.match(out.result.outputTail, /^SESSION_TEST_PLATFORM=ios$/m);
+  assert.match(out.result.outputTail, /^spec: specs\/ios\/sign-in\.e2e\.ts$/m);
+  const said = lines.mock.calls.map((c) => String(c.arguments[0]));
+  assert.ok(said.includes("::add-mask::member@example.com"));
+  assert.ok(said.some((l) => /variables from Peeps IOS environment dev, masked: SESSION_TEST_MEMBER_EMAIL/.test(l)));
+});
+
+test("a session handed no environment gets the workflow's peeps-environment variables, masked", async (t) => {
+  workflowBaseUrl(t);
+  onGitHubActions(t);
+  t.mock.method(console, "log", () => {});
+  const session = sessionAnswering({ environment: null }, [
+    // No `secret` flag, as a Peeps from before it answers: counted as a secret.
+    { key: "CI_SESSION_TEST_PIN", value: "4821" },
+    { key: "SESSION_TEST_MEMBER_EMAIL", value: "member@example.com" },
+  ]);
+  const job = { ...(await hookJob(t)), sharedVariablesFrom: { environment: "DEV", project: null } } as RunnerEnv;
+  await runAgent(job, session.peeps);
+  assert.deepEqual(session.asked, [{ environment: "DEV", project: null }]);
+  assert.match(session.delivered[0]!.result.outputTail, /^SESSION_TEST_MEMBER_EMAIL=\[redacted\]$/m);
+  assert.match(session.delivered[0]!.result.outputTail, /^CI_SESSION_TEST_PIN=\[redacted\]$/m);
+});
+
+test("a session handed no environment, in a workflow that names none, asks Peeps for nothing", async (t) => {
+  workflowBaseUrl(t);
+  onGitHubActions(t);
+  t.mock.method(console, "log", () => {});
+  const session = sessionAnswering({ environment: null }, [
+    { key: "SESSION_TEST_MEMBER_EMAIL", value: "member@example.com" },
+  ]);
+  await runAgent(await hookJob(t), session.peeps);
+  assert.deepEqual(session.asked, []);
+  assert.match(session.delivered[0]!.result.outputTail, /^SESSION_TEST_MEMBER_EMAIL=$/m);
 });
 
 for (const environment of ["staging", 7, 0, "", true, false, [], {}, { name: "staging" }, { baseUrl: STAGING_URL }, { name: "", baseUrl: null }, { name: 7, baseUrl: null }, { name: "staging", baseUrl: 7 }]) {

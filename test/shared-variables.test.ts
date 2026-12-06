@@ -7,6 +7,7 @@ import {
   exportSharedVariables,
   exportWorkflowVariables,
   maskCommands,
+  exportAgentVariables,
 } from "../src/shared-variables";
 
 const originalFetch = globalThis.fetch;
@@ -227,4 +228,83 @@ test("peeps-environment is ignored on GitLab", async () => {
   await exportDispatchedVariables({ ...env, sessionId: "batch-1" }, new PeepsClient(env));
   assert.equal(calls.length, 0);
   assert.match(lines.join("\n"), /ignored outside GitHub Actions/);
+});
+
+test("an agent session Peeps handed an environment asks by session, exports them all and returns the secrets", async () => {
+  const env = readRunnerEnv({ ...GITHUB_JOB, INPUT_MODE: "agent", "INPUT_SESSION-ID": "session-1", "INPUT_PEEPS-ENVIRONMENT": "dev" });
+  const calls = answerPeeps(
+    () =>
+      new Response(
+        JSON.stringify({
+          project: "IOS",
+          environment: "dev",
+          variables: [
+            { key: "SHARED_TEST_VAR_C", value: "v-c", secret: true },
+            { key: "SHARED_TEST_VAR_T", value: "ios", secret: false },
+          ],
+        }),
+        { status: 200 },
+      ),
+  );
+  const previous = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = "true";
+  try {
+    const { lines, result } = await withConsole(() => exportAgentVariables(env, new PeepsClient(env), { handed: true }));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.url, "https://dev.peepsai.com/api/v1/ci/environment-variables");
+    // The handed environment, not the workflow's input.
+    assert.deepEqual(calls[0]!.body, { sessionId: "session-1" });
+    assert.equal(process.env.SHARED_TEST_VAR_C, "v-c");
+    assert.equal(process.env.SHARED_TEST_VAR_T, "ios");
+    // Every value is masked in the job log; only secrets come back.
+    assert.deepEqual(lines.slice(0, 2), ["::add-mask::v-c", "::add-mask::ios"]);
+    assert.deepEqual(result, ["v-c"]);
+  } finally {
+    delete process.env.SHARED_TEST_VAR_C;
+    delete process.env.SHARED_TEST_VAR_T;
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = previous;
+  }
+
+  // Nothing switched on (404), or a Peeps from before this (400): no warning.
+  for (const status of [404, 400]) {
+    answerPeeps(() => new Response(JSON.stringify({ error: "x" }), { status }));
+    const quiet = await withConsole(() => exportAgentVariables(env, new PeepsClient(env), { handed: true }));
+    assert.doesNotMatch(quiet.lines.join("\n"), /::warning::/);
+    assert.deepEqual(quiet.result, []);
+  }
+
+  // GitLab can't mask a value, so nothing is asked.
+  const gitlab = answerPeeps(() => new Response("{}", { status: 200 }));
+  await exportAgentVariables({ ...env, platform: "gitlab" }, new PeepsClient(env), { handed: true });
+  assert.equal(gitlab.length, 0);
+});
+
+test("an agent session handed no environment asks for the workflow's peeps-environment, as its report run did", async () => {
+  const env = readRunnerEnv({ ...GITHUB_JOB, INPUT_MODE: "agent", "INPUT_SESSION-ID": "session-1", "INPUT_PEEPS-ENVIRONMENT": "DEV", "INPUT_PEEPS-PROJECT": "IOS" });
+  const calls = answerPeeps(
+    () =>
+      new Response(
+        JSON.stringify({ project: "IOS", environment: "DEV", variables: [{ key: "SHARED_TEST_VAR_D", value: "v-d" }] }),
+        { status: 200 },
+      ),
+  );
+  const previous = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = "true";
+  try {
+    const { result } = await withConsole(() => exportAgentVariables(env, new PeepsClient(env), { handed: false }));
+    assert.deepEqual(calls[0]!.body, { environment: "DEV", project: "IOS" });
+    // No `secret` flag (a Peeps from before it): counted as a secret.
+    assert.deepEqual(result, ["v-d"]);
+  } finally {
+    delete process.env.SHARED_TEST_VAR_D;
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = previous;
+  }
+
+  // No input, nothing asked.
+  const none = answerPeeps(() => new Response("{}", { status: 200 }));
+  const bare = readRunnerEnv({ ...GITHUB_JOB, INPUT_MODE: "agent", "INPUT_SESSION-ID": "session-1" });
+  assert.deepEqual(await exportAgentVariables(bare, new PeepsClient(bare), { handed: false }), []);
+  assert.equal(none.length, 0);
 });
