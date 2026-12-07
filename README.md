@@ -1071,3 +1071,5 @@ moves `v1` back to it, so stop the workflow first:
 ## License
 
 [MIT](LICENSE).
+
+<!-- Test: deep code review. Do not merge. -->
