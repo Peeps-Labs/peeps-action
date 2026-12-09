@@ -574,6 +574,14 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   // not a secret to cut out of test titles.
   let testEnv: Record<string, string> = {};
 
+  // The page sources an Appium `run_tests` captured, by the absolute path it
+  // named them under. They live in the runner's temp folder, outside the
+  // workspace, and the copy `run_tests` inlines is cut short: a screen's tab
+  // bar comes last in the hierarchy, so the cut dropped the very control a
+  // heal had to find (IOS-31, 12-09). `read_file` reads exactly these paths,
+  // and nothing else outside the workspace.
+  const readablePageSources = new Set<string>();
+
   /**
    * Every git call here goes through this, so each one carries
    * `-c safe.directory=<workspace>`.
@@ -641,7 +649,14 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
 
   const handlers: Record<string, ToolHandler> = {
     async read_file(args) {
-      const abs = jail(workspace, str(args, "path"));
+      const requested = str(args, "path");
+      if (readablePageSources.has(requested)) {
+        const info = await stat(requested);
+        if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
+        // Test output, so masked like the copy `run_tests` inlined.
+        return { path: requested, content: redact(await readFile(requested, "utf8")) };
+      }
+      const abs = jail(workspace, requested);
       const info = await stat(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
@@ -829,11 +844,17 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       // config `run` mode uses, and answers in this same shape, in the
       // session's Peeps environment like every other test process.
       if (resolveFramework(env) === "appium") {
-        return runAppiumTests(
+        const ran = await runAppiumTests(
           env,
           { file: abs, grep: typeof args.grep === "string" && args.grep ? args.grep : undefined, extraEnv: testEnv },
           { redact, runner: deps.appiumRunner },
         );
+        for (const result of ran.results ?? []) {
+          for (const file of result.evidence ?? []) {
+            if (file.name.startsWith("page-source")) readablePageSources.add(file.path);
+          }
+        }
+        return ran;
       }
       const rel = path.relative(env.workingDirectory, abs).split(path.sep).join("/");
       const project = typeof args.project === "string" && args.project ? args.project : null;
@@ -1113,12 +1134,12 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   }
 
   const specs: ToolSpec[] = [
-    { name: "read_file", description: "Read a file in the repository (repo-relative path). Up to 512 KB.", inputSchema: obj({ path: s("Repo-relative path") }, ["path"]) },
+    { name: "read_file", description: "Read a file in the repository (repo-relative path), or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it. Up to 512 KB.", inputSchema: obj({ path: s("Repo-relative path, or a page-source evidence path from run_tests") }, ["path"]) },
     { name: "list_files", description: "List files under a repository directory, recursively.", inputSchema: obj({ path: s("Repo-relative directory; default the repository root") }, []) },
     { name: "grep", description: "Search source files for a regular expression; returns matching lines.", inputSchema: obj({ pattern: s("JavaScript regular expression"), path: s("Repo-relative directory to search; default the root"), ignoreCase: { type: "boolean" } }, ["pattern"]) },
     { name: "write_file", description: "Replace a file's contents (repo-relative path). Creates the file if missing.", inputSchema: obj({ path: s("Repo-relative path"), content: s("Full new contents") }, ["path", "content"]) },
     { name: "apply_patch", description: "Apply a unified diff to the repository with git apply.", inputSchema: obj({ patch: s("Unified diff text") }, ["patch"]) },
-    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass › test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source.", inputSchema: obj({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' › '") }, ["file"]) },
+    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass › test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source (its start only when pageSourceTruncated is set: read_file its page-source evidence path for the whole screen, whose tab bar often comes last).", inputSchema: obj({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' › '") }, ["file"]) },
     { name: "git_status", description: "Files changed in the working tree: git's porcelain lines, and each changed file with its kind and the sha256 of its bytes.", inputSchema: obj({}, []) },
     { name: "git_diff", description: "Unified diff of the working tree against HEAD.", inputSchema: obj({}, []) },
     { name: "git_commit_push", description: "Commit on a new peeps/* branch and push it, using the token Peeps provides for this call: every change, or with `paths` only those files. Returns the paths the commit contains.", inputSchema: obj({ branch: s("Branch name starting with peeps/"), message: s("Commit message"), token: s("The token Peeps minted for this push"), paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_COMMIT_PATHS, description: "Optional. Repo-relative paths to commit; nothing else is staged or committed. Omit to commit every change." } }, ["branch", "message", "token"]) },
