@@ -757,8 +757,10 @@ generalise it over a catalogue):
   `titlePath`, so the target is matched as it is for Playwright. `status` is `passed`,
   `failed` or `skipped`.
 - New optional fields on a failed test: `errorStack`, `evidence` (`[{ name, path,
-  size }]`, absolute paths on the runner; informational, the agent cannot read them
-  with `read_file`), `pageSource` (redacted, ≤ 20,000 characters, for at most three
+  size }]`, absolute paths on the runner; the agent can `read_file` a page-source
+  path a `run_tests` call in the session named, masked like the inlined copy and in
+  parts of at most 256 KB as JSON (`offset`, `nextOffset`), but no other evidence
+  file, such as the screenshot), `pageSource` (redacted, ≤ 20,000 characters, for at most three
   failed tests) and `pageSourceTruncated`. They pass through the existing `run_tests`
   masker like the rest of the result.
 

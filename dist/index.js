@@ -778,7 +778,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path7 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.18.0";
+var ACTION_VERSION = "1.19.0";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -6903,6 +6903,7 @@ function createToolServer(env, deps = {}) {
   const sourceEnv = { ...process.env };
   let redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
   let testEnv = {};
+  const readablePageSources = /* @__PURE__ */ new Set();
   const runGit = (args, options = {}) => execFileAsync3("git", ["-c", `safe.directory=${workspace}`, ...args], {
     cwd: workspace,
     ...options
@@ -6937,7 +6938,15 @@ function createToolServer(env, deps = {}) {
   );
   const handlers = {
     async read_file(args) {
-      const abs = jail(workspace, str2(args, "path"));
+      const requested = str2(args, "path");
+      if (readablePageSources.has(requested)) {
+        const info2 = await (0, import_promises15.stat)(requested);
+        if (!info2.isFile()) throw new ToolError("not a file");
+        if (info2.size > MAX_ATTACHMENT_BYTES) throw new ToolError(`file is ${info2.size} bytes; limit ${MAX_ATTACHMENT_BYTES}`);
+        return pageSourcePart(requested, redact(await (0, import_promises15.readFile)(requested, "utf8")), offsetArg(args));
+      }
+      if (args.offset !== void 0) throw new ToolError("offset is only for a page-source evidence path");
+      const abs = jail(workspace, requested);
       const info = await (0, import_promises15.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
@@ -7087,11 +7096,17 @@ function createToolServer(env, deps = {}) {
       }
       const abs = jail(workspace, file);
       if (resolveFramework(env) === "appium") {
-        return runAppiumTests(
+        const ran = await runAppiumTests(
           env,
           { file: abs, grep: typeof args.grep === "string" && args.grep ? args.grep : void 0, extraEnv: testEnv },
           { redact, runner: deps.appiumRunner }
         );
+        for (const result of ran.results ?? []) {
+          for (const file2 of result.evidence ?? []) {
+            if (file2.name.startsWith("page-source")) readablePageSources.add(file2.path);
+          }
+        }
+        return ran;
       }
       const rel = import_node_path24.default.relative(env.workingDirectory, abs).split(import_node_path24.default.sep).join("/");
       const project = typeof args.project === "string" && args.project ? args.project : null;
@@ -7296,12 +7311,12 @@ function createToolServer(env, deps = {}) {
     return stdout.split("\0").filter(Boolean).map((p) => prefix ? import_node_path24.default.posix.relative(prefix, p) : p);
   }
   const specs = [
-    { name: "read_file", description: "Read a file in the repository (repo-relative path). Up to 512 KB.", inputSchema: obj2({ path: s("Repo-relative path") }, ["path"]) },
+    { name: "read_file", description: "Read a file in the repository (repo-relative path), up to 512 KB. Or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it, in parts: when the answer has nextOffset, read again with that offset for the rest.", inputSchema: obj2({ path: s("Repo-relative path, or a page-source evidence path from run_tests"), offset: { type: "integer", minimum: 0, description: "Page-source paths only: the character to start from (nextOffset from the previous part); default 0" } }, ["path"]) },
     { name: "list_files", description: "List files under a repository directory, recursively.", inputSchema: obj2({ path: s("Repo-relative directory; default the repository root") }, []) },
     { name: "grep", description: "Search source files for a regular expression; returns matching lines.", inputSchema: obj2({ pattern: s("JavaScript regular expression"), path: s("Repo-relative directory to search; default the root"), ignoreCase: { type: "boolean" } }, ["pattern"]) },
     { name: "write_file", description: "Replace a file's contents (repo-relative path). Creates the file if missing.", inputSchema: obj2({ path: s("Repo-relative path"), content: s("Full new contents") }, ["path", "content"]) },
     { name: "apply_patch", description: "Apply a unified diff to the repository with git apply.", inputSchema: obj2({ patch: s("Unified diff text") }, ["patch"]) },
-    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass \u203A test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source.", inputSchema: obj2({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' \u203A '") }, ["file"]) },
+    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass \u203A test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source (its start only when pageSourceTruncated is set: read_file its page-source evidence path for the whole screen, whose tab bar often comes last).", inputSchema: obj2({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' \u203A '") }, ["file"]) },
     { name: "git_status", description: "Files changed in the working tree: git's porcelain lines, and each changed file with its kind and the sha256 of its bytes.", inputSchema: obj2({}, []) },
     { name: "git_diff", description: "Unified diff of the working tree against HEAD.", inputSchema: obj2({}, []) },
     { name: "git_commit_push", description: "Commit on a new peeps/* branch and push it, using the token Peeps provides for this call: every change, or with `paths` only those files. Returns the paths the commit contains.", inputSchema: obj2({ branch: s("Branch name starting with peeps/"), message: s("Commit message"), token: s("The token Peeps minted for this push"), paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_COMMIT_PATHS, description: "Optional. Repo-relative paths to commit; nothing else is staged or committed. Omit to commit every change." } }, ["branch", "message", "token"]) }
@@ -7331,6 +7346,32 @@ var ERROR_CONTEXT_TOTAL_BYTES = 128 * 1024;
 var RUN_TESTS_RESULT_MAX_BYTES = 400 * 1024;
 function jsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value));
+}
+var PAGE_SOURCE_PART_BYTES = 256 * 1024;
+function offsetArg(args) {
+  const offset = args.offset ?? 0;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
+    throw new ToolError("offset must be a whole number of characters, 0 or more");
+  }
+  return offset;
+}
+function pageSourcePart(file, text2, offset) {
+  if (offset > text2.length) throw new ToolError(`offset ${offset} is past the end (${text2.length} characters)`);
+  let lo = 0;
+  let hi = Math.min(text2.length - offset, PAGE_SOURCE_PART_BYTES);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (jsonBytes(text2.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;
+    else hi = mid - 1;
+  }
+  const end = offset + lo;
+  return {
+    path: file,
+    content: text2.slice(offset, end),
+    offset,
+    totalChars: text2.length,
+    ...end < text2.length ? { nextOffset: end } : {}
+  };
 }
 async function readErrorContext(file, redact, allowedRoots) {
   if (import_node_path24.default.basename(file) !== "error-context.md") return null;

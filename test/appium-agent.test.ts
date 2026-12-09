@@ -58,7 +58,7 @@ interface WorkerModule {
 
 const SRC_WORKER: WorkerModule = { Reporter: PeepsAppiumReporter, afterTest: peepsAfterTest };
 
-async function simulateWorker(spec: string, extra: Record<string, string>, worker = SRC_WORKER): Promise<void> {
+async function simulateWorker(spec: string, extra: Record<string, string>, worker = SRC_WORKER, browser = fakeBrowser()): Promise<void> {
   process.env.PEEPS_PLAN_FILE = extra.PEEPS_PLAN_FILE;
   process.env.PEEPS_ARTIFACTS_DIR = extra.PEEPS_ARTIFACTS_DIR;
   resetForTests();
@@ -70,7 +70,7 @@ async function simulateWorker(spec: string, extra: Record<string, string>, worke
   reporter.emit("test:pass", { title: "signs in with a valid account @smoke", file: spec, duration: 900 });
   reporter.emit("suite:start", { title: "Forgot password", file: spec });
   reporter.emit("test:start", { title: "sends a reset link", file: spec });
-  (globalThis as { browser?: unknown }).browser = fakeBrowser();
+  (globalThis as { browser?: unknown }).browser = browser;
   await worker.afterTest(
     {},
     { test: { title: "sends a reset link", file: spec, titlePath: () => ["Login", "Forgot password", "sends a reset link"] } },
@@ -204,6 +204,78 @@ test("run_tests dispatches by framework: an Appium repository goes to wdio, not 
   assert.deepEqual(result.results, []);
   // Still jailed to the workspace.
   await assert.rejects(server.handlers.run_tests!({ file: "../elsewhere.spec.ts" }), /escapes the workspace/);
+});
+
+test("read_file reads the whole page source a failed Appium test left, and no other path outside the workspace", async () => {
+  const { root, suite } = workspace();
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
+  // The tab bar comes last in an iOS hierarchy, past the inlined cut.
+  // It also holds a Send to CI value, which read_file masks like run_tests' output.
+  const tail = '<XCUIElementTypeButton name="nav_bar_plus" label="Open menu"/><XCUIElementTypeStaticText value="s3cr3t-page-value"/></hierarchy>';
+  const pageSource = `<?xml version="1.0"?><hierarchy>${'<node text="row"/>'.repeat(3000)}${tail}`;
+  const server = createToolServer(env, {
+    appiumRunner: async (_wrapper, extra) => {
+      await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
+      return { code: 1, stdout: "", stderr: "" };
+    },
+  });
+  server.addSecrets(["s3cr3t-page-value"]);
+  // A path no run has named yet is jailed like any other.
+  await assert.rejects(server.handlers.read_file!({ path: "/etc/hosts" }), /ENOENT/);
+  const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
+    results: Array<{ pageSource?: string; pageSourceTruncated?: boolean; evidence?: Array<{ name: string; path: string }> }>;
+  };
+  const failed = ran.results[1]!;
+  assert.equal(failed.pageSourceTruncated, true);
+  assert.equal(failed.pageSource?.includes("nav_bar_plus"), false);
+  const pagePath = failed.evidence!.find((e) => e.name === "page-source.xml")!.path;
+  assert.ok(!pagePath.startsWith(root), pagePath);
+  const read = (await server.handlers.read_file!({ path: pagePath })) as { path: string; content: string };
+  assert.equal(read.path, pagePath);
+  assert.equal(read.content, pageSource.replace("s3cr3t-page-value", "[redacted]"));
+  assert.equal((read as { nextOffset?: number }).nextOffset, undefined);
+  // Only the exact path run_tests named: the same file spelled another way is jailed.
+  await assert.rejects(server.handlers.read_file!({ path: `${pagePath}/.` }), /ENOENT|ENOTDIR/);
+  // The screenshot beside it is not text, and stays out of reach.
+  const shot = failed.evidence!.find((e) => e.name === "screenshot.png")!.path;
+  await assert.rejects(server.handlers.read_file!({ path: shot }), /ENOENT/);
+});
+
+test("read_file returns a page source too big for one answer in parts that each fit and join back whole", async () => {
+  const { root, suite } = workspace();
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
+  // About 1 MB of XML whose quotes cost two bytes each as JSON, with an
+  // emoji (a surrogate pair) a part must never cut in half.
+  const pageSource = `<hierarchy>${'<node text="row 😀" label="a&quot;b"/>'.repeat(25000)}<XCUIElementTypeButton name="nav_bar_plus"/></hierarchy>`;
+  const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const server = createToolServer(env, {
+    appiumRunner: async (_wrapper, extra) => {
+      await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
+      return { code: 1, stdout: "", stderr: "" };
+    },
+  });
+  const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
+    results: Array<{ evidence?: Array<{ name: string; path: string }> }>;
+  };
+  const pagePath = ran.results[1]!.evidence!.find((e) => e.name === "page-source.xml")!.path;
+  let joined = "";
+  let offset: number | undefined = 0;
+  let parts = 0;
+  while (offset !== undefined) {
+    const part = (await server.handlers.read_file!({ path: pagePath, offset })) as { content: string; offset: number; totalChars: number; nextOffset?: number };
+    assert.ok(Buffer.byteLength(JSON.stringify(part)) < 512 * 1024, `part ${parts} too big`);
+    assert.equal(part.offset, offset);
+    assert.equal(part.totalChars, pageSource.length);
+    assert.ok(!loneSurrogate.test(part.content), `part ${parts} splits a surrogate pair`);
+    joined += part.content;
+    offset = part.nextOffset;
+    parts += 1;
+  }
+  assert.ok(parts > 1, `${parts} part(s)`);
+  assert.equal(joined, pageSource);
+  await assert.rejects(server.handlers.read_file!({ path: pagePath, offset: pageSource.length + 1 }), /past the end/);
+  await assert.rejects(server.handlers.read_file!({ path: pagePath, offset: -1 }), /whole number/);
+  await assert.rejects(server.handlers.read_file!({ path: "mobile/test/specs/login.spec.ts", offset: 10 }), /only for a page-source/);
 });
 
 test("run_tests gives an Appium run the session's Peeps environment, under the plan file it needs", async () => {

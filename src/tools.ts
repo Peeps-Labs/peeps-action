@@ -17,7 +17,9 @@
  *
  * What the limits do buy:
  *  - Paths are resolved inside the workspace; `..` and absolute paths are
- *    refused, as are `.git`, `node_modules` and `.env*`. Writes additionally
+ *    refused, as are `.git`, `node_modules` and `.env*`. The one exception:
+ *    `read_file` also reads the Appium page sources a `run_tests` call in
+ *    the session named, at exactly that path, masked like test output. Writes additionally
  *    refuse `.github/workflows`, because Peeps promises never to touch
  *    workflow files and both write paths must honour that equally.
  *  - Tool results are passed through `redact`, which masks values present in
@@ -39,6 +41,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { runAppiumTests, type WdioRunner } from "./appium";
+import { MAX_ATTACHMENT_BYTES } from "./appium-reporter";
 import type { RunnerEnv } from "./env";
 import { jsonReportTarget } from "./playwright-json";
 import { resolveFramework } from "./pytest";
@@ -574,6 +577,14 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   // not a secret to cut out of test titles.
   let testEnv: Record<string, string> = {};
 
+  // The page sources an Appium `run_tests` captured, by the absolute path it
+  // named them under. They live in the runner's temp folder, outside the
+  // workspace, and the copy `run_tests` inlines is cut short: a screen's tab
+  // bar comes last in the hierarchy, so the cut dropped the very control a
+  // heal had to find (IOS-31, 12-09). `read_file` reads exactly these paths,
+  // and nothing else outside the workspace.
+  const readablePageSources = new Set<string>();
+
   /**
    * Every git call here goes through this, so each one carries
    * `-c safe.directory=<workspace>`.
@@ -641,7 +652,17 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
 
   const handlers: Record<string, ToolHandler> = {
     async read_file(args) {
-      const abs = jail(workspace, str(args, "path"));
+      const requested = str(args, "path");
+      if (readablePageSources.has(requested)) {
+        const info = await stat(requested);
+        if (!info.isFile()) throw new ToolError("not a file");
+        if (info.size > MAX_ATTACHMENT_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_ATTACHMENT_BYTES}`);
+        // Test output, so masked like the copy `run_tests` inlined, whole
+        // before it is cut, so no secret is split across two parts.
+        return pageSourcePart(requested, redact(await readFile(requested, "utf8")), offsetArg(args));
+      }
+      if (args.offset !== undefined) throw new ToolError("offset is only for a page-source evidence path");
+      const abs = jail(workspace, requested);
       const info = await stat(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
@@ -829,11 +850,17 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       // config `run` mode uses, and answers in this same shape, in the
       // session's Peeps environment like every other test process.
       if (resolveFramework(env) === "appium") {
-        return runAppiumTests(
+        const ran = await runAppiumTests(
           env,
           { file: abs, grep: typeof args.grep === "string" && args.grep ? args.grep : undefined, extraEnv: testEnv },
           { redact, runner: deps.appiumRunner },
         );
+        for (const result of ran.results ?? []) {
+          for (const file of result.evidence ?? []) {
+            if (file.name.startsWith("page-source")) readablePageSources.add(file.path);
+          }
+        }
+        return ran;
       }
       const rel = path.relative(env.workingDirectory, abs).split(path.sep).join("/");
       const project = typeof args.project === "string" && args.project ? args.project : null;
@@ -1113,12 +1140,12 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   }
 
   const specs: ToolSpec[] = [
-    { name: "read_file", description: "Read a file in the repository (repo-relative path). Up to 512 KB.", inputSchema: obj({ path: s("Repo-relative path") }, ["path"]) },
+    { name: "read_file", description: "Read a file in the repository (repo-relative path), up to 512 KB. Or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it, in parts: when the answer has nextOffset, read again with that offset for the rest.", inputSchema: obj({ path: s("Repo-relative path, or a page-source evidence path from run_tests"), offset: { type: "integer", minimum: 0, description: "Page-source paths only: the character to start from (nextOffset from the previous part); default 0" } }, ["path"]) },
     { name: "list_files", description: "List files under a repository directory, recursively.", inputSchema: obj({ path: s("Repo-relative directory; default the repository root") }, []) },
     { name: "grep", description: "Search source files for a regular expression; returns matching lines.", inputSchema: obj({ pattern: s("JavaScript regular expression"), path: s("Repo-relative directory to search; default the root"), ignoreCase: { type: "boolean" } }, ["pattern"]) },
     { name: "write_file", description: "Replace a file's contents (repo-relative path). Creates the file if missing.", inputSchema: obj({ path: s("Repo-relative path"), content: s("Full new contents") }, ["path", "content"]) },
     { name: "apply_patch", description: "Apply a unified diff to the repository with git apply.", inputSchema: obj({ patch: s("Unified diff text") }, ["patch"]) },
-    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass › test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source.", inputSchema: obj({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' › '") }, ["file"]) },
+    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass › test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source (its start only when pageSourceTruncated is set: read_file its page-source evidence path for the whole screen, whose tab bar often comes last).", inputSchema: obj({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' › '") }, ["file"]) },
     { name: "git_status", description: "Files changed in the working tree: git's porcelain lines, and each changed file with its kind and the sha256 of its bytes.", inputSchema: obj({}, []) },
     { name: "git_diff", description: "Unified diff of the working tree against HEAD.", inputSchema: obj({}, []) },
     { name: "git_commit_push", description: "Commit on a new peeps/* branch and push it, using the token Peeps provides for this call: every change, or with `paths` only those files. Returns the paths the commit contains.", inputSchema: obj({ branch: s("Branch name starting with peeps/"), message: s("Commit message"), token: s("The token Peeps minted for this push"), paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_COMMIT_PATHS, description: "Optional. Repo-relative paths to commit; nothing else is staged or committed. Omit to commit every change." } }, ["branch", "message", "token"]) },
@@ -1165,6 +1192,50 @@ export const RUN_TESTS_RESULT_MAX_BYTES = 400 * 1024;
 /** A string's size as JSON sends it: control characters cost six bytes. */
 function jsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value));
+}
+
+/**
+ * What one `read_file` of a page source carries, serialized. Peeps refuses a
+ * tool result over 512 KB whole, and XML's quotes cost two bytes each in
+ * JSON, so a page source comes back in parts under this.
+ */
+export const PAGE_SOURCE_PART_BYTES = 256 * 1024;
+
+function offsetArg(args: Record<string, unknown>): number {
+  const offset = args.offset ?? 0;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
+    throw new ToolError("offset must be a whole number of characters, 0 or more");
+  }
+  return offset;
+}
+
+/**
+ * The part of a page source from `offset` that fits `PAGE_SOURCE_PART_BYTES`
+ * as JSON, with `nextOffset` when more remains.
+ */
+function pageSourcePart(file: string, text: string, offset: number) {
+  if (offset > text.length) throw new ToolError(`offset ${offset} is past the end (${text.length} characters)`);
+  // The longest slice from `offset` whose JSON fits: found by halving, since
+  // escapes make a character cost anywhere from one byte to six, and never
+  // longer than the budget, since every character costs at least one. It
+  // never ends between a surrogate pair's halves: a lone high surrogate costs
+  // six bytes as JSON, more than the whole pair's four, so wherever the
+  // first half fits the pair does too.
+  let lo = 0;
+  let hi = Math.min(text.length - offset, PAGE_SOURCE_PART_BYTES);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (jsonBytes(text.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;
+    else hi = mid - 1;
+  }
+  const end = offset + lo;
+  return {
+    path: file,
+    content: text.slice(offset, end),
+    offset,
+    totalChars: text.length,
+    ...(end < text.length ? { nextOffset: end } : {}),
+  };
 }
 
 /**
