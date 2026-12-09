@@ -7358,7 +7358,7 @@ function offsetArg(args) {
 function pageSourcePart(file, text2, offset) {
   if (offset > text2.length) throw new ToolError(`offset ${offset} is past the end (${text2.length} characters)`);
   let lo = 0;
-  let hi = text2.length - offset;
+  let hi = Math.min(text2.length - offset, PAGE_SOURCE_PART_BYTES);
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
     if (jsonBytes(text2.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;

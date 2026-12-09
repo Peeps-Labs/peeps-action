@@ -244,8 +244,10 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
 test("read_file returns a page source too big for one answer in parts that each fit and join back whole", async () => {
   const { root, suite } = workspace();
   const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
-  // About 900 KB of XML whose quotes cost two bytes each as JSON.
-  const pageSource = `<hierarchy>${'<node text="row" label="a&quot;b"/>'.repeat(25000)}<XCUIElementTypeButton name="nav_bar_plus"/></hierarchy>`;
+  // About 1 MB of XML whose quotes cost two bytes each as JSON, with an
+  // emoji (a surrogate pair) a part must never cut in half.
+  const pageSource = `<hierarchy>${'<node text="row 😀" label="a&quot;b"/>'.repeat(25000)}<XCUIElementTypeButton name="nav_bar_plus"/></hierarchy>`;
+  const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
   const server = createToolServer(env, {
     appiumRunner: async (_wrapper, extra) => {
       await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
@@ -264,6 +266,7 @@ test("read_file returns a page source too big for one answer in parts that each 
     assert.ok(Buffer.byteLength(JSON.stringify(part)) < 512 * 1024, `part ${parts} too big`);
     assert.equal(part.offset, offset);
     assert.equal(part.totalChars, pageSource.length);
+    assert.ok(!loneSurrogate.test(part.content), `part ${parts} splits a surrogate pair`);
     joined += part.content;
     offset = part.nextOffset;
     parts += 1;
