@@ -357,7 +357,10 @@ that allows). For an Appium suite two things differ from Playwright:
   `error`), `stderr`, and `stdoutTail` when the run failed or ran nothing.
   A failed test adds `errorStack`, `evidence` (its screenshot and page
   source, saved on the runner) and `pageSource` (the screen it failed on,
-  redacted, up to 20,000 characters, for at most three tests). Nothing is
+  redacted, up to 20,000 characters, for at most three tests;
+  `pageSourceTruncated` when it was cut). `read_file` reads the whole page
+  source at the `evidence` path a `run_tests` call in the session named,
+  redacted the same way; no other path outside the repository. Nothing is
   reported to a Peeps run: results are read from the reporter's local
   record. Playwright's `project` argument is ignored. When Peeps names an
   environment for the session, WebdriverIO gets the same variables as
@@ -802,6 +805,14 @@ action detects GitLab from `GITLAB_CI` and reads:
 Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
+
+## 1.19.0
+
+- Appium agent sessions: `read_file` now reads the whole page source a failed
+  test left, at the `evidence` path `run_tests` named for it, masked like the
+  copy `run_tests` inlines. The inlined copy stops at 20,000 characters, and on
+  iOS the tab bar comes last in the hierarchy, so a heal could not see it.
+  `read_file` reads no other path outside the repository.
 
 ## 1.18.0
 

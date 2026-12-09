@@ -197,7 +197,10 @@ with it.
 The limits that do exist are guardrails against mistakes, not a sandbox:
 
 - Paths resolve inside the workspace. `..` and absolute paths are refused, as
-  are `.git`, `node_modules` and `.env*`. Writes additionally refuse
+  are `.git`, `node_modules` and `.env*`. The one exception: in an Appium
+  suite, `read_file` also reads the page-source files a `run_tests` call in the
+  session saved in the runner's temp folder, at exactly the path it named,
+  masked like test output. Writes additionally refuse
   `.github/workflows`, because Peeps never edits workflow files, and `.peeps/`,
   where your own hooks live. `.peeps/run-tests` runs as a copy taken from the
   commit under test, and not at all while the checkout's `.peeps/` differs

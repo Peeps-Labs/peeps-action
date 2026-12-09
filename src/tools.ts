@@ -17,7 +17,9 @@
  *
  * What the limits do buy:
  *  - Paths are resolved inside the workspace; `..` and absolute paths are
- *    refused, as are `.git`, `node_modules` and `.env*`. Writes additionally
+ *    refused, as are `.git`, `node_modules` and `.env*`. The one exception:
+ *    `read_file` also reads the Appium page sources a `run_tests` call in
+ *    the session named, at exactly that path, masked like test output. Writes additionally
  *    refuse `.github/workflows`, because Peeps promises never to touch
  *    workflow files and both write paths must honour that equally.
  *  - Tool results are passed through `redact`, which masks values present in
@@ -652,6 +654,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       const requested = str(args, "path");
       if (readablePageSources.has(requested)) {
         const info = await stat(requested);
+        if (!info.isFile()) throw new ToolError("not a file");
         if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
         // Test output, so masked like the copy `run_tests` inlined.
         return { path: requested, content: redact(await readFile(requested, "utf8")) };

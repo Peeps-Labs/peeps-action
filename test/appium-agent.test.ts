@@ -210,7 +210,8 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
   const { root, suite } = workspace();
   const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
   // The tab bar comes last in an iOS hierarchy, past the inlined cut.
-  const tail = '<XCUIElementTypeButton name="nav_bar_plus" label="Open menu"/></hierarchy>';
+  // It also holds a Send to CI value, which read_file masks like run_tests' output.
+  const tail = '<XCUIElementTypeButton name="nav_bar_plus" label="Open menu"/><XCUIElementTypeStaticText value="s3cr3t-page-value"/></hierarchy>';
   const pageSource = `<?xml version="1.0"?><hierarchy>${'<node text="row"/>'.repeat(3000)}${tail}`;
   const server = createToolServer(env, {
     appiumRunner: async (_wrapper, extra) => {
@@ -218,6 +219,7 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
       return { code: 1, stdout: "", stderr: "" };
     },
   });
+  server.addSecrets(["s3cr3t-page-value"]);
   // A path no run has named yet is jailed like any other.
   await assert.rejects(server.handlers.read_file!({ path: "/etc/hosts" }), /ENOENT/);
   const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
@@ -230,7 +232,9 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
   assert.ok(!pagePath.startsWith(root), pagePath);
   const read = (await server.handlers.read_file!({ path: pagePath })) as { path: string; content: string };
   assert.equal(read.path, pagePath);
-  assert.equal(read.content, pageSource);
+  assert.equal(read.content, pageSource.replace("s3cr3t-page-value", "[redacted]"));
+  // Only the exact path run_tests named: the same file spelled another way is jailed.
+  await assert.rejects(server.handlers.read_file!({ path: `${pagePath}/.` }), /ENOENT|ENOTDIR/);
   // The screenshot beside it is not text, and stays out of reach.
   const shot = failed.evidence!.find((e) => e.name === "screenshot.png")!.path;
   await assert.rejects(server.handlers.read_file!({ path: shot }), /ENOENT/);

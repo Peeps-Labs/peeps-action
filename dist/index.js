@@ -778,7 +778,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path7 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.18.0";
+var ACTION_VERSION = "1.19.0";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -6941,6 +6941,7 @@ function createToolServer(env, deps = {}) {
       const requested = str2(args, "path");
       if (readablePageSources.has(requested)) {
         const info2 = await (0, import_promises15.stat)(requested);
+        if (!info2.isFile()) throw new ToolError("not a file");
         if (info2.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info2.size} bytes; limit ${MAX_FILE_BYTES}`);
         return { path: requested, content: redact(await (0, import_promises15.readFile)(requested, "utf8")) };
       }
