@@ -233,11 +233,46 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
   const read = (await server.handlers.read_file!({ path: pagePath })) as { path: string; content: string };
   assert.equal(read.path, pagePath);
   assert.equal(read.content, pageSource.replace("s3cr3t-page-value", "[redacted]"));
+  assert.equal((read as { nextOffset?: number }).nextOffset, undefined);
   // Only the exact path run_tests named: the same file spelled another way is jailed.
   await assert.rejects(server.handlers.read_file!({ path: `${pagePath}/.` }), /ENOENT|ENOTDIR/);
   // The screenshot beside it is not text, and stays out of reach.
   const shot = failed.evidence!.find((e) => e.name === "screenshot.png")!.path;
   await assert.rejects(server.handlers.read_file!({ path: shot }), /ENOENT/);
+});
+
+test("read_file returns a page source too big for one answer in parts that each fit and join back whole", async () => {
+  const { root, suite } = workspace();
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
+  // About 900 KB of XML whose quotes cost two bytes each as JSON.
+  const pageSource = `<hierarchy>${'<node text="row" label="a&quot;b"/>'.repeat(25000)}<XCUIElementTypeButton name="nav_bar_plus"/></hierarchy>`;
+  const server = createToolServer(env, {
+    appiumRunner: async (_wrapper, extra) => {
+      await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
+      return { code: 1, stdout: "", stderr: "" };
+    },
+  });
+  const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
+    results: Array<{ evidence?: Array<{ name: string; path: string }> }>;
+  };
+  const pagePath = ran.results[1]!.evidence!.find((e) => e.name === "page-source.xml")!.path;
+  let joined = "";
+  let offset: number | undefined = 0;
+  let parts = 0;
+  while (offset !== undefined) {
+    const part = (await server.handlers.read_file!({ path: pagePath, offset })) as { content: string; offset: number; totalChars: number; nextOffset?: number };
+    assert.ok(Buffer.byteLength(JSON.stringify(part)) < 512 * 1024, `part ${parts} too big`);
+    assert.equal(part.offset, offset);
+    assert.equal(part.totalChars, pageSource.length);
+    joined += part.content;
+    offset = part.nextOffset;
+    parts += 1;
+  }
+  assert.ok(parts > 1, `${parts} part(s)`);
+  assert.equal(joined, pageSource);
+  await assert.rejects(server.handlers.read_file!({ path: pagePath, offset: pageSource.length + 1 }), /past the end/);
+  await assert.rejects(server.handlers.read_file!({ path: pagePath, offset: -1 }), /whole number/);
+  await assert.rejects(server.handlers.read_file!({ path: "mobile/test/specs/login.spec.ts", offset: 10 }), /only for a page-source/);
 });
 
 test("run_tests gives an Appium run the session's Peeps environment, under the plan file it needs", async () => {

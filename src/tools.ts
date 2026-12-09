@@ -41,6 +41,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { runAppiumTests, type WdioRunner } from "./appium";
+import { MAX_ATTACHMENT_BYTES } from "./appium-reporter";
 import type { RunnerEnv } from "./env";
 import { jsonReportTarget } from "./playwright-json";
 import { resolveFramework } from "./pytest";
@@ -655,10 +656,12 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       if (readablePageSources.has(requested)) {
         const info = await stat(requested);
         if (!info.isFile()) throw new ToolError("not a file");
-        if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
-        // Test output, so masked like the copy `run_tests` inlined.
-        return { path: requested, content: redact(await readFile(requested, "utf8")) };
+        if (info.size > MAX_ATTACHMENT_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_ATTACHMENT_BYTES}`);
+        // Test output, so masked like the copy `run_tests` inlined, whole
+        // before it is cut, so no secret is split across two parts.
+        return pageSourcePart(requested, redact(await readFile(requested, "utf8")), offsetArg(args));
       }
+      if (args.offset !== undefined) throw new ToolError("offset is only for a page-source evidence path");
       const abs = jail(workspace, requested);
       const info = await stat(abs);
       if (!info.isFile()) throw new ToolError("not a file");
@@ -1137,7 +1140,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
   }
 
   const specs: ToolSpec[] = [
-    { name: "read_file", description: "Read a file in the repository (repo-relative path), or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it. Up to 512 KB.", inputSchema: obj({ path: s("Repo-relative path, or a page-source evidence path from run_tests") }, ["path"]) },
+    { name: "read_file", description: "Read a file in the repository (repo-relative path), up to 512 KB. Or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it, in parts: when the answer has nextOffset, read again with that offset for the rest.", inputSchema: obj({ path: s("Repo-relative path, or a page-source evidence path from run_tests"), offset: { type: "integer", minimum: 0, description: "Page-source paths only: the character to start from (nextOffset from the previous part); default 0" } }, ["path"]) },
     { name: "list_files", description: "List files under a repository directory, recursively.", inputSchema: obj({ path: s("Repo-relative directory; default the repository root") }, []) },
     { name: "grep", description: "Search source files for a regular expression; returns matching lines.", inputSchema: obj({ pattern: s("JavaScript regular expression"), path: s("Repo-relative directory to search; default the root"), ignoreCase: { type: "boolean" } }, ["pattern"]) },
     { name: "write_file", description: "Replace a file's contents (repo-relative path). Creates the file if missing.", inputSchema: obj({ path: s("Repo-relative path"), content: s("Full new contents") }, ["path", "content"]) },
@@ -1189,6 +1192,46 @@ export const RUN_TESTS_RESULT_MAX_BYTES = 400 * 1024;
 /** A string's size as JSON sends it: control characters cost six bytes. */
 function jsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value));
+}
+
+/**
+ * What one `read_file` of a page source carries, serialized. Peeps refuses a
+ * tool result over 512 KB whole, and XML's quotes cost two bytes each in
+ * JSON, so a page source comes back in parts under this.
+ */
+export const PAGE_SOURCE_PART_BYTES = 256 * 1024;
+
+function offsetArg(args: Record<string, unknown>): number {
+  const offset = args.offset ?? 0;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
+    throw new ToolError("offset must be a whole number of characters, 0 or more");
+  }
+  return offset;
+}
+
+/**
+ * The part of a page source from `offset` that fits `PAGE_SOURCE_PART_BYTES`
+ * as JSON, with `nextOffset` when more remains.
+ */
+function pageSourcePart(file: string, text: string, offset: number) {
+  if (offset > text.length) throw new ToolError(`offset ${offset} is past the end (${text.length} characters)`);
+  // The longest slice from `offset` whose JSON fits: found by halving, since
+  // escapes make a character cost anywhere from one byte to six.
+  let lo = 0;
+  let hi = text.length - offset;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (jsonBytes(text.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;
+    else hi = mid - 1;
+  }
+  const end = offset + lo;
+  return {
+    path: file,
+    content: text.slice(offset, end),
+    offset,
+    totalChars: text.length,
+    ...(end < text.length ? { nextOffset: end } : {}),
+  };
 }
 
 /**

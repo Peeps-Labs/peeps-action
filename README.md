@@ -360,7 +360,8 @@ that allows). For an Appium suite two things differ from Playwright:
   redacted, up to 20,000 characters, for at most three tests;
   `pageSourceTruncated` when it was cut). `read_file` reads the whole page
   source at the `evidence` path a `run_tests` call in the session named,
-  redacted the same way; no other path outside the repository. Nothing is
+  redacted the same way, in parts of at most 256 KB (`offset` and
+  `nextOffset`); no other path outside the repository. Nothing is
   reported to a Peeps run: results are read from the reporter's local
   record. Playwright's `project` argument is ignored. When Peeps names an
   environment for the session, WebdriverIO gets the same variables as
@@ -810,8 +811,10 @@ access token Peeps was given (Maintainer).
 
 - Appium agent sessions: `read_file` now reads the whole page source a failed
   test left, at the `evidence` path `run_tests` named for it, masked like the
-  copy `run_tests` inlines. The inlined copy stops at 20,000 characters, and on
-  iOS the tab bar comes last in the hierarchy, so a heal could not see it.
+  copy `run_tests` inlines, in parts of at most 256 KB: pass `offset` (the
+  `nextOffset` of the last part) for the rest. The inlined copy stops at 20,000
+  characters, and on iOS the tab bar comes last in the hierarchy, so a heal
+  could not see it.
   `read_file` reads no other path outside the repository.
 
 ## 1.18.0

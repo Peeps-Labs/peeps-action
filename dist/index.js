@@ -6942,9 +6942,10 @@ function createToolServer(env, deps = {}) {
       if (readablePageSources.has(requested)) {
         const info2 = await (0, import_promises15.stat)(requested);
         if (!info2.isFile()) throw new ToolError("not a file");
-        if (info2.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info2.size} bytes; limit ${MAX_FILE_BYTES}`);
-        return { path: requested, content: redact(await (0, import_promises15.readFile)(requested, "utf8")) };
+        if (info2.size > MAX_ATTACHMENT_BYTES) throw new ToolError(`file is ${info2.size} bytes; limit ${MAX_ATTACHMENT_BYTES}`);
+        return pageSourcePart(requested, redact(await (0, import_promises15.readFile)(requested, "utf8")), offsetArg(args));
       }
+      if (args.offset !== void 0) throw new ToolError("offset is only for a page-source evidence path");
       const abs = jail(workspace, requested);
       const info = await (0, import_promises15.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
@@ -7310,7 +7311,7 @@ function createToolServer(env, deps = {}) {
     return stdout.split("\0").filter(Boolean).map((p) => prefix ? import_node_path24.default.posix.relative(prefix, p) : p);
   }
   const specs = [
-    { name: "read_file", description: "Read a file in the repository (repo-relative path), or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it. Up to 512 KB.", inputSchema: obj2({ path: s("Repo-relative path, or a page-source evidence path from run_tests") }, ["path"]) },
+    { name: "read_file", description: "Read a file in the repository (repo-relative path), up to 512 KB. Or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it, in parts: when the answer has nextOffset, read again with that offset for the rest.", inputSchema: obj2({ path: s("Repo-relative path, or a page-source evidence path from run_tests"), offset: { type: "integer", minimum: 0, description: "Page-source paths only: the character to start from (nextOffset from the previous part); default 0" } }, ["path"]) },
     { name: "list_files", description: "List files under a repository directory, recursively.", inputSchema: obj2({ path: s("Repo-relative directory; default the repository root") }, []) },
     { name: "grep", description: "Search source files for a regular expression; returns matching lines.", inputSchema: obj2({ pattern: s("JavaScript regular expression"), path: s("Repo-relative directory to search; default the root"), ignoreCase: { type: "boolean" } }, ["pattern"]) },
     { name: "write_file", description: "Replace a file's contents (repo-relative path). Creates the file if missing.", inputSchema: obj2({ path: s("Repo-relative path"), content: s("Full new contents") }, ["path", "content"]) },
@@ -7345,6 +7346,32 @@ var ERROR_CONTEXT_TOTAL_BYTES = 128 * 1024;
 var RUN_TESTS_RESULT_MAX_BYTES = 400 * 1024;
 function jsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value));
+}
+var PAGE_SOURCE_PART_BYTES = 256 * 1024;
+function offsetArg(args) {
+  const offset = args.offset ?? 0;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0) {
+    throw new ToolError("offset must be a whole number of characters, 0 or more");
+  }
+  return offset;
+}
+function pageSourcePart(file, text2, offset) {
+  if (offset > text2.length) throw new ToolError(`offset ${offset} is past the end (${text2.length} characters)`);
+  let lo = 0;
+  let hi = text2.length - offset;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (jsonBytes(text2.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;
+    else hi = mid - 1;
+  }
+  const end = offset + lo;
+  return {
+    path: file,
+    content: text2.slice(offset, end),
+    offset,
+    totalChars: text2.length,
+    ...end < text2.length ? { nextOffset: end } : {}
+  };
 }
 async function readErrorContext(file, redact, allowedRoots) {
   if (import_node_path24.default.basename(file) !== "error-context.md") return null;
