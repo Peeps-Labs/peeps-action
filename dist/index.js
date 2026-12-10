@@ -778,7 +778,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path7 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.19.0";
+var ACTION_VERSION = "1.20.0";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -4590,6 +4590,22 @@ var STOP_TIMEOUT_MS2 = 12e4;
 var FRAME_TIMEOUT_MS = 1e4;
 var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 
+// src/json-fit.ts
+function jsonBytes(value) {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+function jsonFitLength(text2, offset, maxChars, maxBytes) {
+  let lo = 0;
+  let hi = Math.min(text2.length - offset, maxChars, maxBytes);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (jsonBytes(text2.slice(offset, offset + mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  const last = text2.charCodeAt(offset + lo - 1);
+  return lo > 0 && last >= 55296 && last <= 56319 ? lo - 1 : lo;
+}
+
 // src/pytest.ts
 var import_node_child_process6 = require("node:child_process");
 var import_node_crypto7 = require("node:crypto");
@@ -5597,8 +5613,10 @@ async function uploadJunit(peeps, batchId, junitDir) {
   if (uploaded > 0) console.log(`[peeps] uploaded ${uploaded} JUnit file(s)`);
 }
 var AGENT_RUN_TIMEOUT_MS = 10 * 60 * 1e3;
-var AGENT_PAGE_SOURCE_CHARS = 2e4;
+var AGENT_PAGE_SOURCE_CHARS = 1e5;
 var AGENT_PAGE_SOURCE_TESTS = 3;
+var AGENT_PAGE_SOURCE_BYTES = 256 * 1024;
+var AGENT_RUN_TESTS_MAX_BYTES = 400 * 1024;
 function mochaGrepFromRegex(grep) {
   return grep.replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
@@ -5695,6 +5713,7 @@ async function runAppiumTests(env, input2, options = {}) {
   };
   const results = [];
   let inlined = 0;
+  let inlineBytes = 0;
   for (const line of await readLocalResults(resultsDir)) {
     const end = line.events.filter((event) => event.type === "test_end").at(-1);
     if (!end) continue;
@@ -5715,12 +5734,15 @@ async function runAppiumTests(env, input2, options = {}) {
         size: a.size
       }));
       const pageSource = result.evidence.find((e) => e.name.startsWith("page-source"));
-      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS) {
-        const text2 = await (0, import_promises12.readFile)(pageSource.path, "utf8").catch(() => null);
-        if (text2 !== null) {
+      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS && inlineBytes < AGENT_PAGE_SOURCE_BYTES) {
+        const read = await (0, import_promises12.readFile)(pageSource.path, "utf8").catch(() => null);
+        if (read !== null) {
+          const text2 = redact(read);
+          const length = jsonFitLength(text2, 0, AGENT_PAGE_SOURCE_CHARS, AGENT_PAGE_SOURCE_BYTES - inlineBytes);
           inlined += 1;
-          result.pageSource = redact(text2.slice(0, AGENT_PAGE_SOURCE_CHARS));
-          if (text2.length > AGENT_PAGE_SOURCE_CHARS) result.pageSourceTruncated = true;
+          result.pageSource = text2.slice(0, length);
+          inlineBytes += jsonBytes(result.pageSource);
+          if (text2.length > length) result.pageSourceTruncated = true;
         }
       }
     }
@@ -5733,6 +5755,23 @@ async function runAppiumTests(env, input2, options = {}) {
     stderr: redact(run.stderr.slice(-8e3))
   };
   if (run.code !== 0 || results.length === 0) outcome.stdoutTail = redact(run.stdout.slice(-4e3));
+  return fitAnswer(outcome);
+}
+function fitAnswer(outcome) {
+  const results = outcome.results ?? [];
+  let size = jsonBytes(outcome);
+  for (let i = results.length - 1; i >= 0 && size > AGENT_RUN_TESTS_MAX_BYTES; i--) {
+    if (results[i].pageSource === void 0) continue;
+    const { pageSource: _dropped, ...rest } = results[i];
+    results[i] = { ...rest, pageSourceTruncated: true };
+    size = jsonBytes(outcome);
+  }
+  for (let i = results.length - 1; i >= 0 && size > AGENT_RUN_TESTS_MAX_BYTES; i--) {
+    if (results[i].errorStack === void 0) continue;
+    const { errorStack: _dropped, ...rest } = results[i];
+    results[i] = { ...rest, errorStackOmitted: true };
+    size = jsonBytes(outcome);
+  }
   return outcome;
 }
 
@@ -7316,7 +7355,7 @@ function createToolServer(env, deps = {}) {
     { name: "grep", description: "Search source files for a regular expression; returns matching lines.", inputSchema: obj2({ pattern: s("JavaScript regular expression"), path: s("Repo-relative directory to search; default the root"), ignoreCase: { type: "boolean" } }, ["pattern"]) },
     { name: "write_file", description: "Replace a file's contents (repo-relative path). Creates the file if missing.", inputSchema: obj2({ path: s("Repo-relative path"), content: s("Full new contents") }, ["path", "content"]) },
     { name: "apply_patch", description: "Apply a unified diff to the repository with git apply.", inputSchema: obj2({ patch: s("Unified diff text") }, ["patch"]) },
-    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass \u203A test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source (its start only when pageSourceTruncated is set: read_file its page-source evidence path for the whole screen, whose tab bar often comes last).", inputSchema: obj2({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' \u203A '") }, ["file"]) },
+    { name: "run_tests", description: "Run one test file with the repository's own config: a Playwright spec; in a pytest suite a test module (through the repository's .peeps/run-tests hook when it has one); in an Appium suite a WebdriverIO spec. Optionally narrow it: Playwright and Appium by grep (a regular expression over the test's full title), Playwright also by project; pytest by test (the title path, e.g. TestClass \u203A test_name[param]) or grep (a pytest -k expression). Returns per-test results and errors; a failing Playwright test also carries what it printed (output), a failing pytest test the HTTP calls it made through requests or httpx (httpExchanges, the last one usually the failing call), and a failing Appium test its evidence paths and page source (only its start, or none, when pageSourceTruncated is set: read_file its page-source evidence path for the whole screen, whose tab bar often comes last).", inputSchema: obj2({ file: s("Repo-relative spec or test module path"), grep: s("Optional filter: Playwright or Appium --grep regular expression, or pytest -k expression"), project: s("Optional Playwright project name (ignored for Appium)"), test: s("Optional pytest title path of one test, scopes joined by ' \u203A '") }, ["file"]) },
     { name: "git_status", description: "Files changed in the working tree: git's porcelain lines, and each changed file with its kind and the sha256 of its bytes.", inputSchema: obj2({}, []) },
     { name: "git_diff", description: "Unified diff of the working tree against HEAD.", inputSchema: obj2({}, []) },
     { name: "git_commit_push", description: "Commit on a new peeps/* branch and push it, using the token Peeps provides for this call: every change, or with `paths` only those files. Returns the paths the commit contains.", inputSchema: obj2({ branch: s("Branch name starting with peeps/"), message: s("Commit message"), token: s("The token Peeps minted for this push"), paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: MAX_COMMIT_PATHS, description: "Optional. Repo-relative paths to commit; nothing else is staged or committed. Omit to commit every change." } }, ["branch", "message", "token"]) }
@@ -7344,9 +7383,6 @@ var ERROR_CONTEXT_MAX_BYTES = 16 * 1024;
 var ERROR_CONTEXT_MAX_READ_BYTES = 1024 * 1024;
 var ERROR_CONTEXT_TOTAL_BYTES = 128 * 1024;
 var RUN_TESTS_RESULT_MAX_BYTES = 400 * 1024;
-function jsonBytes(value) {
-  return Buffer.byteLength(JSON.stringify(value));
-}
 var PAGE_SOURCE_PART_BYTES = 256 * 1024;
 function offsetArg(args) {
   const offset = args.offset ?? 0;
@@ -7357,13 +7393,7 @@ function offsetArg(args) {
 }
 function pageSourcePart(file, text2, offset) {
   if (offset > text2.length) throw new ToolError(`offset ${offset} is past the end (${text2.length} characters)`);
-  let lo = 0;
-  let hi = Math.min(text2.length - offset, PAGE_SOURCE_PART_BYTES);
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (jsonBytes(text2.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;
-    else hi = mid - 1;
-  }
+  const lo = jsonFitLength(text2, offset, PAGE_SOURCE_PART_BYTES, PAGE_SOURCE_PART_BYTES);
   const end = offset + lo;
   return {
     path: file,

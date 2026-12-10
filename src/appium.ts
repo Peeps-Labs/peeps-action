@@ -38,6 +38,7 @@ import {
 import type { RunnerEnv } from "./env";
 import { type PlanEnvironment, planEnvironmentVariables } from "./environment";
 import { gitBlobSha, type PlaywrightList, type PlaywrightSuite } from "./inventory";
+import { jsonBytes, jsonFitLength } from "./json-fit";
 import { answeredNarrowed, isNarrowed } from "./narrow";
 import type { PeepsClient } from "./peeps";
 import { requestPlan } from "./plan";
@@ -868,6 +869,8 @@ export interface AgentTestResult {
   /** The page source the test failed on, redacted and capped. */
   pageSource?: string;
   pageSourceTruncated?: boolean;
+  /** Dropped to keep the answer under `AGENT_RUN_TESTS_MAX_BYTES`. */
+  errorStackOmitted?: true;
 }
 
 export interface AgentRunTestsResult {
@@ -880,9 +883,22 @@ export interface AgentRunTestsResult {
 
 /** As long as Playwright's `run_tests` may run. */
 const AGENT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
-/** Page source inlined per failed test, and for how many tests at most. */
-const AGENT_PAGE_SOURCE_CHARS = 20_000;
+/**
+ * Page source inlined per failed test, and for how many tests at most: a
+ * tablet's whole element tree (iOS lists the tab bar last, so a phone's cut at
+ * 20,000 already lost it). All the inlined copies together stay within
+ * `AGENT_PAGE_SOURCE_BYTES` as JSON; `read_file` reads the rest at the
+ * `evidence` path.
+ */
+export const AGENT_PAGE_SOURCE_CHARS = 100_000;
 const AGENT_PAGE_SOURCE_TESTS = 3;
+export const AGENT_PAGE_SOURCE_BYTES = 256 * 1024;
+/**
+ * The whole answer's ceiling as JSON, under the 512 KB Peeps accepts (as
+ * `RUN_TESTS_RESULT_MAX_BYTES` is for Playwright's): past it, `fitAnswer`
+ * drops the inlined page sources, then the error stacks, latest test first.
+ */
+export const AGENT_RUN_TESTS_MAX_BYTES = 400 * 1024;
 
 /**
  * The agent's grep is a regular expression already (Peeps sends the same
@@ -1011,6 +1027,7 @@ export async function runAppiumTests(
   };
   const results: AgentTestResult[] = [];
   let inlined = 0;
+  let inlineBytes = 0;
   for (const line of await readLocalResults(resultsDir)) {
     const end = line.events.filter((event) => event.type === "test_end").at(-1);
     if (!end) continue;
@@ -1031,12 +1048,16 @@ export async function runAppiumTests(
         size: a.size,
       }));
       const pageSource = result.evidence.find((e) => e.name.startsWith("page-source"));
-      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS) {
-        const text = await readFile(pageSource.path, "utf8").catch(() => null);
-        if (text !== null) {
+      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS && inlineBytes < AGENT_PAGE_SOURCE_BYTES) {
+        const read = await readFile(pageSource.path, "utf8").catch(() => null);
+        if (read !== null) {
+          // Redacted whole before it is cut, so no secret is cut in half.
+          const text = redact(read);
+          const length = jsonFitLength(text, 0, AGENT_PAGE_SOURCE_CHARS, AGENT_PAGE_SOURCE_BYTES - inlineBytes);
           inlined += 1;
-          result.pageSource = redact(text.slice(0, AGENT_PAGE_SOURCE_CHARS));
-          if (text.length > AGENT_PAGE_SOURCE_CHARS) result.pageSourceTruncated = true;
+          result.pageSource = text.slice(0, length);
+          inlineBytes += jsonBytes(result.pageSource);
+          if (text.length > length) result.pageSourceTruncated = true;
         }
       }
     }
@@ -1049,5 +1070,29 @@ export async function runAppiumTests(
     stderr: redact(run.stderr.slice(-8000)),
   };
   if (run.code !== 0 || results.length === 0) outcome.stdoutTail = redact(run.stdout.slice(-4000));
+  return fitAnswer(outcome);
+}
+
+/**
+ * Many failures with long errors, beside the inlined page sources, can pass
+ * what Peeps accepts, and then the agent gets no answer at all. Drop the page
+ * sources from the latest results (`pageSourceTruncated` says `read_file` has
+ * it), then their error stacks, until the answer fits or neither is left.
+ */
+export function fitAnswer(outcome: AgentRunTestsResult): AgentRunTestsResult {
+  const results = outcome.results ?? [];
+  let size = jsonBytes(outcome);
+  for (let i = results.length - 1; i >= 0 && size > AGENT_RUN_TESTS_MAX_BYTES; i--) {
+    if (results[i]!.pageSource === undefined) continue;
+    const { pageSource: _dropped, ...rest } = results[i]!;
+    results[i] = { ...rest, pageSourceTruncated: true };
+    size = jsonBytes(outcome);
+  }
+  for (let i = results.length - 1; i >= 0 && size > AGENT_RUN_TESTS_MAX_BYTES; i--) {
+    if (results[i]!.errorStack === undefined) continue;
+    const { errorStack: _dropped, ...rest } = results[i]!;
+    results[i] = { ...rest, errorStackOmitted: true };
+    size = jsonBytes(outcome);
+  }
   return outcome;
 }

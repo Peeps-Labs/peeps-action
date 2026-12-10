@@ -8,7 +8,16 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { mochaGrepFromRegex, runAppiumTests, type WdioRunner } from "../src/appium";
+import {
+  AGENT_PAGE_SOURCE_BYTES,
+  AGENT_PAGE_SOURCE_CHARS,
+  AGENT_RUN_TESTS_MAX_BYTES,
+  fitAnswer,
+  mochaGrepFromRegex,
+  runAppiumTests,
+  type AgentTestResult,
+  type WdioRunner,
+} from "../src/appium";
 import {
   localRunId,
   PeepsAppiumReporter,
@@ -212,7 +221,7 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
   // The tab bar comes last in an iOS hierarchy, past the inlined cut.
   // It also holds a Send to CI value, which read_file masks like run_tests' output.
   const tail = '<XCUIElementTypeButton name="nav_bar_plus" label="Open menu"/><XCUIElementTypeStaticText value="s3cr3t-page-value"/></hierarchy>';
-  const pageSource = `<?xml version="1.0"?><hierarchy>${'<node text="row"/>'.repeat(3000)}${tail}`;
+  const pageSource = `<?xml version="1.0"?><hierarchy>${'<node text="row"/>'.repeat(7000)}${tail}`;
   const server = createToolServer(env, {
     appiumRunner: async (_wrapper, extra) => {
       await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
@@ -239,6 +248,86 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
   // The screenshot beside it is not text, and stays out of reach.
   const shot = failed.evidence!.find((e) => e.name === "screenshot.png")!.path;
   await assert.rejects(server.handlers.read_file!({ path: shot }), /ENOENT/);
+});
+
+test("run_tests inlines a tablet's whole page source, tab bar included", async () => {
+  const { root, suite } = workspace();
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
+  // About 90,000 characters, as an iPad's tree runs: past the old 20,000 cut.
+  const pageSource = `<?xml version="1.0"?><hierarchy>${'<XCUIElementTypeCell name="row" label="Row" enabled="true" visible="true"/>'.repeat(1200)}<XCUIElementTypeButton name="nav_bar_plus" label="Open menu"/></hierarchy>`;
+  assert.ok(pageSource.length > 80_000 && pageSource.length <= AGENT_PAGE_SOURCE_CHARS, String(pageSource.length));
+  const server = createToolServer(env, {
+    appiumRunner: async (_wrapper, extra) => {
+      await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
+      return { code: 1, stdout: "", stderr: "" };
+    },
+  });
+  const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
+    results: Array<{ pageSource?: string; pageSourceTruncated?: boolean }>;
+  };
+  const failed = ran.results[1]!;
+  assert.equal(failed.pageSource, pageSource);
+  assert.equal(failed.pageSourceTruncated, undefined);
+});
+
+test("run_tests keeps its inlined page source within the byte budget as JSON, and never cuts a secret in half", async () => {
+  const { root, suite } = workspace();
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
+  // A control character costs six bytes as JSON: 100,000 of them would be 600 KB.
+  // 43,689 of them and the quotes leave 8 bytes of the budget: a cut before
+  // redacting would keep "s3cr3t-s", which the redactor no longer knows.
+  const secret = "s3cr3t-straddling-value";
+  const pageSource = `${"\u0007".repeat(43_689)}${secret}${"\u0007".repeat(60_000)}`;
+  const server = createToolServer(env, {
+    appiumRunner: async (_wrapper, extra) => {
+      await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
+      return { code: 1, stdout: "", stderr: "" };
+    },
+  });
+  server.addSecrets([secret]);
+  const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
+    results: Array<{ pageSource?: string; pageSourceTruncated?: boolean }>;
+  };
+  const failed = ran.results[1]!;
+  assert.equal(failed.pageSourceTruncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(failed.pageSource)) <= AGENT_PAGE_SOURCE_BYTES);
+  assert.ok(failed.pageSource!.length > 40_000, String(failed.pageSource!.length));
+  assert.equal(failed.pageSource!.includes("s3c"), false);
+  assert.ok(Buffer.byteLength(JSON.stringify(ran)) < 512 * 1024);
+});
+
+test("an Appium answer past what Peeps takes drops page sources, then error stacks, latest first", () => {
+  // Twenty failures with control-character errors (six bytes each as JSON) and
+  // three big page sources: about 1 MB before it is fitted.
+  const results: AgentTestResult[] = Array.from({ length: 20 }, (_, i) => ({
+    title: `test ${i}`,
+    file: "test/specs/login.spec.ts",
+    line: 1,
+    status: "failed",
+    error: "\u0007".repeat(2000),
+    errorStack: "\u0007".repeat(4000),
+    ...(i < 3 ? { pageSource: "<a/>".repeat(21_000) } : {}),
+  }));
+  const fitted = fitAnswer({ exitCode: 1, durationMs: 1, results, stderr: "" });
+  assert.ok(Buffer.byteLength(JSON.stringify(fitted)) <= AGENT_RUN_TESTS_MAX_BYTES);
+  const out = fitted.results!;
+  assert.equal(out.length, 20);
+  for (const r of out.slice(0, 3)) {
+    assert.equal(r.pageSource, undefined);
+    assert.equal(r.pageSourceTruncated, true);
+  }
+  assert.ok(out[0]!.errorStack, "the earliest failure keeps its stack");
+  assert.equal(out[19]!.errorStack, undefined);
+  assert.equal(out[19]!.errorStackOmitted, true);
+  assert.ok(out.every((r) => r.error));
+});
+
+test("an Appium answer that fits is left as it is", () => {
+  const results: AgentTestResult[] = [
+    { title: "t", file: "f", line: 1, status: "failed", error: "e", errorStack: "s", pageSource: "<a/>" },
+  ];
+  const outcome = { exitCode: 1, durationMs: 1, results, stderr: "" };
+  assert.deepEqual(fitAnswer(structuredClone(outcome)), outcome);
 });
 
 test("read_file returns a page source too big for one answer in parts that each fit and join back whole", async () => {
