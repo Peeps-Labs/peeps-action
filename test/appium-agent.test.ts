@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { mochaGrepFromRegex, runAppiumTests, type WdioRunner } from "../src/appium";
+import { AGENT_PAGE_SOURCE_BYTES, AGENT_PAGE_SOURCE_CHARS, mochaGrepFromRegex, runAppiumTests, type WdioRunner } from "../src/appium";
 import {
   localRunId,
   PeepsAppiumReporter,
@@ -212,7 +212,7 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
   // The tab bar comes last in an iOS hierarchy, past the inlined cut.
   // It also holds a Send to CI value, which read_file masks like run_tests' output.
   const tail = '<XCUIElementTypeButton name="nav_bar_plus" label="Open menu"/><XCUIElementTypeStaticText value="s3cr3t-page-value"/></hierarchy>';
-  const pageSource = `<?xml version="1.0"?><hierarchy>${'<node text="row"/>'.repeat(3000)}${tail}`;
+  const pageSource = `<?xml version="1.0"?><hierarchy>${'<node text="row"/>'.repeat(7000)}${tail}`;
   const server = createToolServer(env, {
     appiumRunner: async (_wrapper, extra) => {
       await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
@@ -239,6 +239,51 @@ test("read_file reads the whole page source a failed Appium test left, and no ot
   // The screenshot beside it is not text, and stays out of reach.
   const shot = failed.evidence!.find((e) => e.name === "screenshot.png")!.path;
   await assert.rejects(server.handlers.read_file!({ path: shot }), /ENOENT/);
+});
+
+test("run_tests inlines a tablet's whole page source, tab bar included", async () => {
+  const { root, suite } = workspace();
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
+  // About 90,000 characters, as an iPad's tree runs: past the old 20,000 cut.
+  const pageSource = `<?xml version="1.0"?><hierarchy>${'<XCUIElementTypeCell name="row" label="Row" enabled="true" visible="true"/>'.repeat(1200)}<XCUIElementTypeButton name="nav_bar_plus" label="Open menu"/></hierarchy>`;
+  assert.ok(pageSource.length > 80_000 && pageSource.length <= AGENT_PAGE_SOURCE_CHARS, String(pageSource.length));
+  const server = createToolServer(env, {
+    appiumRunner: async (_wrapper, extra) => {
+      await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
+      return { code: 1, stdout: "", stderr: "" };
+    },
+  });
+  const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
+    results: Array<{ pageSource?: string; pageSourceTruncated?: boolean }>;
+  };
+  const failed = ran.results[1]!;
+  assert.equal(failed.pageSource, pageSource);
+  assert.equal(failed.pageSourceTruncated, undefined);
+});
+
+test("run_tests keeps its inlined page source within the byte budget as JSON, and never cuts a secret in half", async () => {
+  const { root, suite } = workspace();
+  const env = readRunnerEnv({ GITHUB_WORKSPACE: root, "INPUT_WORKING-DIRECTORY": "mobile" });
+  // A control character costs six bytes as JSON: 100,000 of them would be 600 KB.
+  // The secret straddles where a plain character cut would fall.
+  const secret = "s3cr3t-straddling-value";
+  const pageSource = `${"\u0007".repeat(43_685)}${secret}${"\u0007".repeat(60_000)}`;
+  const server = createToolServer(env, {
+    appiumRunner: async (_wrapper, extra) => {
+      await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
+      return { code: 1, stdout: "", stderr: "" };
+    },
+  });
+  server.addSecrets([secret]);
+  const ran = (await server.handlers.run_tests!({ file: "mobile/test/specs/login.spec.ts" })) as {
+    results: Array<{ pageSource?: string; pageSourceTruncated?: boolean }>;
+  };
+  const failed = ran.results[1]!;
+  assert.equal(failed.pageSourceTruncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(failed.pageSource)) <= AGENT_PAGE_SOURCE_BYTES);
+  assert.ok(failed.pageSource!.length > 40_000, String(failed.pageSource!.length));
+  assert.equal(failed.pageSource!.includes("s3c"), false);
+  assert.ok(Buffer.byteLength(JSON.stringify(ran)) < 512 * 1024);
 });
 
 test("read_file returns a page source too big for one answer in parts that each fit and join back whole", async () => {

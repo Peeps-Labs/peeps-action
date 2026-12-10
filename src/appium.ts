@@ -38,6 +38,7 @@ import {
 import type { RunnerEnv } from "./env";
 import { type PlanEnvironment, planEnvironmentVariables } from "./environment";
 import { gitBlobSha, type PlaywrightList, type PlaywrightSuite } from "./inventory";
+import { jsonBytes, jsonFitLength } from "./json-fit";
 import { answeredNarrowed, isNarrowed } from "./narrow";
 import type { PeepsClient } from "./peeps";
 import { requestPlan } from "./plan";
@@ -880,9 +881,16 @@ export interface AgentRunTestsResult {
 
 /** As long as Playwright's `run_tests` may run. */
 const AGENT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
-/** Page source inlined per failed test, and for how many tests at most. */
-const AGENT_PAGE_SOURCE_CHARS = 20_000;
+/**
+ * Page source inlined per failed test, and for how many tests at most: a
+ * tablet's whole element tree (iOS lists the tab bar last, so a phone's cut at
+ * 20,000 already lost it). All the inlined copies together stay within
+ * `AGENT_PAGE_SOURCE_BYTES` as JSON, so the answer stays under the 512 KB
+ * Peeps accepts; `read_file` reads the rest at the `evidence` path.
+ */
+export const AGENT_PAGE_SOURCE_CHARS = 100_000;
 const AGENT_PAGE_SOURCE_TESTS = 3;
+export const AGENT_PAGE_SOURCE_BYTES = 256 * 1024;
 
 /**
  * The agent's grep is a regular expression already (Peeps sends the same
@@ -1011,6 +1019,7 @@ export async function runAppiumTests(
   };
   const results: AgentTestResult[] = [];
   let inlined = 0;
+  let inlineBytes = 0;
   for (const line of await readLocalResults(resultsDir)) {
     const end = line.events.filter((event) => event.type === "test_end").at(-1);
     if (!end) continue;
@@ -1031,12 +1040,16 @@ export async function runAppiumTests(
         size: a.size,
       }));
       const pageSource = result.evidence.find((e) => e.name.startsWith("page-source"));
-      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS) {
-        const text = await readFile(pageSource.path, "utf8").catch(() => null);
-        if (text !== null) {
+      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS && inlineBytes < AGENT_PAGE_SOURCE_BYTES) {
+        const read = await readFile(pageSource.path, "utf8").catch(() => null);
+        if (read !== null) {
+          // Redacted whole before it is cut, so no secret is cut in half.
+          const text = redact(read);
+          const length = jsonFitLength(text, 0, AGENT_PAGE_SOURCE_CHARS, AGENT_PAGE_SOURCE_BYTES - inlineBytes);
           inlined += 1;
-          result.pageSource = redact(text.slice(0, AGENT_PAGE_SOURCE_CHARS));
-          if (text.length > AGENT_PAGE_SOURCE_CHARS) result.pageSourceTruncated = true;
+          result.pageSource = text.slice(0, length);
+          inlineBytes += jsonBytes(result.pageSource);
+          if (text.length > length) result.pageSourceTruncated = true;
         }
       }
     }

@@ -778,7 +778,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path7 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.19.0";
+var ACTION_VERSION = "1.20.0";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -4590,6 +4590,22 @@ var STOP_TIMEOUT_MS2 = 12e4;
 var FRAME_TIMEOUT_MS = 1e4;
 var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 
+// src/json-fit.ts
+function jsonBytes(value) {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+function jsonFitLength(text2, offset, maxChars, maxBytes) {
+  let lo = 0;
+  let hi = Math.min(text2.length - offset, maxChars, maxBytes);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (jsonBytes(text2.slice(offset, offset + mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  const last = text2.charCodeAt(offset + lo - 1);
+  return lo > 0 && last >= 55296 && last <= 56319 ? lo - 1 : lo;
+}
+
 // src/pytest.ts
 var import_node_child_process6 = require("node:child_process");
 var import_node_crypto7 = require("node:crypto");
@@ -5597,8 +5613,9 @@ async function uploadJunit(peeps, batchId, junitDir) {
   if (uploaded > 0) console.log(`[peeps] uploaded ${uploaded} JUnit file(s)`);
 }
 var AGENT_RUN_TIMEOUT_MS = 10 * 60 * 1e3;
-var AGENT_PAGE_SOURCE_CHARS = 2e4;
+var AGENT_PAGE_SOURCE_CHARS = 1e5;
 var AGENT_PAGE_SOURCE_TESTS = 3;
+var AGENT_PAGE_SOURCE_BYTES = 256 * 1024;
 function mochaGrepFromRegex(grep) {
   return grep.replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
@@ -5695,6 +5712,7 @@ async function runAppiumTests(env, input2, options = {}) {
   };
   const results = [];
   let inlined = 0;
+  let inlineBytes = 0;
   for (const line of await readLocalResults(resultsDir)) {
     const end = line.events.filter((event) => event.type === "test_end").at(-1);
     if (!end) continue;
@@ -5715,12 +5733,15 @@ async function runAppiumTests(env, input2, options = {}) {
         size: a.size
       }));
       const pageSource = result.evidence.find((e) => e.name.startsWith("page-source"));
-      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS) {
-        const text2 = await (0, import_promises12.readFile)(pageSource.path, "utf8").catch(() => null);
-        if (text2 !== null) {
+      if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS && inlineBytes < AGENT_PAGE_SOURCE_BYTES) {
+        const read = await (0, import_promises12.readFile)(pageSource.path, "utf8").catch(() => null);
+        if (read !== null) {
+          const text2 = redact(read);
+          const length = jsonFitLength(text2, 0, AGENT_PAGE_SOURCE_CHARS, AGENT_PAGE_SOURCE_BYTES - inlineBytes);
           inlined += 1;
-          result.pageSource = redact(text2.slice(0, AGENT_PAGE_SOURCE_CHARS));
-          if (text2.length > AGENT_PAGE_SOURCE_CHARS) result.pageSourceTruncated = true;
+          result.pageSource = text2.slice(0, length);
+          inlineBytes += jsonBytes(result.pageSource);
+          if (text2.length > length) result.pageSourceTruncated = true;
         }
       }
     }
@@ -7344,9 +7365,6 @@ var ERROR_CONTEXT_MAX_BYTES = 16 * 1024;
 var ERROR_CONTEXT_MAX_READ_BYTES = 1024 * 1024;
 var ERROR_CONTEXT_TOTAL_BYTES = 128 * 1024;
 var RUN_TESTS_RESULT_MAX_BYTES = 400 * 1024;
-function jsonBytes(value) {
-  return Buffer.byteLength(JSON.stringify(value));
-}
 var PAGE_SOURCE_PART_BYTES = 256 * 1024;
 function offsetArg(args) {
   const offset = args.offset ?? 0;
@@ -7357,13 +7375,7 @@ function offsetArg(args) {
 }
 function pageSourcePart(file, text2, offset) {
   if (offset > text2.length) throw new ToolError(`offset ${offset} is past the end (${text2.length} characters)`);
-  let lo = 0;
-  let hi = Math.min(text2.length - offset, PAGE_SOURCE_PART_BYTES);
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (jsonBytes(text2.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;
-    else hi = mid - 1;
-  }
+  const lo = jsonFitLength(text2, offset, PAGE_SOURCE_PART_BYTES, PAGE_SOURCE_PART_BYTES);
   const end = offset + lo;
   return {
     path: file,

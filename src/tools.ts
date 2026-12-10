@@ -43,6 +43,7 @@ import { promisify } from "node:util";
 import { runAppiumTests, type WdioRunner } from "./appium";
 import { MAX_ATTACHMENT_BYTES } from "./appium-reporter";
 import type { RunnerEnv } from "./env";
+import { jsonBytes, jsonFitLength } from "./json-fit";
 import { jsonReportTarget } from "./playwright-json";
 import { resolveFramework } from "./pytest";
 import { RUN_TESTS_HOOK, redactHttpCalls, runPytestTool } from "./pytest-run-tool";
@@ -1189,11 +1190,6 @@ export const ERROR_CONTEXT_TOTAL_BYTES = 128 * 1024;
  */
 export const RUN_TESTS_RESULT_MAX_BYTES = 400 * 1024;
 
-/** A string's size as JSON sends it: control characters cost six bytes. */
-function jsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value));
-}
-
 /**
  * What one `read_file` of a page source carries, serialized. Peeps refuses a
  * tool result over 512 KB whole, and XML's quotes cost two bytes each in
@@ -1215,19 +1211,7 @@ function offsetArg(args: Record<string, unknown>): number {
  */
 function pageSourcePart(file: string, text: string, offset: number) {
   if (offset > text.length) throw new ToolError(`offset ${offset} is past the end (${text.length} characters)`);
-  // The longest slice from `offset` whose JSON fits: found by halving, since
-  // escapes make a character cost anywhere from one byte to six, and never
-  // longer than the budget, since every character costs at least one. It
-  // never ends between a surrogate pair's halves: a lone high surrogate costs
-  // six bytes as JSON, more than the whole pair's four, so wherever the
-  // first half fits the pair does too.
-  let lo = 0;
-  let hi = Math.min(text.length - offset, PAGE_SOURCE_PART_BYTES);
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (jsonBytes(text.slice(offset, offset + mid)) <= PAGE_SOURCE_PART_BYTES) lo = mid;
-    else hi = mid - 1;
-  }
+  const lo = jsonFitLength(text, offset, PAGE_SOURCE_PART_BYTES, PAGE_SOURCE_PART_BYTES);
   const end = offset + lo;
   return {
     path: file,
