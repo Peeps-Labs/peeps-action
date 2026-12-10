@@ -26,6 +26,9 @@ inputs:
   working-directory:
     description: "Directory to run the tests in, relative to the repository root (default: the repository root)"
     required: false
+  offline-scope:
+    description: "pytest only: a pytest ini, relative to working-directory, naming the tests Peeps may start in this workflow (testpaths and python_files). Read by Peeps, not by this action"
+    required: false
   preview:
     description: "vercel: on a pull request, wait for that pull request's Vercel preview and set BASE_URL to it (needs `deployments: read` and `statuses: read`). A BASE_URL the workflow sets wins"
     required: false

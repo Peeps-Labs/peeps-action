@@ -524,6 +524,7 @@ https://docs.peepsai.com/repository/vercel-previews.
 | `session-id` | for `run` and `agent` | The session id Peeps passes on dispatch. Unused by `inventory` and `report` |
 | `config` | no | Playwright config path, relative to `working-directory` (pytest: the ini file, passed as `-c`; Appium: the WebdriverIO config) |
 | `working-directory` | no | Where to run Playwright, pytest or WebdriverIO, relative to the repository root |
+| `offline-scope` | no | pytest only: a pytest ini, relative to `working-directory`, naming the tests Peeps may start in this workflow (`testpaths` and `python_files` only). Read by Peeps when it starts a run, not by this action: tests outside it, or depending on one outside it, are left out. Runs the workflow starts itself are unchanged |
 | `framework` | no, defaults to `auto` | `playwright`, `pytest`, `appium`, or `auto` (see above) |
 | `device-tools` | no, defaults to `false` | `agent` mode, Appium suite: offer the `device_*` tools (see "Agent mode for an Appium suite"). Peeps passes it on dispatch |
 | `preview` | no | `vercel`: on a pull request, wait for that pull request's Vercel preview and set `BASE_URL` to it (see "Vercel previews") |
@@ -806,6 +807,13 @@ action detects GitLab from `GITLAB_CI` and reads:
 Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
+
+## Unreleased
+
+- New input `offline-scope` (pytest only): a pytest ini, relative to
+  `working-directory`, naming the tests Peeps may start in this workflow. Peeps
+  reads it; the action does nothing with it. Declaring it stops GitHub's
+  "Unexpected input(s) 'offline-scope'" warning.
 
 ## 1.19.0
 
