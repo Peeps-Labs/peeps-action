@@ -885,12 +885,19 @@ const AGENT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
  * Page source inlined per failed test, and for how many tests at most: a
  * tablet's whole element tree (iOS lists the tab bar last, so a phone's cut at
  * 20,000 already lost it). All the inlined copies together stay within
- * `AGENT_PAGE_SOURCE_BYTES` as JSON, so the answer stays under the 512 KB
- * Peeps accepts; `read_file` reads the rest at the `evidence` path.
+ * `AGENT_PAGE_SOURCE_BYTES` as JSON; `read_file` reads the rest at the
+ * `evidence` path.
  */
 export const AGENT_PAGE_SOURCE_CHARS = 100_000;
 const AGENT_PAGE_SOURCE_TESTS = 3;
 export const AGENT_PAGE_SOURCE_BYTES = 256 * 1024;
+/**
+ * An Appium `run_tests` answer, serialized, at most, as Playwright's: Peeps
+ * refuses a tool result over 512 KB whole, and the errors, stacks and output
+ * have no total of their own, so what remains over it is paid by cutting the
+ * latest results' page sources.
+ */
+const AGENT_RUN_TESTS_MAX_BYTES = 400 * 1024;
 
 /**
  * The agent's grep is a regular expression already (Peeps sends the same
@@ -1062,5 +1069,17 @@ export async function runAppiumTests(
     stderr: redact(run.stderr.slice(-8000)),
   };
   if (run.code !== 0 || results.length === 0) outcome.stdoutTail = redact(run.stdout.slice(-4000));
+  // The last guard: still too large, cut the page source from the latest results.
+  let size = jsonBytes(outcome);
+  for (let i = results.length - 1; i >= 0 && size > AGENT_RUN_TESTS_MAX_BYTES; i--) {
+    const r = results[i]!;
+    if (r.pageSource === undefined) continue;
+    r.pageSourceTruncated = true;
+    const over = jsonBytes(outcome) - AGENT_RUN_TESTS_MAX_BYTES;
+    const length = jsonFitLength(r.pageSource, 0, r.pageSource.length, jsonBytes(r.pageSource) - over);
+    if (length > 0) r.pageSource = r.pageSource.slice(0, length);
+    else delete r.pageSource;
+    size = jsonBytes(outcome);
+  }
   return outcome;
 }

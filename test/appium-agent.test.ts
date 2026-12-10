@@ -267,7 +267,7 @@ test("run_tests keeps its inlined page source within the byte budget as JSON, an
   // A control character costs six bytes as JSON: 100,000 of them would be 600 KB.
   // The secret straddles where a plain character cut would fall.
   const secret = "s3cr3t-straddling-value";
-  const pageSource = `${"\u0007".repeat(43_685)}${secret}${"\u0007".repeat(60_000)}`;
+  const pageSource = `${"\u0007".repeat(43_688)}${secret}${"\u0007".repeat(60_000)}`;
   const server = createToolServer(env, {
     appiumRunner: async (_wrapper, extra) => {
       await simulateWorker(LOGIN(suite), extra, SRC_WORKER, fakeBrowser({ getPageSource: async () => pageSource }));
