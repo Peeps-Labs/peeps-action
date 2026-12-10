@@ -761,7 +761,9 @@ generalise it over a catalogue):
   path a `run_tests` call in the session named, masked like the inlined copy and in
   parts of at most 256 KB as JSON (`offset`, `nextOffset`), but no other evidence
   file, such as the screenshot), `pageSource` (redacted, ≤ 100,000 characters, for at most three
-  failed tests and ≤ 256 KB as JSON between them) and `pageSourceTruncated`. They pass through the existing `run_tests`
+  failed tests and ≤ 256 KB as JSON between them) and `pageSourceTruncated`. An answer past
+  400 KB as JSON drops those page sources, then error stacks (`errorStackOmitted`), latest
+  test first, to stay under the route's 512 KB. They pass through the existing `run_tests`
   masker like the rest of the result.
 
 ## 7. Session lifetime and storage

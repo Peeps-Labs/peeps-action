@@ -358,7 +358,9 @@ that allows). For an Appium suite two things differ from Playwright:
   A failed test adds `errorStack`, `evidence` (its screenshot and page
   source, saved on the runner) and `pageSource` (the screen it failed on,
   redacted, up to 100,000 characters, for at most three tests and at most
-  256 KB of JSON between them; `pageSourceTruncated` when it was cut). `read_file` reads the whole page
+  256 KB of JSON between them; `pageSourceTruncated` when it was cut or
+  dropped). An answer past 400 KB of JSON drops its inlined page sources,
+  then its error stacks (`errorStackOmitted`), latest test first. `read_file` reads the whole page
   source at the `evidence` path a `run_tests` call in the session named,
   redacted the same way, in parts of at most 256 KB (`offset` and
   `nextOffset`); no other path outside the repository. Nothing is
@@ -812,8 +814,10 @@ access token Peeps was given (Maintainer).
 - Appium agent sessions: the page source `run_tests` inlines for a failed test
   now runs to 100,000 characters (was 20,000), so a tablet's whole screen and an
   iOS tab bar fit. The inlined copies stay within 256 KB of JSON between them,
-  so the answer stays under what Peeps accepts, and a page source is redacted
-  whole before it is cut.
+  and a page source is redacted whole before it is cut. An answer past 400 KB
+  (many failures with long errors) drops its inlined page sources, then its
+  error stacks (`errorStackOmitted`), latest test first, so Peeps still
+  accepts it.
 
 ## 1.19.0
 
