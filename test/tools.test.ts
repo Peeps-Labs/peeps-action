@@ -126,6 +126,18 @@ test("the redactor masks the Actions credentials despite the prefix exemption", 
   assert.equal(redact("acme/web-application"), "acme/web-application");
 });
 
+test("the redactor leaves the Peeps origin and run id visible", () => {
+  // Neither is a secret, and a suite whose helpers call the app it tests sets
+  // PEEPS_API to that app's origin: masked, a heal read
+  // `Expected: "[redacted]/dashboard"` instead of the app's own URL.
+  const redact = makeRedactor({
+    PEEPS_API: "https://rc.peepsai.com",
+    PEEPS_RUN_ID: "gen-49712926421",
+  });
+  assert.equal(redact('Expected: "https://rc.peepsai.com/dashboard"'), 'Expected: "https://rc.peepsai.com/dashboard"');
+  assert.equal(redact("run gen-49712926421"), "run gen-49712926421");
+});
+
 test("the redactor masks the longest match first", () => {
   // Otherwise a short secret that is a prefix of a longer one leaves the
   // remainder of the longer one visible.

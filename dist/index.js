@@ -6934,7 +6934,7 @@ var ALWAYS_MASK_KEYS = /* @__PURE__ */ new Set([
   "CI_DEPLOY_PASSWORD",
   "CI_DEPENDENCY_PROXY_PASSWORD"
 ]);
-var SAFE_ENV_KEYS = /* @__PURE__ */ new Set(["PATH", "HOME", "PWD", "SHELL", "LANG", "TERM", "NODE_OPTIONS", "CI", "BASE_URL", "PEEPS_API_URL", "PEEPS_PREVIEW_URL"]);
+var SAFE_ENV_KEYS = /* @__PURE__ */ new Set(["PATH", "HOME", "PWD", "SHELL", "LANG", "TERM", "NODE_OPTIONS", "CI", "BASE_URL", "PEEPS_API_URL", "PEEPS_PREVIEW_URL", "PEEPS_API", "PEEPS_RUN_ID"]);
 function createToolServer(env, deps = {}) {
   const workspace = env.workspace;
   let secrets = [];
