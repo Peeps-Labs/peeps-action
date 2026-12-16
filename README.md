@@ -809,6 +809,13 @@ Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
 
+## 1.20.1
+
+- Agent and heal sessions no longer mask the values of `PEEPS_API` and
+  `PEEPS_RUN_ID` in what they read. Neither is a secret, and when a suite's
+  helpers call the same origin as the app under test, masking `PEEPS_API` hid
+  the app's own URL in every test error.
+
 ## 1.20.0
 
 - Appium agent sessions: the page source `run_tests` inlines for a failed test
