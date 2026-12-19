@@ -87,6 +87,9 @@ function variable(env, name) {
   const value = env[name];
   return value && value.trim() !== "" ? value.trim() : null;
 }
+function githubRepository(env) {
+  return variable(env, "PEEPS_REPOSITORY") ?? env.GITHUB_REPOSITORY ?? null;
+}
 function resolveMode(env) {
   if (env.GITLAB_CI === "true") return variable(env, "PEEPS_MODE") ?? "ci";
   return input(env, "mode") ?? env.PEEPS_MODE ?? "ci";
@@ -128,7 +131,7 @@ function readRunnerEnv(env = process.env) {
   const serverUrl = (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
   const jobRepository = env.GITHUB_REPOSITORY ?? null;
   const customerRepository = variable(env, "PEEPS_REPOSITORY");
-  const repository = customerRepository ?? jobRepository;
+  const repository = githubRepository(env);
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -140,8 +143,10 @@ function readRunnerEnv(env = process.env) {
     peepsUrl: resolvePeepsUrl(env.PEEPS_API_URL ?? "https://app.peepsai.com"),
     workingDirectory: workingDirectory ? import_node_path.default.resolve(workspace, workingDirectory) : workspace,
     repository,
-    sha: variable(env, "PEEPS_SHA") ?? env.GITHUB_SHA ?? null,
-    ref: variable(env, "PEEPS_REF") ?? env.GITHUB_REF ?? null,
+    // Never the runner repository's commit or ref alongside the customer's
+    // repository: a missing PEEPS_SHA is then the missing-sha error.
+    sha: customerRepository ? variable(env, "PEEPS_SHA") : env.GITHUB_SHA ?? null,
+    ref: customerRepository ? variable(env, "PEEPS_REF") : env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
     // The event payload is the runner repository's when PEEPS_REPOSITORY is
     // set: its default branch says nothing about the customer's. Only what
@@ -8014,7 +8019,7 @@ function readPreviewRequest(env, githubToken) {
     );
   }
   if (env.GITHUB_EVENT_NAME !== "pull_request") return null;
-  const repository = env.GITHUB_REPOSITORY;
+  const repository = githubRepository(env);
   const head = pullRequestHead(env.GITHUB_EVENT_PATH);
   if (!head || !repository) throw new Error("preview: vercel needs a pull_request event with a head commit");
   if (head.repository && head.repository.toLowerCase() !== repository.toLowerCase()) {
@@ -8185,7 +8190,8 @@ var PREVIEW_URL_VAR = "PEEPS_PREVIEW_URL";
 async function dispatchedPreviewUrl(mode, env, githubToken, checkedOutSha, deps = {}, log = console.log) {
   if (mode !== "run" && mode !== "agent" || env.BASE_URL) return null;
   if (env["INPUT_PREVIEW"]?.trim().toLowerCase() !== "vercel") return null;
-  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !githubToken || !env.GITHUB_REPOSITORY) return null;
+  const repository = githubRepository(env);
+  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !githubToken || !repository) return null;
   const sha = checkedOutSha();
   if (!sha || !/^[0-9a-f]{40}$/.test(sha)) {
     log("[peeps] preview: vercel could not read the checked-out commit (git rev-parse HEAD), so no preview is looked up");
@@ -8199,7 +8205,7 @@ async function dispatchedPreviewUrl(mode, env, githubToken, checkedOutSha, deps 
     const url = await waitForVercelPreview(
       {
         provider: "vercel",
-        repository: env.GITHUB_REPOSITORY,
+        repository,
         sha,
         token: githubToken,
         timeoutMs: (validTimeout ? timeoutS : 600) * 1e3,

@@ -115,6 +115,9 @@ function variable(env, name) {
   const value = env[name];
   return value && value.trim() !== "" ? value.trim() : null;
 }
+function githubRepository(env) {
+  return variable(env, "PEEPS_REPOSITORY") ?? env.GITHUB_REPOSITORY ?? null;
+}
 function resolveMode(env) {
   if (env.GITLAB_CI === "true") return variable(env, "PEEPS_MODE") ?? "ci";
   return input(env, "mode") ?? env.PEEPS_MODE ?? "ci";
@@ -156,7 +159,7 @@ function readRunnerEnv(env = process.env) {
   const serverUrl = (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
   const jobRepository = env.GITHUB_REPOSITORY ?? null;
   const customerRepository = variable(env, "PEEPS_REPOSITORY");
-  const repository = customerRepository ?? jobRepository;
+  const repository = githubRepository(env);
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -168,8 +171,10 @@ function readRunnerEnv(env = process.env) {
     peepsUrl: resolvePeepsUrl(env.PEEPS_API_URL ?? "https://app.peepsai.com"),
     workingDirectory: workingDirectory ? import_node_path.default.resolve(workspace, workingDirectory) : workspace,
     repository,
-    sha: variable(env, "PEEPS_SHA") ?? env.GITHUB_SHA ?? null,
-    ref: variable(env, "PEEPS_REF") ?? env.GITHUB_REF ?? null,
+    // Never the runner repository's commit or ref alongside the customer's
+    // repository: a missing PEEPS_SHA is then the missing-sha error.
+    sha: customerRepository ? variable(env, "PEEPS_SHA") : env.GITHUB_SHA ?? null,
+    ref: customerRepository ? variable(env, "PEEPS_REF") : env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
     // The event payload is the runner repository's when PEEPS_REPOSITORY is
     // set: its default branch says nothing about the customer's. Only what
