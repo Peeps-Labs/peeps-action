@@ -235,7 +235,8 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
   // in PEEPS_*: GitHub's GITHUB_* values name the runner's own repository and
   // cannot be set. The run page stays the job's own.
   const jobRepository = env.GITHUB_REPOSITORY ?? null;
-  const repository = variable(env, "PEEPS_REPOSITORY") ?? jobRepository;
+  const customerRepository = variable(env, "PEEPS_REPOSITORY");
+  const repository = customerRepository ?? jobRepository;
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -252,7 +253,12 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
     sha: variable(env, "PEEPS_SHA") ?? env.GITHUB_SHA ?? null,
     ref: variable(env, "PEEPS_REF") ?? env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
-    defaultBranch: readDefaultBranch(env),
+    // The event payload is the runner repository's when PEEPS_REPOSITORY is
+    // set: its default branch says nothing about the customer's. Only what
+    // Peeps passes then, else none.
+    defaultBranch: customerRepository
+      ? variable(env, "PEEPS_DEFAULT_BRANCH")
+      : readDefaultBranch(env),
     runId,
     runUrl: jobRepository && runId ? `${serverUrl}/${jobRepository}/actions/runs/${runId}` : null,
     serverUrl,
