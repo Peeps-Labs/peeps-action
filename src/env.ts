@@ -168,6 +168,14 @@ function variable(env: NodeJS.ProcessEnv, name: string): string | null {
 }
 
 /**
+ * The repository under test on GitHub: the customer's PEEPS_REPOSITORY on
+ * Peeps' runners, else the job's own GITHUB_REPOSITORY.
+ */
+export function githubRepository(env: NodeJS.ProcessEnv): string | null {
+  return variable(env, "PEEPS_REPOSITORY") ?? env.GITHUB_REPOSITORY ?? null;
+}
+
+/**
  * The mode this job runs, exactly as dispatch reads it, with no side effects: GitLab reads
  * only `PEEPS_MODE`; GitHub reads the `mode` input (blank counts as absent) and then
  * `PEEPS_MODE`. `main` first picks the attach steps with their own `INPUT_MODE`-first read
@@ -236,7 +244,7 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
   // cannot be set. The run page stays the job's own.
   const jobRepository = env.GITHUB_REPOSITORY ?? null;
   const customerRepository = variable(env, "PEEPS_REPOSITORY");
-  const repository = customerRepository ?? jobRepository;
+  const repository = githubRepository(env);
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -250,8 +258,10 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
       ? path.resolve(workspace, workingDirectory)
       : workspace,
     repository,
-    sha: variable(env, "PEEPS_SHA") ?? env.GITHUB_SHA ?? null,
-    ref: variable(env, "PEEPS_REF") ?? env.GITHUB_REF ?? null,
+    // Never the runner repository's commit or ref alongside the customer's
+    // repository: a missing PEEPS_SHA is then the missing-sha error.
+    sha: customerRepository ? variable(env, "PEEPS_SHA") : env.GITHUB_SHA ?? null,
+    ref: customerRepository ? variable(env, "PEEPS_REF") : env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
     // The event payload is the runner repository's when PEEPS_REPOSITORY is
     // set: its default branch says nothing about the customer's. Only what

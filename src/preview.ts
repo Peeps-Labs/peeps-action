@@ -20,6 +20,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { githubRepository } from "./env";
 import { nameForLog, urlForLog } from "./environment";
 
 export type PreviewProvider = "vercel";
@@ -65,7 +66,7 @@ export function readPreviewRequest(env: NodeJS.ProcessEnv, githubToken: string |
     );
   }
   if (env.GITHUB_EVENT_NAME !== "pull_request") return null;
-  const repository = env.GITHUB_REPOSITORY;
+  const repository = githubRepository(env);
   const head = pullRequestHead(env.GITHUB_EVENT_PATH);
   if (!head || !repository) throw new Error("preview: vercel needs a pull_request event with a head commit");
   if (head.repository && head.repository.toLowerCase() !== repository.toLowerCase()) {
@@ -369,7 +370,8 @@ export async function dispatchedPreviewUrl(
 ): Promise<string | null> {
   if ((mode !== "run" && mode !== "agent") || env.BASE_URL) return null;
   if (env["INPUT_PREVIEW"]?.trim().toLowerCase() !== "vercel") return null;
-  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !githubToken || !env.GITHUB_REPOSITORY) return null;
+  const repository = githubRepository(env);
+  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !githubToken || !repository) return null;
   const sha = checkedOutSha();
   if (!sha || !/^[0-9a-f]{40}$/.test(sha)) {
     log("[peeps] preview: vercel could not read the checked-out commit (git rev-parse HEAD), so no preview is looked up");
@@ -384,7 +386,7 @@ export async function dispatchedPreviewUrl(
     const url = await waitForVercelPreview(
       {
         provider: "vercel",
-        repository: env.GITHUB_REPOSITORY,
+        repository,
         sha,
         token: githubToken,
         timeoutMs: (validTimeout ? timeoutS : 600) * 1000,
