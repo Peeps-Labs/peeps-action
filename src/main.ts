@@ -45,7 +45,8 @@ import {
 
 /**
  * Whether this ref is the repository's default branch. Falls back to the old
- * main/master guess only when the event payload did not say.
+ * main/master guess when the default branch is not known: the event payload
+ * did not say, or on Peeps runners PEEPS_DEFAULT_BRANCH was not passed.
  */
 function onDefaultBranch(env: RunnerEnv): boolean {
   if (env.defaultBranch) return env.ref === `refs/heads/${env.defaultBranch}`;

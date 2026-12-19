@@ -34,7 +34,10 @@ export interface RunnerEnv {
   sha: string | null;
   ref: string | null;
   eventName: string | null;
-  /** The repository's real default branch, from the event payload. */
+  /**
+   * The repository's real default branch: from the event payload, or on Peeps
+   * runners (PEEPS_REPOSITORY set) only from PEEPS_DEFAULT_BRANCH, else null.
+   */
   defaultBranch: string | null;
   runId: string | null;
   /** The run's page on the CI system: a workflow run, or a GitLab pipeline. */
@@ -168,6 +171,14 @@ function variable(env: NodeJS.ProcessEnv, name: string): string | null {
 }
 
 /**
+ * The repository under test on GitHub: the customer's PEEPS_REPOSITORY on
+ * Peeps' runners, else the job's own GITHUB_REPOSITORY.
+ */
+export function githubRepository(env: NodeJS.ProcessEnv): string | null {
+  return variable(env, "PEEPS_REPOSITORY") ?? env.GITHUB_REPOSITORY ?? null;
+}
+
+/**
  * The mode this job runs, exactly as dispatch reads it, with no side effects: GitLab reads
  * only `PEEPS_MODE`; GitHub reads the `mode` input (blank counts as absent) and then
  * `PEEPS_MODE`. `main` first picks the attach steps with their own `INPUT_MODE`-first read
@@ -231,7 +242,12 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
   const workingDirectory =
     input(env, "working-directory") ?? variable(env, "PEEPS_WORKING_DIRECTORY");
   const serverUrl = (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
-  const repository = env.GITHUB_REPOSITORY ?? null;
+  // A job on Peeps' runners checks the customer's repository out and names it
+  // in PEEPS_*: GitHub's GITHUB_* values name the runner's own repository and
+  // cannot be set. The run page stays the job's own.
+  const jobRepository = env.GITHUB_REPOSITORY ?? null;
+  const customerRepository = variable(env, "PEEPS_REPOSITORY");
+  const repository = githubRepository(env);
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -245,12 +261,19 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
       ? path.resolve(workspace, workingDirectory)
       : workspace,
     repository,
-    sha: env.GITHUB_SHA ?? null,
-    ref: env.GITHUB_REF ?? null,
+    // Never the runner repository's commit or ref alongside the customer's
+    // repository: a missing PEEPS_SHA is then the missing-sha error.
+    sha: customerRepository ? variable(env, "PEEPS_SHA") : env.GITHUB_SHA ?? null,
+    ref: customerRepository ? variable(env, "PEEPS_REF") : env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
-    defaultBranch: readDefaultBranch(env),
+    // The event payload is the runner repository's when PEEPS_REPOSITORY is
+    // set: its default branch says nothing about the customer's. Only what
+    // Peeps passes then, else none.
+    defaultBranch: customerRepository
+      ? variable(env, "PEEPS_DEFAULT_BRANCH")
+      : readDefaultBranch(env),
     runId,
-    runUrl: repository && runId ? `${serverUrl}/${repository}/actions/runs/${runId}` : null,
+    runUrl: jobRepository && runId ? `${serverUrl}/${jobRepository}/actions/runs/${runId}` : null,
     serverUrl,
     workspace,
     oidc: requestUrl && requestToken ? { requestUrl, requestToken } : null,

@@ -268,7 +268,7 @@ export async function buildAppiumList(env: RunnerEnv, collection: AppiumCollecti
 
 /** The body of `POST /api/v1/ci/inventory` for an Appium suite. */
 export async function buildAppiumInventoryRequest(env: RunnerEnv, collection: AppiumCollection) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const built = await buildAppiumList(env, collection);
   return {
     sha: env.sha,
@@ -379,7 +379,7 @@ export async function runAppiumReport(
   /** For tests: instead of looking for (and installing) ffmpeg on the runner. */
   ffmpegCheck?: () => Promise<boolean>,
 ): Promise<void> {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const configPath = wdioConfigPath(env);
   const collection = await collectAppium(env, configPath);
   const built = await buildAppiumList(env, collection);

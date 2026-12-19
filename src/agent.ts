@@ -208,7 +208,7 @@ function attachEnvironment(value: unknown): PlanEnvironment | null {
 /**
  * What the runner tells Peeps about itself when it attaches.
  *
- * `sha` is the sha the workflow ran from (GITHUB_SHA / CI_COMMIT_SHA). When
+ * `sha` is the sha the workflow ran from (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners). When
  * Peeps pins the checkout (`actions/checkout` with `ref: <sha>`), the tree the
  * tools read and test is a different commit, so `checkoutSha` reports it:
  * `git rev-parse HEAD` in the workspace, left out when that fails or when the

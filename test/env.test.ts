@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { readDefaultBranch, readRunnerEnv, resolveMode, resolvePeepsUrl } from "../src/env";
 
 test("resolvePeepsUrl accepts https and trims trailing slashes", () => {
@@ -124,4 +127,51 @@ test("resolveMode reads the mode the way dispatch does, on each platform", () =>
   for (const env of [{ INPUT_MODE: "x", PEEPS_MODE: "y" }, { GITLAB_CI: "true", PEEPS_MODE: "y" }]) {
     assert.equal(resolveMode(env), readRunnerEnv(env).mode);
   }
+});
+
+test("a job on Peeps runners names the customer's repository, commit and branch, not the runner's", () => {
+  // Peeps' runner repository checks the customer's repository out; GitHub's
+  // GITHUB_* values name the runner's own repository and cannot be set, so
+  // the job passes the customer's in PEEPS_* variables.
+  const env = readRunnerEnv({
+    GITHUB_WORKSPACE: "/workspace",
+    GITHUB_REPOSITORY: "Peeps-Labs/peeps-repo-runner",
+    GITHUB_SHA: "1".repeat(40),
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_RUN_ID: "42",
+    PEEPS_REPOSITORY: "acme/app",
+    PEEPS_SHA: "a".repeat(40),
+    PEEPS_REF: "refs/heads/staging",
+  });
+  assert.equal(env.repository, "acme/app");
+  assert.equal(env.sha, "a".repeat(40));
+  assert.equal(env.ref, "refs/heads/staging");
+  // The run page is still the job's own, on the runner repository.
+  assert.equal(env.runUrl, "https://github.com/Peeps-Labs/peeps-repo-runner/actions/runs/42");
+});
+
+test("on Peeps runners the default branch is only what Peeps passes, never the runner repository's", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "peeps-env-"));
+  const event = path.join(dir, "event.json");
+  writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" } }));
+  const base = {
+    GITHUB_EVENT_PATH: event,
+    GITHUB_REPOSITORY: "Peeps-Labs/peeps-repo-runner",
+    PEEPS_REPOSITORY: "acme/app",
+  };
+  assert.equal(readRunnerEnv(base).defaultBranch, null);
+  assert.equal(readRunnerEnv({ ...base, PEEPS_DEFAULT_BRANCH: "develop" }).defaultBranch, "develop");
+  // Without PEEPS_REPOSITORY the job's own payload still answers.
+  assert.equal(readRunnerEnv({ GITHUB_EVENT_PATH: event }).defaultBranch, "main");
+});
+
+test("without PEEPS_* the job's own GitHub context is used", () => {
+  const env = readRunnerEnv({
+    GITHUB_REPOSITORY: "acme/app",
+    GITHUB_SHA: "b".repeat(40),
+    GITHUB_REF: "refs/heads/main",
+  });
+  assert.equal(env.repository, "acme/app");
+  assert.equal(env.sha, "b".repeat(40));
+  assert.equal(env.ref, "refs/heads/main");
 });

@@ -299,7 +299,7 @@ export default class PeepsCiReporter implements Reporter {
 
   private async planAttachedRun(config: FullConfig, suite: Suite): Promise<void> {
     const env = readRunnerEnv(process.env);
-    if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+    if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
     // Playwright's rootDir is a real path; the workspace may reach it through a symlink.
     let workspace = env.workspace;
     try {

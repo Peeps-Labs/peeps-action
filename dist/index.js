@@ -87,6 +87,9 @@ function variable(env, name) {
   const value = env[name];
   return value && value.trim() !== "" ? value.trim() : null;
 }
+function githubRepository(env) {
+  return variable(env, "PEEPS_REPOSITORY") ?? env.GITHUB_REPOSITORY ?? null;
+}
 function resolveMode(env) {
   if (env.GITLAB_CI === "true") return variable(env, "PEEPS_MODE") ?? "ci";
   return input(env, "mode") ?? env.PEEPS_MODE ?? "ci";
@@ -126,7 +129,9 @@ function readRunnerEnv(env = process.env) {
   const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
   const workingDirectory = input(env, "working-directory") ?? variable(env, "PEEPS_WORKING_DIRECTORY");
   const serverUrl = (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
-  const repository = env.GITHUB_REPOSITORY ?? null;
+  const jobRepository = env.GITHUB_REPOSITORY ?? null;
+  const customerRepository = variable(env, "PEEPS_REPOSITORY");
+  const repository = githubRepository(env);
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -138,12 +143,17 @@ function readRunnerEnv(env = process.env) {
     peepsUrl: resolvePeepsUrl(env.PEEPS_API_URL ?? "https://app.peepsai.com"),
     workingDirectory: workingDirectory ? import_node_path.default.resolve(workspace, workingDirectory) : workspace,
     repository,
-    sha: env.GITHUB_SHA ?? null,
-    ref: env.GITHUB_REF ?? null,
+    // Never the runner repository's commit or ref alongside the customer's
+    // repository: a missing PEEPS_SHA is then the missing-sha error.
+    sha: customerRepository ? variable(env, "PEEPS_SHA") : env.GITHUB_SHA ?? null,
+    ref: customerRepository ? variable(env, "PEEPS_REF") : env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
-    defaultBranch: readDefaultBranch(env),
+    // The event payload is the runner repository's when PEEPS_REPOSITORY is
+    // set: its default branch says nothing about the customer's. Only what
+    // Peeps passes then, else none.
+    defaultBranch: customerRepository ? variable(env, "PEEPS_DEFAULT_BRANCH") : readDefaultBranch(env),
     runId,
-    runUrl: repository && runId ? `${serverUrl}/${repository}/actions/runs/${runId}` : null,
+    runUrl: jobRepository && runId ? `${serverUrl}/${jobRepository}/actions/runs/${runId}` : null,
     serverUrl,
     workspace,
     oidc: requestUrl && requestToken ? { requestUrl, requestToken } : null,
@@ -292,7 +302,7 @@ async function specFilePayload(env, list) {
   return files;
 }
 async function buildInventoryRequest(env, list) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
   const rootDir = import_node_path3.default.relative(env.workspace, rootDirAbs).split(import_node_path3.default.sep).join("/") || ".";
   const files = await specFilePayload(env, list);
@@ -3681,7 +3691,7 @@ function harnessJobOf(env, list, rootDirAbs, specFiles) {
   };
 }
 async function runReport(env, peeps, options) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
   const rootDir = import_node_path17.default.relative(env.workspace, rootDirAbs).split(import_node_path17.default.sep).join("/") || ".";
@@ -4787,7 +4797,7 @@ async function moduleFilePayload(env, collection) {
   return files;
 }
 async function buildPytestInventoryRequest(env, collection) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   return {
     sha: env.sha,
     framework: "pytest",
@@ -4812,7 +4822,7 @@ async function runPytestInventory(env, peeps) {
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 async function runPytestReport(env, peeps) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const collection = await collectPytest(env);
   const rootDir = repoRootDir(env, collection);
   const planned = plannedPytestTests(collection, rootDir);
@@ -5210,7 +5220,7 @@ async function buildAppiumList(env, collection) {
   };
 }
 async function buildAppiumInventoryRequest(env, collection) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const built = await buildAppiumList(env, collection);
   return {
     sha: env.sha,
@@ -5277,7 +5287,7 @@ async function ensureFfmpeg(deps = {
   return deps.available();
 }
 async function runAppiumReport(env, peeps, runner, ffmpegCheck) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const configPath = wdioConfigPath(env);
   const collection = await collectAppium(env, configPath);
   const built = await buildAppiumList(env, collection);
@@ -8009,7 +8019,7 @@ function readPreviewRequest(env, githubToken) {
     );
   }
   if (env.GITHUB_EVENT_NAME !== "pull_request") return null;
-  const repository = env.GITHUB_REPOSITORY;
+  const repository = githubRepository(env);
   const head = pullRequestHead(env.GITHUB_EVENT_PATH);
   if (!head || !repository) throw new Error("preview: vercel needs a pull_request event with a head commit");
   if (head.repository && head.repository.toLowerCase() !== repository.toLowerCase()) {
@@ -8180,7 +8190,8 @@ var PREVIEW_URL_VAR = "PEEPS_PREVIEW_URL";
 async function dispatchedPreviewUrl(mode, env, githubToken, checkedOutSha, deps = {}, log = console.log) {
   if (mode !== "run" && mode !== "agent" || env.BASE_URL) return null;
   if (env["INPUT_PREVIEW"]?.trim().toLowerCase() !== "vercel") return null;
-  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !githubToken || !env.GITHUB_REPOSITORY) return null;
+  const repository = githubRepository(env);
+  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !githubToken || !repository) return null;
   const sha = checkedOutSha();
   if (!sha || !/^[0-9a-f]{40}$/.test(sha)) {
     log("[peeps] preview: vercel could not read the checked-out commit (git rev-parse HEAD), so no preview is looked up");
@@ -8194,7 +8205,7 @@ async function dispatchedPreviewUrl(mode, env, githubToken, checkedOutSha, deps 
     const url = await waitForVercelPreview(
       {
         provider: "vercel",
-        repository: env.GITHUB_REPOSITORY,
+        repository,
         sha,
         token: githubToken,
         timeoutMs: (validTimeout ? timeoutS : 600) * 1e3,

@@ -337,7 +337,7 @@ export async function moduleFilePayload(env: RunnerEnv, collection: PytestCollec
 
 /** The body of `POST /api/v1/ci/inventory` for a pytest suite. */
 export async function buildPytestInventoryRequest(env: RunnerEnv, collection: PytestCollection) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   return {
     sha: env.sha,
     framework: "pytest" as const,
@@ -374,7 +374,7 @@ interface BatchResponse {
 
 /** `report`: run this workflow's whole suite and report every planned test. */
 export async function runPytestReport(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const collection = await collectPytest(env);
   const rootDir = repoRootDir(env, collection);
   const planned = plannedPytestTests(collection, rootDir);

@@ -188,7 +188,7 @@ export async function runReport(
     prepareImpact?: typeof prepareImpact;
   },
 ): Promise<void> {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
   const rootDir = path.relative(env.workspace, rootDirAbs).split(path.sep).join("/") || ".";
