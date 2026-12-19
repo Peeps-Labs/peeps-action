@@ -302,7 +302,7 @@ async function specFilePayload(env, list) {
   return files;
 }
 async function buildInventoryRequest(env, list) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
   const rootDir = import_node_path3.default.relative(env.workspace, rootDirAbs).split(import_node_path3.default.sep).join("/") || ".";
   const files = await specFilePayload(env, list);
@@ -3691,7 +3691,7 @@ function harnessJobOf(env, list, rootDirAbs, specFiles) {
   };
 }
 async function runReport(env, peeps, options) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const list = await listTests(env);
   const rootDirAbs = list.config.rootDir ?? env.workingDirectory;
   const rootDir = import_node_path17.default.relative(env.workspace, rootDirAbs).split(import_node_path17.default.sep).join("/") || ".";
@@ -4797,7 +4797,7 @@ async function moduleFilePayload(env, collection) {
   return files;
 }
 async function buildPytestInventoryRequest(env, collection) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   return {
     sha: env.sha,
     framework: "pytest",
@@ -4822,7 +4822,7 @@ async function runPytestInventory(env, peeps) {
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 async function runPytestReport(env, peeps) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const collection = await collectPytest(env);
   const rootDir = repoRootDir(env, collection);
   const planned = plannedPytestTests(collection, rootDir);
@@ -5220,7 +5220,7 @@ async function buildAppiumList(env, collection) {
   };
 }
 async function buildAppiumInventoryRequest(env, collection) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const built = await buildAppiumList(env, collection);
   return {
     sha: env.sha,
@@ -5287,7 +5287,7 @@ async function ensureFfmpeg(deps = {
   return deps.available();
 }
 async function runAppiumReport(env, peeps, runner, ffmpegCheck) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
   const configPath = wdioConfigPath(env);
   const collection = await collectAppium(env, configPath);
   const built = await buildAppiumList(env, collection);

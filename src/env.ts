@@ -34,7 +34,10 @@ export interface RunnerEnv {
   sha: string | null;
   ref: string | null;
   eventName: string | null;
-  /** The repository's real default branch, from the event payload. */
+  /**
+   * The repository's real default branch: from the event payload, or on Peeps
+   * runners (PEEPS_REPOSITORY set) only from PEEPS_DEFAULT_BRANCH, else null.
+   */
   defaultBranch: string | null;
   runId: string | null;
   /** The run's page on the CI system: a workflow run, or a GitLab pipeline. */

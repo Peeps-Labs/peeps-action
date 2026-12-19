@@ -844,7 +844,7 @@ var PeepsCiReporter = class {
   }
   async planAttachedRun(config, suite) {
     const env = readRunnerEnv(process.env);
-    if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA)");
+    if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
     let workspace = env.workspace;
     try {
       workspace = (0, import_node_fs3.realpathSync)(workspace);
