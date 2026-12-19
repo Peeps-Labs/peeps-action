@@ -125,3 +125,35 @@ test("resolveMode reads the mode the way dispatch does, on each platform", () =>
     assert.equal(resolveMode(env), readRunnerEnv(env).mode);
   }
 });
+
+test("a job on Peeps runners names the customer's repository, commit and branch, not the runner's", () => {
+  // Peeps' runner repository checks the customer's repository out; GitHub's
+  // GITHUB_* values name the runner's own repository and cannot be set, so
+  // the job passes the customer's in PEEPS_* variables.
+  const env = readRunnerEnv({
+    GITHUB_WORKSPACE: "/workspace",
+    GITHUB_REPOSITORY: "Peeps-Labs/peeps-repo-runner",
+    GITHUB_SHA: "1".repeat(40),
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_RUN_ID: "42",
+    PEEPS_REPOSITORY: "acme/app",
+    PEEPS_SHA: "a".repeat(40),
+    PEEPS_REF: "refs/heads/staging",
+  });
+  assert.equal(env.repository, "acme/app");
+  assert.equal(env.sha, "a".repeat(40));
+  assert.equal(env.ref, "refs/heads/staging");
+  // The run page is still the job's own, on the runner repository.
+  assert.equal(env.runUrl, "https://github.com/Peeps-Labs/peeps-repo-runner/actions/runs/42");
+});
+
+test("without PEEPS_* the job's own GitHub context is used", () => {
+  const env = readRunnerEnv({
+    GITHUB_REPOSITORY: "acme/app",
+    GITHUB_SHA: "b".repeat(40),
+    GITHUB_REF: "refs/heads/main",
+  });
+  assert.equal(env.repository, "acme/app");
+  assert.equal(env.sha, "b".repeat(40));
+  assert.equal(env.ref, "refs/heads/main");
+});

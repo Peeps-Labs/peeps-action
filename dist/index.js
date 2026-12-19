@@ -126,7 +126,8 @@ function readRunnerEnv(env = process.env) {
   const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
   const workingDirectory = input(env, "working-directory") ?? variable(env, "PEEPS_WORKING_DIRECTORY");
   const serverUrl = (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
-  const repository = env.GITHUB_REPOSITORY ?? null;
+  const jobRepository = env.GITHUB_REPOSITORY ?? null;
+  const repository = variable(env, "PEEPS_REPOSITORY") ?? jobRepository;
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -138,12 +139,12 @@ function readRunnerEnv(env = process.env) {
     peepsUrl: resolvePeepsUrl(env.PEEPS_API_URL ?? "https://app.peepsai.com"),
     workingDirectory: workingDirectory ? import_node_path.default.resolve(workspace, workingDirectory) : workspace,
     repository,
-    sha: env.GITHUB_SHA ?? null,
-    ref: env.GITHUB_REF ?? null,
+    sha: variable(env, "PEEPS_SHA") ?? env.GITHUB_SHA ?? null,
+    ref: variable(env, "PEEPS_REF") ?? env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
     defaultBranch: readDefaultBranch(env),
     runId,
-    runUrl: repository && runId ? `${serverUrl}/${repository}/actions/runs/${runId}` : null,
+    runUrl: jobRepository && runId ? `${serverUrl}/${jobRepository}/actions/runs/${runId}` : null,
     serverUrl,
     workspace,
     oidc: requestUrl && requestToken ? { requestUrl, requestToken } : null,

@@ -231,7 +231,11 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
   const workingDirectory =
     input(env, "working-directory") ?? variable(env, "PEEPS_WORKING_DIRECTORY");
   const serverUrl = (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
-  const repository = env.GITHUB_REPOSITORY ?? null;
+  // A job on Peeps' runners checks the customer's repository out and names it
+  // in PEEPS_*: GitHub's GITHUB_* values name the runner's own repository and
+  // cannot be set. The run page stays the job's own.
+  const jobRepository = env.GITHUB_REPOSITORY ?? null;
+  const repository = variable(env, "PEEPS_REPOSITORY") ?? jobRepository;
   const runId = env.GITHUB_RUN_ID ?? null;
   return {
     platform: "github",
@@ -245,12 +249,12 @@ export function readRunnerEnv(env: NodeJS.ProcessEnv = process.env): RunnerEnv {
       ? path.resolve(workspace, workingDirectory)
       : workspace,
     repository,
-    sha: env.GITHUB_SHA ?? null,
-    ref: env.GITHUB_REF ?? null,
+    sha: variable(env, "PEEPS_SHA") ?? env.GITHUB_SHA ?? null,
+    ref: variable(env, "PEEPS_REF") ?? env.GITHUB_REF ?? null,
     eventName: env.GITHUB_EVENT_NAME ?? null,
     defaultBranch: readDefaultBranch(env),
     runId,
-    runUrl: repository && runId ? `${serverUrl}/${repository}/actions/runs/${runId}` : null,
+    runUrl: jobRepository && runId ? `${serverUrl}/${jobRepository}/actions/runs/${runId}` : null,
     serverUrl,
     workspace,
     oidc: requestUrl && requestToken ? { requestUrl, requestToken } : null,
