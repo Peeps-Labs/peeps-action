@@ -818,7 +818,8 @@ access token Peeps was given (Maintainer).
   once. Now each is tried again after a network error or an answer that may
   change (a 5xx, 408 or 429), for about a minute over the whole job, and for
   15 seconds in attach mode. The variables, which the job can go without, get
-  10 seconds of their own. A refusal still ends the job at once, and a
+  10 seconds of their own once the job has its identity token, which every
+  call needs. A refusal still ends the job at once, and a
   job whose calls are all answered waits for nothing.
 - The start of a run carries an id of its own, so when only the answer was
   lost, Peeps gives the same run back instead of starting a second one.

@@ -50,6 +50,20 @@ export function isTransient(error: unknown): boolean {
   return (error instanceof TypeError && error.cause !== undefined) || (error as { name?: unknown } | null)?.name === "TimeoutError";
 }
 
+/** Resolves after `ms`, or at once when `signal` ends. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+    if (signal?.aborted) done();
+  });
+}
+
 /** One request. Throws when it is worth another try; false when Peeps refused it for good. */
 export async function postEvents(peepsUrl: string, batch: EventBatch, timeoutMs = REQUEST_TIMEOUT_MS): Promise<boolean> {
   const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {

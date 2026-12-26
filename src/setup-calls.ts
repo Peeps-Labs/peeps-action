@@ -10,7 +10,7 @@
  * with the batch it already made for it.
  */
 import { randomUUID } from "node:crypto";
-import { describeError, isTransient } from "./delivery";
+import { describeError, isTransient, sleep } from "./delivery";
 import type { PeepsClient } from "./peeps";
 
 export const SETUP_BUDGET_MS = 60_000;
@@ -26,20 +26,6 @@ export interface SetupCallOptions {
   onRetry?: () => void;
   /** Its tries count against its own `budgetMs`, not the job's: a call whose failure costs the job nothing. */
   alone?: boolean;
-}
-
-/** Resolves after `ms`, or at once when `signal` ends. */
-function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done);
-    if (signal?.aborted) done();
-  });
 }
 
 export async function setupCall<T>(peeps: Pick<PeepsClient, "post">, path: string, body: unknown, options: SetupCallOptions = {}): Promise<T> {

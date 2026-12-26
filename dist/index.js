@@ -265,16 +265,17 @@ var PeepsClient = class {
    * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
    * about ten minutes and can be re-requested for as long as the job runs, so
    * an agent session lasting longer than that re-mints transparently.
+   * `signal` ends a mint, its tries too.
    */
-  async token() {
+  async token(signal) {
     if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 6e4) return this.tokenPromise;
-    this.tokenPromise = this.mintToken().then((token) => {
+    this.tokenPromise = this.mintToken(signal).then((token) => {
       this.tokenExpiresAt = expiryOf(token);
       return token;
     });
     return this.tokenPromise;
   }
-  async mintToken() {
+  async mintToken(signal) {
     if (this.env.idToken) return this.env.idToken;
     if (this.env.oidc) {
       const url = new URL(this.env.oidc.requestUrl);
@@ -287,12 +288,13 @@ var PeepsClient = class {
               Authorization: `Bearer ${this.env.oidc.requestToken}`,
               Accept: "application/json"
             },
-            signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS)
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]) : AbortSignal.timeout(TOKEN_TIMEOUT_MS)
           });
         } catch (error) {
-          if (attempt >= TOKEN_TRIES) throw error;
+          if (attempt >= TOKEN_TRIES || signal?.aborted) throw error;
           console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
-          await new Promise((r) => setTimeout(r, 2e3 * attempt));
+          await sleep(2e3 * attempt, signal);
+          signal?.throwIfAborted();
           continue;
         }
         if (response.ok) {
@@ -306,7 +308,8 @@ var PeepsClient = class {
           );
         }
         console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
-        await new Promise((r) => setTimeout(r, 2e3 * attempt));
+        await sleep(2e3 * attempt, signal);
+        signal?.throwIfAborted();
       }
     }
     const apiKey = process.env.PEEPS_API_KEY;
@@ -417,6 +420,18 @@ function isTransient(error) {
   if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
   return error instanceof TypeError && error.cause !== void 0 || error?.name === "TimeoutError";
 }
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+    if (signal?.aborted) done();
+  });
+}
 async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
   const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {
     method: "POST",
@@ -438,28 +453,17 @@ async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
 var SETUP_BUDGET_MS = 6e4;
 var MAX_WAIT_MS = 5e3;
 var spent = /* @__PURE__ */ new WeakMap();
-function sleep(ms, signal) {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done);
-    if (signal?.aborted) done();
-  });
-}
 async function setupCall(peeps, path27, body, options = {}) {
-  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry } = options;
+  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry, alone = false } = options;
+  const account = alone ? {} : peeps;
   for (let tries = 1; ; tries++) {
     const started = Date.now();
     try {
       return await peeps.post(path27, body, signal);
     } catch (error) {
       const wait = Math.min(MAX_WAIT_MS, 1e3 * 2 ** (tries - 1));
-      const total = (spent.get(peeps) ?? 0) + (Date.now() - started) + wait;
-      spent.set(peeps, total);
+      const total = (spent.get(account) ?? 0) + (Date.now() - started) + wait;
+      spent.set(account, total);
       if (signal?.aborted || !isTransient(error) || total >= budgetMs) throw error;
       console.log(`[peeps] Peeps did not answer ${path27}, trying again: ${describeError(error)}`);
       await sleep(wait, signal);
@@ -4642,6 +4646,7 @@ async function runDispatched(env, peeps) {
 
 // src/shared-variables.ts
 var KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var VARIABLES_BUDGET_MS = 1e4;
 var RESERVED = /^(?:BASE_URL|PEEPS_.*|GITHUB_.*|RUNNER_.*|ACTIONS_.*|INPUT_.*|CI|PATH|HOME|SHELL|USER|TMPDIR|IFS|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS[0-4]|BASH_.*|PROMPT_COMMAND|ENV|EDITOR|VISUAL|PAGER|BROWSER|SSH_.*|NODE_.*|NPM_.*|YARN_.*|PNPM_.*|BUN_.*|DENO_.*|ELECTRON_.*|LD_.*|DYLD_.*|GCONV_PATH|LOCPATH|MALLOC_.*|PYTHON.*|PIP_.*|PYTEST_.*|UV_.*|VIRTUAL_ENV|CONDA_.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|JAVA_.*|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|MAVEN_.*|GRADLE_.*|DOTNET_.*|COMPLUS_.*|CORECLR_.*|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_.*|OPENSSL_.*|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|PLAYWRIGHT_.*|PW_.*|GIT_.*|XDG_.*)$/i;
 function escapeCommandData(value) {
   return value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
@@ -4685,7 +4690,10 @@ function exportSharedVariables(variables, options) {
 async function fetchAndExport(peeps, body, options) {
   let answer;
   try {
-    answer = await setupCall(peeps, "/api/v1/ci/environment-variables", body);
+    answer = await setupCall(peeps, "/api/v1/ci/environment-variables", body, {
+      budgetMs: VARIABLES_BUDGET_MS,
+      alone: true
+    });
   } catch (error) {
     if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
       console.log("[peeps] no variables from Peeps for this run");

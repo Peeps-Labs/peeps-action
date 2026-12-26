@@ -104,16 +104,17 @@ var PeepsClient = class {
    * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
    * about ten minutes and can be re-requested for as long as the job runs, so
    * an agent session lasting longer than that re-mints transparently.
+   * `signal` ends a mint, its tries too.
    */
-  async token() {
+  async token(signal) {
     if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 6e4) return this.tokenPromise;
-    this.tokenPromise = this.mintToken().then((token) => {
+    this.tokenPromise = this.mintToken(signal).then((token) => {
       this.tokenExpiresAt = expiryOf(token);
       return token;
     });
     return this.tokenPromise;
   }
-  async mintToken() {
+  async mintToken(signal) {
     if (this.env.idToken) return this.env.idToken;
     if (this.env.oidc) {
       const url = new URL(this.env.oidc.requestUrl);
@@ -126,12 +127,13 @@ var PeepsClient = class {
               Authorization: `Bearer ${this.env.oidc.requestToken}`,
               Accept: "application/json"
             },
-            signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS)
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]) : AbortSignal.timeout(TOKEN_TIMEOUT_MS)
           });
         } catch (error) {
-          if (attempt >= TOKEN_TRIES) throw error;
+          if (attempt >= TOKEN_TRIES || signal?.aborted) throw error;
           console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
-          await new Promise((r) => setTimeout(r, 2e3 * attempt));
+          await sleep(2e3 * attempt, signal);
+          signal?.throwIfAborted();
           continue;
         }
         if (response.ok) {
@@ -145,7 +147,8 @@ var PeepsClient = class {
           );
         }
         console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
-        await new Promise((r) => setTimeout(r, 2e3 * attempt));
+        await sleep(2e3 * attempt, signal);
+        signal?.throwIfAborted();
       }
     }
     const apiKey = process.env.PEEPS_API_KEY;
@@ -256,6 +259,18 @@ function isRetryableStatus(status) {
 function isTransient(error) {
   if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
   return error instanceof TypeError && error.cause !== void 0 || error?.name === "TimeoutError";
+}
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+    if (signal?.aborted) done();
+  });
 }
 async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
   const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {
@@ -774,28 +789,17 @@ var import_node_crypto = require("node:crypto");
 var SETUP_BUDGET_MS = 6e4;
 var MAX_WAIT_MS = 5e3;
 var spent = /* @__PURE__ */ new WeakMap();
-function sleep(ms, signal) {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done);
-    if (signal?.aborted) done();
-  });
-}
 async function setupCall(peeps, path5, body, options = {}) {
-  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry } = options;
+  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry, alone = false } = options;
+  const account = alone ? {} : peeps;
   for (let tries = 1; ; tries++) {
     const started = Date.now();
     try {
       return await peeps.post(path5, body, signal);
     } catch (error) {
       const wait = Math.min(MAX_WAIT_MS, 1e3 * 2 ** (tries - 1));
-      const total = (spent.get(peeps) ?? 0) + (Date.now() - started) + wait;
-      spent.set(peeps, total);
+      const total = (spent.get(account) ?? 0) + (Date.now() - started) + wait;
+      spent.set(account, total);
       if (signal?.aborted || !isTransient(error) || total >= budgetMs) throw error;
       console.log(`[peeps] Peeps did not answer ${path5}, trying again: ${describeError(error)}`);
       await sleep(wait, signal);
@@ -1026,10 +1030,12 @@ var PeepsCiReporter = class {
       });
     }
     const peeps = new PeepsClient(env);
+    const announcing = Date.now();
+    await peeps.token(AbortSignal.any([signal, AbortSignal.timeout(ATTACH_ANNOUNCE_BUDGET_MS)]));
     const response = await announceRun(
       peeps,
       { sha: env.sha, jobUrl: env.runUrl, baseUrl: process.env.BASE_URL ?? null, tests: unique, files, ...announceIdentity() },
-      { budgetMs: ATTACH_ANNOUNCE_BUDGET_MS, signal }
+      { budgetMs: ATTACH_ANNOUNCE_BUDGET_MS - (Date.now() - announcing), signal }
     );
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };

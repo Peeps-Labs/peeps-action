@@ -5,26 +5,12 @@
  * issued the job. Outside either, with PEEPS_API_KEY.
  */
 
-import { describeError } from "./delivery";
+import { describeError, sleep } from "./delivery";
 import type { RunnerEnv } from "./env";
 
 export const PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
 const TOKEN_TRIES = 5;
 const TOKEN_TIMEOUT_MS = 15_000;
-
-/** Resolves after `ms`, or at once when `signal` ends. */
-function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", done);
-    if (signal?.aborted) done();
-  });
-}
 
 /** `exp` of a JWT in ms, or "far future" for an opaque API key. */
 function expiryOf(token: string): number {
@@ -121,7 +107,7 @@ export class PeepsClient {
         } catch (error) {
           if (attempt >= TOKEN_TRIES || signal?.aborted) throw error;
           console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
-          await pause(2_000 * attempt, signal);
+          await sleep(2_000 * attempt, signal);
           signal?.throwIfAborted();
           continue;
         }
@@ -136,7 +122,7 @@ export class PeepsClient {
           );
         }
         console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
-        await pause(2_000 * attempt, signal);
+        await sleep(2_000 * attempt, signal);
         signal?.throwIfAborted();
       }
     }
