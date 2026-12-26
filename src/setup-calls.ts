@@ -2,7 +2,8 @@
  * The calls that set a job up: its inventory, its announce or plan, its variables, an agent's attach.
  * Each fails the job or costs it its results when it fails, and nothing has run yet, so a network
  * that drops for a few seconds, or an answer that may change, is waited out: for `SETUP_BUDGET_MS`
- * over the whole job, not a call. A job whose calls are all answered waits for nothing.
+ * over the whole job, not a call. The variables, which a job can go without, have a budget of their
+ * own (`alone`). A job whose calls are all answered waits for nothing.
  *
  * No try is cut short: Peeps goes on with a request its caller gave up on, so a slow answer would
  * only get slower. A try whose answer was lost may have been taken, so only what Peeps takes twice
