@@ -22,6 +22,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { configLocation, isModule } from "./capture-config";
+import { Closing } from "./closing";
+import { describeError, UNDELIVERED_DIR } from "./delivery";
 import type { RunnerEnv } from "./env";
 import type { PeepsClient } from "./peeps";
 import { uploadReport } from "./report";
@@ -109,7 +111,7 @@ export async function runAttachStart(env: RunnerEnv): Promise<void> {
   console.log(`[peeps] attach: the run reports to Peeps when Playwright is given --config ${configPath}`);
 }
 
-export async function runAttachFinish(_env: RunnerEnv, peeps: PeepsClient): Promise<void> {
+export async function runAttachFinish(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
   const stateDir = process.env.PEEPS_ATTACH_DIR;
   if (!stateDir) {
     console.log("[peeps] attach: no PEEPS_ATTACH_DIR (attach-start did not run); nothing to finish");
@@ -125,6 +127,7 @@ export async function runAttachFinish(_env: RunnerEnv, peeps: PeepsClient): Prom
     return;
   }
   const state = JSON.parse(raw) as AttachState;
+  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: path.join(stateDir, UNDELIVERED_DIR) });
   for (const b of state.batches) {
     let reportUploaded = false;
     if (state.reportDir) {
@@ -137,9 +140,9 @@ export async function runAttachFinish(_env: RunnerEnv, peeps: PeepsClient): Prom
       }
     }
     try {
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded });
+      await closing.complete(b.batchId, { reportUploaded });
     } catch (error) {
-      console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
+      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
     }
   }
 }

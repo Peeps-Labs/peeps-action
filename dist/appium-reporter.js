@@ -56,9 +56,87 @@ __export(appium_reporter_exports, {
 module.exports = __toCommonJS(appium_reporter_exports);
 var import_node_child_process = require("node:child_process");
 var import_node_crypto = require("node:crypto");
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = __toESM(require("node:path"));
+var import_node_url = require("node:url");
+
+// src/delivery.ts
 var import_node_fs = require("node:fs");
 var import_node_path = __toESM(require("node:path"));
-var import_node_url = require("node:url");
+var TRIES = 3;
+var REQUEST_TIMEOUT_MS = 1e4;
+function describeError(error) {
+  const cause = error?.cause;
+  if (cause === void 0 || cause === null) return String(error);
+  const { code, message } = cause;
+  const why = [code, message].filter((part) => typeof part === "string" && part !== "").join(": ");
+  return `${String(error)} (${why || String(cause)})`;
+}
+function isRetryableStatus(status) {
+  return status >= 500 || status === 408 || status === 429;
+}
+async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer v1.${batch.credential.exp}.${batch.credential.sig}`,
+      "User-Agent": "peeps-action/0.1"
+    },
+    body: JSON.stringify({ events: batch.events }),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (response.ok) return true;
+  if (isRetryableStatus(response.status)) throw new Error(`Peeps answered ${response.status}`);
+  console.log(`[peeps] events for ${batch.runId} rejected: ${response.status} ${await response.text()}`);
+  return false;
+}
+var EventDelivery = class {
+  constructor(peepsUrl, undeliveredDir) {
+    this.peepsUrl = peepsUrl;
+    this.undeliveredDir = undeliveredDir;
+  }
+  /** Sent and not yet answered for: neither delivered, refused nor kept. */
+  inFlight = /* @__PURE__ */ new Set();
+  get idle() {
+    return this.inFlight.size === 0;
+  }
+  /** Never rejects: a result that can't be sent is kept, or said to be lost. */
+  async send(batch) {
+    this.inFlight.add(batch);
+    let failure;
+    for (let attempt = 1; attempt <= TRIES && this.inFlight.has(batch); attempt++) {
+      try {
+        await postEvents(this.peepsUrl, batch);
+        this.inFlight.delete(batch);
+        return;
+      } catch (error) {
+        failure = error;
+      }
+      if (attempt < TRIES) await new Promise((r) => setTimeout(r, 1e3 * attempt));
+    }
+    if (this.inFlight.has(batch)) this.keep(batch, describeError(failure));
+  }
+  /** The process is about to end: keep what no answer came for. */
+  keepInFlight(why) {
+    for (const batch of [...this.inFlight]) this.keep(batch, why);
+  }
+  keep(batch, why) {
+    try {
+      if (!this.undeliveredDir) throw new Error("nowhere to keep them");
+      (0, import_node_fs.mkdirSync)(this.undeliveredDir, { recursive: true, mode: 448 });
+      const { runId, credential, events } = batch;
+      (0, import_node_fs.appendFileSync)(import_node_path.default.join(this.undeliveredDir, `events-${process.pid}.jsonl`), `${JSON.stringify({ runId, credential, events })}
+`, { mode: 384 });
+      console.log(`[peeps] events for ${batch.runId} not delivered yet, sending them again when the run is over: ${why}`);
+    } catch (error) {
+      console.log(`[peeps] events for ${batch.runId} failed: ${why}; not kept: ${String(error)}`);
+    }
+    this.inFlight.delete(batch);
+  }
+};
+
+// src/appium-reporter.ts
 var TITLE_PATH_SEPARATOR = " \u203A ";
 function localRunId(relPath, titlePath) {
   return `local-${(0, import_node_crypto.createHash)("sha1").update(`${relPath}
@@ -66,13 +144,13 @@ ${titlePath}`).digest("hex").slice(0, 16)}`;
 }
 function repoRelative(workspace, abs) {
   const attempt = (root, file) => {
-    const rel = import_node_path.default.relative(root, file).split(import_node_path.default.sep).join("/");
-    return rel === "" || rel === ".." || rel.startsWith("../") || import_node_path.default.isAbsolute(rel) ? null : rel;
+    const rel = import_node_path2.default.relative(root, file).split(import_node_path2.default.sep).join("/");
+    return rel === "" || rel === ".." || rel.startsWith("../") || import_node_path2.default.isAbsolute(rel) ? null : rel;
   };
   const direct = attempt(workspace, abs);
   if (direct !== null) return direct;
   try {
-    return attempt((0, import_node_fs.realpathSync)(workspace), (0, import_node_fs.realpathSync)(abs));
+    return attempt((0, import_node_fs2.realpathSync)(workspace), (0, import_node_fs2.realpathSync)(abs));
   } catch {
     return null;
   }
@@ -112,10 +190,10 @@ var Plan = class {
    */
   claim(runId, worker) {
     if (!this.claimsDir) return { state: "new" };
-    const owner = import_node_path.default.join(this.claimsDir, `${fileSafe(runId)}.owner`);
+    const owner = import_node_path2.default.join(this.claimsDir, `${fileSafe(runId)}.owner`);
     try {
-      (0, import_node_fs.mkdirSync)(this.claimsDir, { recursive: true });
-      (0, import_node_fs.writeFileSync)(owner, worker, { flag: "wx" });
+      (0, import_node_fs2.mkdirSync)(this.claimsDir, { recursive: true });
+      (0, import_node_fs2.writeFileSync)(owner, worker, { flag: "wx" });
       return { state: "new" };
     } catch (error) {
       if (error.code !== "EEXIST") {
@@ -123,9 +201,9 @@ var Plan = class {
         return { state: "new" };
       }
     }
-    const holder = (0, import_node_fs.readFileSync)(owner, "utf8");
+    const holder = (0, import_node_fs2.readFileSync)(owner, "utf8");
     if (holder !== worker) return { state: "other", owner: holder };
-    return { state: (0, import_node_fs.existsSync)(import_node_path.default.join(this.claimsDir, `${fileSafe(runId)}.ended`)) ? "ended" : "continue" };
+    return { state: (0, import_node_fs2.existsSync)(import_node_path2.default.join(this.claimsDir, `${fileSafe(runId)}.ended`)) ? "ended" : "continue" };
   }
   /** Whether Peeps asked for this run to be recorded. */
   recordsVideo(runId) {
@@ -135,18 +213,18 @@ var Plan = class {
   markEnded(runId) {
     if (!this.claimsDir) return;
     try {
-      (0, import_node_fs.writeFileSync)(import_node_path.default.join(this.claimsDir, `${fileSafe(runId)}.ended`), "");
+      (0, import_node_fs2.writeFileSync)(import_node_path2.default.join(this.claimsDir, `${fileSafe(runId)}.ended`), "");
     } catch {
     }
   }
   /** This worker's attempt number, 1 for its first (a specFileRetries retry keeps the cid). */
   nextAttempt(worker) {
     if (!this.claimsDir) return 1;
-    const file = import_node_path.default.join(this.claimsDir, `attempts-${fileSafe(worker)}`);
+    const file = import_node_path2.default.join(this.claimsDir, `attempts-${fileSafe(worker)}`);
     try {
-      (0, import_node_fs.mkdirSync)(this.claimsDir, { recursive: true });
-      const attempt = (Number((0, import_node_fs.existsSync)(file) ? (0, import_node_fs.readFileSync)(file, "utf8") : "0") || 0) + 1;
-      (0, import_node_fs.writeFileSync)(file, String(attempt));
+      (0, import_node_fs2.mkdirSync)(this.claimsDir, { recursive: true });
+      const attempt = (Number((0, import_node_fs2.existsSync)(file) ? (0, import_node_fs2.readFileSync)(file, "utf8") : "0") || 0) + 1;
+      (0, import_node_fs2.writeFileSync)(file, String(attempt));
       return attempt;
     } catch {
       return 1;
@@ -181,7 +259,7 @@ function loadPlan() {
     cachedPlan = null;
     return null;
   }
-  cachedPlan = new Plan(JSON.parse((0, import_node_fs.readFileSync)(planPath, "utf8")), import_node_path.default.join(import_node_path.default.dirname(planPath), "claims"));
+  cachedPlan = new Plan(JSON.parse((0, import_node_fs2.readFileSync)(planPath, "utf8")), import_node_path2.default.join(import_node_path2.default.dirname(planPath), "claims"));
   return cachedPlan;
 }
 var specFileRetries = 0;
@@ -215,7 +293,7 @@ var MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 var CAPTURE_TIMEOUT_MS = 2e4;
 function evidenceFileName(runId, name) {
   let flat = name.replace(/\//g, "-").replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "file";
-  const ext = import_node_path.default.extname(flat).slice(1).toLowerCase();
+  const ext = import_node_path2.default.extname(flat).slice(1).toLowerCase();
   if (!DATA_EXTENSIONS.has(ext)) flat = `${flat}.dat`;
   return `${runId}-evidence-${flat}`;
 }
@@ -230,7 +308,7 @@ var captured = /* @__PURE__ */ new Map();
 function discardCaptured(runId) {
   for (const file of captured.get(runId)?.files ?? []) {
     try {
-      (0, import_node_fs.unlinkSync)(file);
+      (0, import_node_fs2.unlinkSync)(file);
     } catch {
     }
   }
@@ -253,22 +331,22 @@ async function captureEvidence(runId, browser, options = {}) {
   if (!artifacts) return;
   const noted = options.keepVideo ? [...captured.get(runId)?.omitted ?? []] : [];
   discardCaptured(runId);
-  const dir = import_node_path.default.join(artifacts, "upload");
+  const dir = import_node_path2.default.join(artifacts, "upload");
   const out = { attachments: [], omitted: [], context: null, files: [] };
   const keep = (name, file) => {
     out.files.push(file);
-    const size = (0, import_node_fs.statSync)(file).size;
+    const size = (0, import_node_fs2.statSync)(file).size;
     if (size > MAX_ATTACHMENT_BYTES) {
-      (0, import_node_fs.unlinkSync)(file);
+      (0, import_node_fs2.unlinkSync)(file);
       out.omitted.push({ name, reason: `larger than ${MAX_ATTACHMENT_BYTES} bytes` });
       return;
     }
-    out.attachments.push({ name, path: `data/${import_node_path.default.basename(file)}`, size });
+    out.attachments.push({ name, path: `data/${import_node_path2.default.basename(file)}`, size });
   };
   try {
-    (0, import_node_fs.mkdirSync)(dir, { recursive: true });
+    (0, import_node_fs2.mkdirSync)(dir, { recursive: true });
     try {
-      const file = import_node_path.default.join(dir, evidenceFileName(runId, "screenshot.png"));
+      const file = import_node_path2.default.join(dir, evidenceFileName(runId, "screenshot.png"));
       await withTimeout(Promise.resolve(browser.saveScreenshot(file)), "saveScreenshot");
       keep("screenshot.png", file);
     } catch (error) {
@@ -286,8 +364,8 @@ async function captureEvidence(runId, browser, options = {}) {
     try {
       const source = String(await withTimeout(Promise.resolve(browser.getPageSource()), "getPageSource"));
       name = `page-source.${pageSourceExtension(source, out.context)}`;
-      const file = import_node_path.default.join(dir, evidenceFileName(runId, name));
-      (0, import_node_fs.writeFileSync)(file, source);
+      const file = import_node_path2.default.join(dir, evidenceFileName(runId, name));
+      (0, import_node_fs2.writeFileSync)(file, source);
       keep(name, file);
     } catch (error) {
       out.omitted.push({ name, reason: reasonOf(error) });
@@ -427,24 +505,24 @@ async function stopVideo(plan, runId, browser, failed) {
   }
   if (!artifacts) return;
   try {
-    const dir = import_node_path.default.join(artifacts, "upload");
-    (0, import_node_fs.mkdirSync)(dir, { recursive: true });
-    const file = import_node_path.default.join(dir, evidenceFileName(runId, "video.mp4"));
-    (0, import_node_fs.writeFileSync)(file, Buffer.from(base64, "base64"));
-    const size = (0, import_node_fs.statSync)(file).size;
+    const dir = import_node_path2.default.join(artifacts, "upload");
+    (0, import_node_fs2.mkdirSync)(dir, { recursive: true });
+    const file = import_node_path2.default.join(dir, evidenceFileName(runId, "video.mp4"));
+    (0, import_node_fs2.writeFileSync)(file, Buffer.from(base64, "base64"));
+    const size = (0, import_node_fs2.statSync)(file).size;
     if (size === 0) {
-      (0, import_node_fs.unlinkSync)(file);
+      (0, import_node_fs2.unlinkSync)(file);
       out.omitted.push({ name: "video.mp4", reason: "the recording was empty" });
       return;
     }
     const tooBig = size > MAX_VIDEO_BYTES;
     if (!tooBig) {
       out.files.push(file);
-      out.attachments.push({ name: "video.mp4", path: `data/${import_node_path.default.basename(file)}`, size });
+      out.attachments.push({ name: "video.mp4", path: `data/${import_node_path2.default.basename(file)}`, size });
     }
     if (failed) await cutFrames(plan, runId, file, dir, out);
     if (tooBig) {
-      (0, import_node_fs.unlinkSync)(file);
+      (0, import_node_fs2.unlinkSync)(file);
       out.omitted.push({ name: "video.mp4", reason: `larger than ${MAX_VIDEO_BYTES} bytes` });
     }
   } catch (error) {
@@ -459,16 +537,16 @@ async function cutFrames(plan, runId, video, dir, out) {
   try {
     for (const positionMs of videoFrameOffsets(await videoTools.durationMs(video))) {
       const name = `video-frame-${String(positionMs).padStart(7, "0")}.jpg`;
-      const file = import_node_path.default.join(dir, evidenceFileName(runId, name));
+      const file = import_node_path2.default.join(dir, evidenceFileName(runId, name));
       try {
         await videoTools.frame(video, positionMs, file);
-        const size = (0, import_node_fs.statSync)(file).size;
+        const size = (0, import_node_fs2.statSync)(file).size;
         if (size === 0 || size > MAX_ATTACHMENT_BYTES) {
-          (0, import_node_fs.unlinkSync)(file);
+          (0, import_node_fs2.unlinkSync)(file);
           continue;
         }
         out.files.push(file);
-        out.attachments.push({ name, path: `data/${import_node_path.default.basename(file)}`, size });
+        out.attachments.push({ name, path: `data/${import_node_path2.default.basename(file)}`, size });
       } catch {
       }
     }
@@ -589,7 +667,7 @@ var PeepsAppiumReporter = class {
    * worker's cid, continues the run.
    */
   retriable = false;
-  inflight = 0;
+  delivery = null;
   file;
   constructor(_options) {
     this.plan = loadPlan();
@@ -601,7 +679,7 @@ var PeepsAppiumReporter = class {
   }
   /** WebdriverIO waits for this before the worker exits (`reporterSyncTimeout`). */
   get isSynchronised() {
-    return this.inflight === 0;
+    return this.delivery?.idle ?? true;
   }
   emit(event, payload = {}) {
     if (!this.plan) return;
@@ -782,46 +860,19 @@ var PeepsAppiumReporter = class {
     if (resultsDir) {
       const line = { runId, path: entry.path, titlePath: entry.titlePath, events };
       try {
-        (0, import_node_fs.mkdirSync)(resultsDir, { recursive: true });
-        (0, import_node_fs.appendFileSync)(import_node_path.default.join(resultsDir, `events-${process.pid}.jsonl`), `${JSON.stringify(line)}
+        (0, import_node_fs2.mkdirSync)(resultsDir, { recursive: true });
+        (0, import_node_fs2.appendFileSync)(import_node_path2.default.join(resultsDir, `events-${process.pid}.jsonl`), `${JSON.stringify(line)}
 `);
       } catch (error) {
         console.log(`[peeps] results for ${entry.titlePath} not written: ${String(error)}`);
       }
       return;
     }
-    this.inflight += 1;
-    void deliver(this.plan.file.peepsUrl, entry, events).finally(() => {
-      this.inflight -= 1;
-    });
+    const { peepsUrl, undeliveredDir } = this.plan.file;
+    this.delivery ??= new EventDelivery(peepsUrl, undeliveredDir);
+    void this.delivery.send({ runId: entry.runId, credential: entry.credential, events });
   }
 };
-async function deliver(peepsUrl, entry, events) {
-  const url = `${peepsUrl}/api/v1/runs/${entry.runId}/events`;
-  const body = JSON.stringify({ events });
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer v1.${entry.credential.exp}.${entry.credential.sig}`,
-          "User-Agent": "peeps-action/0.1"
-        },
-        body,
-        signal: AbortSignal.timeout(1e4)
-      });
-      if (response.ok) return;
-      if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-        console.log(`[peeps] events for ${entry.runId} rejected: ${response.status} ${await response.text()}`);
-        return;
-      }
-    } catch (error) {
-      if (attempt === 2) console.log(`[peeps] events for ${entry.runId} failed: ${String(error)}`);
-    }
-    if (attempt < 2) await new Promise((r) => setTimeout(r, 1e3 * (attempt + 1)));
-  }
-}
 function hooksOf(value) {
   if (typeof value === "function") return [value];
   return Array.isArray(value) ? value.filter((h) => typeof h === "function") : [];

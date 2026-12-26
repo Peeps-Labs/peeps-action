@@ -809,6 +809,20 @@ Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
 
+## 1.20.2
+
+- A short network outage on the CI machine no longer turns passed tests into
+  errors in Peeps. A result that could not be sent within about three seconds
+  was dropped, and the call that closes the batch was tried once. Now such
+  results are kept in a file on the runner and sent again when the tests are
+  over, before the batch closes, and closing the batch is tried again too. This
+  covers Playwright, WebdriverIO and pytest, and attach mode.
+  A job whose results all arrived waits for nothing. One that still can't reach
+  Peeps when its tests are over waits about a minute, then ends with the exit
+  status its tests gave it.
+- A network error in the log now says what caused it, for example
+  `fetch failed (ECONNRESET: read ECONNRESET)`.
+
 ## 1.20.1
 
 - Agent and heal sessions no longer mask the values of `PEEPS_API` and

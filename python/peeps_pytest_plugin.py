@@ -757,6 +757,9 @@ class _Streamer:
             plan = json.load(handle)
         self.peeps_url: str = plan["peepsUrl"]
         self.runs: Dict[str, Dict[str, Any]] = plan["runs"]
+        #: Where events that could not be delivered are kept: the job's last
+        #: step sends them again before it closes the batch (`closing.ts`).
+        self.undelivered_dir: Optional[str] = plan.get("undeliveredDir")
         self.results_out = results_out
         self.stager = stager
         self.started: set = set()
@@ -768,6 +771,9 @@ class _Streamer:
         # `retry`. Counted across logfinish calls, because
         # pytest-rerunfailures 16 gives every attempt its own.
         self.attempts_ended: Dict[str, int] = {}
+        # What the delivery thread is sending, until it is answered or kept.
+        self.sending: Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = None
+        self.sending_lock = threading.Lock()
         # One delivery thread, in order; drained at session finish.
         self.outbox: "queue.Queue[Any]" = queue.Queue()
         threading.Thread(
@@ -888,11 +894,14 @@ class _Streamer:
         while self.outbox.unfinished_tasks and time.monotonic() < deadline:
             time.sleep(0.1)
         if self.outbox.unfinished_tasks:
-            print(
-                f"[peeps] gave up delivering {self.outbox.unfinished_tasks} event batch(es) "
-                f"after {DELIVERY_DRAIN_SECONDS}s",
-                flush=True,
-            )
+            why = f"no answer after {DELIVERY_DRAIN_SECONDS}s"
+            self._keep_sending(why)
+            while True:
+                try:
+                    entry, events = self.outbox.get_nowait()
+                except queue.Empty:
+                    break
+                self._keep(entry, events, why)
         if self.results_out:
             _write_json(
                 self.results_out,
@@ -920,12 +929,45 @@ class _Streamer:
     def _deliver_forever(self) -> None:
         while True:
             entry, events = self.outbox.get()
+            with self.sending_lock:
+                self.sending = (entry, events)
             try:
-                self._post(entry, events)
+                failure = self._post(entry, events)
+                if failure is not None:
+                    self._keep_sending(failure)
             finally:
+                with self.sending_lock:
+                    self.sending = None
                 self.outbox.task_done()
 
-    def _post(self, entry: Dict[str, Any], events: List[Dict[str, Any]]) -> None:
+    def _keep_sending(self, why: str) -> None:
+        """Keep what is being sent, once: the session's end and the delivery
+        thread can both give up on it."""
+        with self.sending_lock:
+            if self.sending is not None:
+                self._keep(*self.sending, why)
+            self.sending = None
+
+    def _keep(self, entry: Dict[str, Any], events: List[Dict[str, Any]], why: str) -> None:
+        run_id = entry["runId"]
+        try:
+            if not self.undelivered_dir:
+                raise OSError("nowhere to keep them")
+            os.makedirs(self.undelivered_dir, mode=0o700, exist_ok=True)
+            # 0600: the line carries the run's credential, as the plan file does.
+            path = os.path.join(self.undelivered_dir, f"events-{os.getpid()}.jsonl")
+            line = json.dumps({"runId": run_id, "credential": entry["credential"], "events": events})
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as out:
+                out.write(line + "\n")
+            print(
+                f"[peeps] events for {run_id} not delivered yet, sending them again when the run is over: {why}",
+                flush=True,
+            )
+        except Exception as error:
+            print(f"[peeps] events for {run_id} failed: {why}; not kept: {error!r}", flush=True)
+
+    def _post(self, entry: Dict[str, Any], events: List[Dict[str, Any]]) -> Optional[str]:
+        """Why the events are still undelivered, or None once Peeps answered."""
         run_id = entry["runId"]
         credential = entry["credential"]
         request = urllib.request.Request(
@@ -940,10 +982,11 @@ class _Streamer:
         )
         # The Playwright reporter's retry rule: a 4xx other than 408/429 is
         # permanent, anything else is tried three times.
+        failure = ""
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(request, timeout=10):
-                    return
+                    return None
             except urllib.error.HTTPError as error:
                 if error.code < 500 and error.code not in (408, 429):
                     body = error.read().decode("utf-8", "replace")[:500]
@@ -951,14 +994,13 @@ class _Streamer:
                         f"[peeps] events for {run_id} rejected: {error.code} {body}",
                         flush=True,
                     )
-                    return
-                if attempt == 2:
-                    print(f"[peeps] events for {run_id} failed: {error}", flush=True)
+                    return None
+                failure = str(error)
             except Exception as error:  # network, timeout
-                if attempt == 2:
-                    print(f"[peeps] events for {run_id} failed: {error}", flush=True)
+                failure = str(error)
             if attempt < 2:
                 time.sleep(attempt + 1)
+        return failure
 
 
 def _now() -> int:

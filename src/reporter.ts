@@ -28,6 +28,7 @@ import type {
   TestCase,
   TestResult,
 } from "@playwright/test/reporter";
+import { describeError, EventDelivery, UNDELIVERED_DIR } from "./delivery";
 import { readRunnerEnv } from "./env";
 import { eventBatches, sentFootprint, type SentFootprint } from "./footprint/rules";
 import { takeFootprint } from "./footprint/trace-file";
@@ -66,6 +67,8 @@ export interface PlanFile {
   evidence?: { dir: string; physical?: boolean };
   /** Negotiated codec 3 (PQA-3201 A7): the effective plan and every terminal go to this directory, for the completion call. */
   sets?: { dir: string };
+  /** Events that couldn't be delivered go to files here; the job's last step sends them again (`closing.ts`). */
+  undeliveredDir?: string;
 }
 
 interface PeepsEvent {
@@ -201,6 +204,7 @@ interface AttachBatches {
 
 export default class PeepsCiReporter implements Reporter {
   private plan: PlanFile;
+  private delivery!: EventDelivery;
   private entries = new Map<string, PlanEntry>();
   private rootDirAbs = "";
   private queues = new Map<string, PeepsEvent[]>();
@@ -231,6 +235,7 @@ export default class PeepsCiReporter implements Reporter {
     const planPath = process.env.PEEPS_PLAN_FILE;
     if (!planPath) throw new Error("PEEPS_PLAN_FILE is not set");
     this.plan = JSON.parse(readFileSync(planPath, "utf8")) as PlanFile;
+    this.delivery = new EventDelivery(this.plan.peepsUrl, this.plan.undeliveredDir);
     for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
   }
 
@@ -255,7 +260,7 @@ export default class PeepsCiReporter implements Reporter {
             // Nothing planned: the run goes on exactly as it would without Peeps.
             this.gaveUp = true;
             this.buffered = null;
-            console.log(`[peeps] attach: could not plan this run with Peeps; it runs unreported: ${String(error)}`);
+            console.log(`[peeps] attach: could not plan this run with Peeps; it runs unreported: ${describeError(error)}`);
           },
         );
       } catch (error) {
@@ -327,6 +332,7 @@ export default class PeepsCiReporter implements Reporter {
     });
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };
+    this.delivery = new EventDelivery(env.peepsUrl, path.join(this.attachDir!, UNDELIVERED_DIR));
     for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
     this.batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
     console.log(`[peeps] attach: reporting ${this.entries.size} run(s) to ${env.peepsUrl}`);
@@ -490,7 +496,7 @@ export default class PeepsCiReporter implements Reporter {
       return;
     }
     await Promise.race([flushed, deadline(attachDeadline(ATTACH_FLUSH_DEADLINE_MS), "sending the results to Peeps")]).catch(
-      (error: unknown) => console.log(`[peeps] attach: ${String(error)}; some results were not reported`),
+      () => this.delivery.keepInFlight("no answer before the end of the run"),
     );
   }
 
@@ -508,33 +514,8 @@ export default class PeepsCiReporter implements Reporter {
     const events = this.queues.get(entry.runId) ?? [];
     if (events.length === 0) return;
     this.queues.set(entry.runId, []);
-    for (const batch of this.plan.footprints ? eventBatches(events) : [events]) await this.post(entry, batch);
-  }
-
-  private async post(entry: PlanEntry, events: PeepsEvent[]): Promise<void> {
-    const url = `${this.plan.peepsUrl}/api/v1/runs/${entry.runId}/events`;
-    const body = JSON.stringify({ events });
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const response = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer v1.${entry.credential.exp}.${entry.credential.sig}`,
-            "User-Agent": "peeps-action/0.1",
-          },
-          body,
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (response.ok) return;
-        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          console.log(`[peeps] events for ${entry.runId} rejected: ${response.status} ${await response.text()}`);
-          return;
-        }
-      } catch (error) {
-        if (attempt === 2) console.log(`[peeps] events for ${entry.runId} failed: ${String(error)}`);
-      }
-      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    for (const batch of this.plan.footprints ? eventBatches(events) : [events]) {
+      await this.delivery.send({ runId: entry.runId, credential: entry.credential, events: batch });
     }
   }
 }

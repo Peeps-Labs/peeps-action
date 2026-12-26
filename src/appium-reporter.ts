@@ -42,6 +42,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EventDelivery } from "./delivery";
 import type { PlanEntry } from "./reporter";
 
 export const TITLE_PATH_SEPARATOR = " › ";
@@ -58,6 +59,8 @@ export interface AppiumPlanFile {
    * are appended to `<resultsDir>/events-<pid>.jsonl` instead of being sent.
    */
   resultsDir?: string;
+  /** Events that couldn't be delivered go to files here; the job's last step sends them again (`closing.ts`). */
+  undeliveredDir?: string;
   /**
    * Run mode and a narrowed report: execute only the planned `(spec file, title path)` pairs. The
    * mocha grep matches titles only, so a planned file can hold a same-titled
@@ -903,7 +906,7 @@ export class PeepsAppiumReporter {
    * worker's cid, continues the run.
    */
   private readonly retriable: boolean = false;
-  private inflight = 0;
+  private delivery: EventDelivery | null = null;
   private file: string | undefined;
 
   constructor(_options?: unknown) {
@@ -917,7 +920,7 @@ export class PeepsAppiumReporter {
 
   /** WebdriverIO waits for this before the worker exits (`reporterSyncTimeout`). */
   get isSynchronised(): boolean {
-    return this.inflight === 0;
+    return this.delivery?.idle ?? true;
   }
 
   emit(event: string, payload: WdioEventPayload = {}): void {
@@ -1128,38 +1131,9 @@ export class PeepsAppiumReporter {
       }
       return;
     }
-    this.inflight += 1;
-    void deliver(this.plan!.file.peepsUrl, entry, events).finally(() => {
-      this.inflight -= 1;
-    });
-  }
-}
-
-/** The Playwright reporter's delivery: three tries, a 4xx other than 408/429 is final. */
-async function deliver(peepsUrl: string, entry: PlanEntry, events: PeepsEvent[]): Promise<void> {
-  const url = `${peepsUrl}/api/v1/runs/${entry.runId}/events`;
-  const body = JSON.stringify({ events });
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer v1.${entry.credential.exp}.${entry.credential.sig}`,
-          "User-Agent": "peeps-action/0.1",
-        },
-        body,
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.ok) return;
-      if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-        console.log(`[peeps] events for ${entry.runId} rejected: ${response.status} ${await response.text()}`);
-        return;
-      }
-    } catch (error) {
-      if (attempt === 2) console.log(`[peeps] events for ${entry.runId} failed: ${String(error)}`);
-    }
-    if (attempt < 2) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    const { peepsUrl, undeliveredDir } = this.plan!.file;
+    this.delivery ??= new EventDelivery(peepsUrl, undeliveredDir);
+    void this.delivery.send({ runId: entry.runId, credential: entry.credential, events });
   }
 }
 

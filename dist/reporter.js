@@ -46,13 +46,90 @@ __export(reporter_exports, {
 });
 module.exports = __toCommonJS(reporter_exports);
 var import_node_crypto2 = require("node:crypto");
-var import_node_fs3 = require("node:fs");
+var import_node_fs4 = require("node:fs");
 var import_promises = require("node:fs/promises");
-var import_node_path3 = __toESM(require("node:path"));
+var import_node_path4 = __toESM(require("node:path"));
 
-// src/env.ts
+// src/delivery.ts
 var import_node_fs = require("node:fs");
 var import_node_path = __toESM(require("node:path"));
+var UNDELIVERED_DIR = "undelivered";
+var TRIES = 3;
+var REQUEST_TIMEOUT_MS = 1e4;
+function describeError(error) {
+  const cause = error?.cause;
+  if (cause === void 0 || cause === null) return String(error);
+  const { code, message } = cause;
+  const why = [code, message].filter((part) => typeof part === "string" && part !== "").join(": ");
+  return `${String(error)} (${why || String(cause)})`;
+}
+function isRetryableStatus(status) {
+  return status >= 500 || status === 408 || status === 429;
+}
+async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer v1.${batch.credential.exp}.${batch.credential.sig}`,
+      "User-Agent": "peeps-action/0.1"
+    },
+    body: JSON.stringify({ events: batch.events }),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (response.ok) return true;
+  if (isRetryableStatus(response.status)) throw new Error(`Peeps answered ${response.status}`);
+  console.log(`[peeps] events for ${batch.runId} rejected: ${response.status} ${await response.text()}`);
+  return false;
+}
+var EventDelivery = class {
+  constructor(peepsUrl, undeliveredDir) {
+    this.peepsUrl = peepsUrl;
+    this.undeliveredDir = undeliveredDir;
+  }
+  /** Sent and not yet answered for: neither delivered, refused nor kept. */
+  inFlight = /* @__PURE__ */ new Set();
+  get idle() {
+    return this.inFlight.size === 0;
+  }
+  /** Never rejects: a result that can't be sent is kept, or said to be lost. */
+  async send(batch) {
+    this.inFlight.add(batch);
+    let failure;
+    for (let attempt = 1; attempt <= TRIES && this.inFlight.has(batch); attempt++) {
+      try {
+        await postEvents(this.peepsUrl, batch);
+        this.inFlight.delete(batch);
+        return;
+      } catch (error) {
+        failure = error;
+      }
+      if (attempt < TRIES) await new Promise((r) => setTimeout(r, 1e3 * attempt));
+    }
+    if (this.inFlight.has(batch)) this.keep(batch, describeError(failure));
+  }
+  /** The process is about to end: keep what no answer came for. */
+  keepInFlight(why) {
+    for (const batch of [...this.inFlight]) this.keep(batch, why);
+  }
+  keep(batch, why) {
+    try {
+      if (!this.undeliveredDir) throw new Error("nowhere to keep them");
+      (0, import_node_fs.mkdirSync)(this.undeliveredDir, { recursive: true, mode: 448 });
+      const { runId, credential, events } = batch;
+      (0, import_node_fs.appendFileSync)(import_node_path.default.join(this.undeliveredDir, `events-${process.pid}.jsonl`), `${JSON.stringify({ runId, credential, events })}
+`, { mode: 384 });
+      console.log(`[peeps] events for ${batch.runId} not delivered yet, sending them again when the run is over: ${why}`);
+    } catch (error) {
+      console.log(`[peeps] events for ${batch.runId} failed: ${why}; not kept: ${String(error)}`);
+    }
+    this.inFlight.delete(batch);
+  }
+};
+
+// src/env.ts
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = __toESM(require("node:path"));
 function appOf(start, readyUrl, reset) {
   return start && readyUrl ? { start, readyUrl, reset } : null;
 }
@@ -60,7 +137,7 @@ function readDefaultBranch(env) {
   const file = env.GITHUB_EVENT_PATH;
   if (!file) return null;
   try {
-    const payload = JSON.parse((0, import_node_fs.readFileSync)(file, "utf8"));
+    const payload = JSON.parse((0, import_node_fs2.readFileSync)(file, "utf8"));
     const branch = payload.repository?.default_branch;
     return typeof branch === "string" && branch !== "" ? branch : null;
   } catch {
@@ -135,7 +212,7 @@ function readGitLabRunnerEnv(env) {
     framework: variable(env, "PEEPS_FRAMEWORK"),
     deviceTools: flag(env.PEEPS_DEVICE_TOOLS),
     peepsUrl: resolvePeepsUrl(env.PEEPS_API_URL ?? "https://app.peepsai.com"),
-    workingDirectory: workingDirectory ? import_node_path.default.resolve(workspace, workingDirectory) : workspace,
+    workingDirectory: workingDirectory ? import_node_path2.default.resolve(workspace, workingDirectory) : workspace,
     repository: env.CI_PROJECT_PATH ?? null,
     sha: env.CI_COMMIT_SHA ?? null,
     ref,
@@ -169,7 +246,7 @@ function readRunnerEnv(env = process.env) {
     framework: input(env, "framework") ?? env.PEEPS_FRAMEWORK ?? null,
     deviceTools: flag(input(env, "device-tools") ?? env.PEEPS_DEVICE_TOOLS),
     peepsUrl: resolvePeepsUrl(env.PEEPS_API_URL ?? "https://app.peepsai.com"),
-    workingDirectory: workingDirectory ? import_node_path.default.resolve(workspace, workingDirectory) : workspace,
+    workingDirectory: workingDirectory ? import_node_path2.default.resolve(workspace, workingDirectory) : workspace,
     repository,
     // Never the runner repository's commit or ref alongside the customer's
     // repository: a missing PEEPS_SHA is then the missing-sha error.
@@ -259,8 +336,8 @@ function isPrivate(raw) {
   if (mixed && /^[\w-]{8,}$/.test(segment) && /\d/.test(segment)) return true;
   return mixed && /^[A-Za-z]{16,}$/.test(segment);
 }
-function foldPath(path4) {
-  return path4.split("/").map((whole2) => {
+function foldPath(path5) {
+  return path5.split("/").map((whole2) => {
     const segment = whole2.split(";")[0];
     return segment !== "" && isPrivate(segment) ? ":id" : segment;
   }).join("/");
@@ -284,10 +361,10 @@ function eventBatches(events) {
 }
 function requestPaths(url) {
   const { pathname } = new URL(url);
-  const path4 = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-  const batch = /^(.*\/trpc)\/([^/]*,[^/]*)$/.exec(path4);
-  const paths = batch ? batch[2].split(",").map((procedure) => `${batch[1]}/${procedure}`) : [path4];
-  const data = NEXT_DATA.exec(path4);
+  const path5 = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const batch = /^(.*\/trpc)\/([^/]*,[^/]*)$/.exec(path5);
+  const paths = batch ? batch[2].split(",").map((procedure) => `${batch[1]}/${procedure}`) : [path5];
+  const data = NEXT_DATA.exec(path5);
   if (data) paths.push(data[1] === "index" ? "/" : `/${data[1]}`);
   return paths.map(foldPath);
 }
@@ -306,10 +383,10 @@ function footprintFromText(traces, origins) {
   const add = (url) => {
     const parsed = new URL(url, origins.baseUrls.find((base) => hostnameOf(base)));
     if (!APP_PROTOCOLS.has(parsed.protocol) || !isApp(parsed.hostname)) return;
-    for (const path4 of requestPaths(parsed.href)) {
-      if (path4.startsWith(STATIC_PREFIX)) continue;
-      if (path4.length > MAX_PATH_LENGTH) complete = false;
-      else paths.add(path4);
+    for (const path5 of requestPaths(parsed.href)) {
+      if (path5.startsWith(STATIC_PREFIX)) continue;
+      if (path5.length > MAX_PATH_LENGTH) complete = false;
+      else paths.add(path5);
     }
   };
   const appHosts = new Set(origins.baseUrls.flatMap((base) => {
@@ -393,17 +470,17 @@ function keepsTrace(policy, attempt) {
 }
 
 // src/footprint/trace-file.ts
-var import_node_fs2 = require("node:fs");
-var import_node_path2 = __toESM(require("node:path"));
+var import_node_fs3 = require("node:fs");
+var import_node_path3 = __toESM(require("node:path"));
 var import_node_zlib = require("node:zlib");
 var MAX_TRACE_BYTES = 512 * 1024 * 1024;
 function readZip(file, wanted, budget = { left: MAX_TRACE_BYTES }) {
-  const fd = (0, import_node_fs2.openSync)(file, "r");
+  const fd = (0, import_node_fs3.openSync)(file, "r");
   try {
-    const size = (0, import_node_fs2.fstatSync)(fd).size;
+    const size = (0, import_node_fs3.fstatSync)(fd).size;
     const read = (position, length) => {
       const buffer = Buffer.alloc(length);
-      (0, import_node_fs2.readSync)(fd, buffer, 0, length, position);
+      (0, import_node_fs3.readSync)(fd, buffer, 0, length, position);
       return buffer;
     };
     const tailLength = Math.min(size, 22 + 65535);
@@ -439,7 +516,7 @@ function readZip(file, wanted, budget = { left: MAX_TRACE_BYTES }) {
     }
     return out;
   } finally {
-    (0, import_node_fs2.closeSync)(fd);
+    (0, import_node_fs3.closeSync)(fd);
   }
 }
 function readTrace(file) {
@@ -466,8 +543,8 @@ function takeFootprint(attempt, use, origins, log = console.log) {
     for (const trace of traces) {
       attempt.attachments.splice(attempt.attachments.indexOf(trace), 1);
       try {
-        (0, import_node_fs2.unlinkSync)(trace.path);
-        (0, import_node_fs2.rmdirSync)(import_node_path2.default.dirname(trace.path));
+        (0, import_node_fs3.unlinkSync)(trace.path);
+        (0, import_node_fs3.rmdirSync)(import_node_path3.default.dirname(trace.path));
       } catch (error) {
         if (error.code !== "ENOTEMPTY") log(`[peeps] could not remove a recorded trace: ${String(error)}`);
       }
@@ -506,9 +583,9 @@ function runnerHeaders(env = process.env) {
   return headers;
 }
 var PeepsHttpError = class extends Error {
-  constructor(path4, status, body) {
-    super(`Peeps ${path4} \u2192 ${status}: ${body.slice(0, 500)}`);
-    this.path = path4;
+  constructor(path5, status, body) {
+    super(`Peeps ${path5} \u2192 ${status}: ${body.slice(0, 500)}`);
+    this.path = path5;
     this.status = status;
     this.body = body;
     this.name = "PeepsHttpError";
@@ -575,11 +652,11 @@ var PeepsClient = class {
     );
   }
   /** Raw upload (artifacts). Retries transient failures a couple of times. */
-  async postBytes(path4, bytes) {
+  async postBytes(path5, bytes) {
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await fetch(`${this.env.peepsUrl}${path4}`, {
+        const response = await fetch(`${this.env.peepsUrl}${path5}`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${await this.token()}`,
@@ -594,9 +671,9 @@ var PeepsClient = class {
         if (response.ok) return;
         const text = await response.text();
         if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          throw new Error(`Peeps ${path4} \u2192 ${response.status}: ${text.slice(0, 300)}`);
+          throw new Error(`Peeps ${path5} \u2192 ${response.status}: ${text.slice(0, 300)}`);
         }
-        lastError = new Error(`Peeps ${path4} \u2192 ${response.status}`);
+        lastError = new Error(`Peeps ${path5} \u2192 ${response.status}`);
       } catch (error) {
         lastError = error;
       }
@@ -605,8 +682,8 @@ var PeepsClient = class {
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
   /** GET that treats 204 as "nothing" (long-poll idle) instead of an error. */
-  async getOrNull(path4) {
-    const response = await fetch(`${this.env.peepsUrl}${path4}`, {
+  async getOrNull(path5) {
+    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
       headers: {
         Authorization: `Bearer ${await this.token()}`,
         Accept: "application/json",
@@ -618,12 +695,12 @@ var PeepsClient = class {
     if (response.status === 204) return null;
     const text = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path4, response.status, text);
+      throw new PeepsHttpError(path5, response.status, text);
     }
     return JSON.parse(text);
   }
-  async get(path4, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path4}`, {
+  async get(path5, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
       headers: {
         Authorization: `Bearer ${await this.token()}`,
         Accept: "application/json",
@@ -634,12 +711,12 @@ var PeepsClient = class {
     });
     const text = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path4, response.status, text);
+      throw new PeepsHttpError(path5, response.status, text);
     }
     return JSON.parse(text);
   }
-  async post(path4, body) {
-    const response = await fetch(`${this.env.peepsUrl}${path4}`, {
+  async post(path5, body) {
+    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${await this.token()}`,
@@ -652,7 +729,7 @@ var PeepsClient = class {
     });
     const text = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path4, response.status, text);
+      throw new PeepsHttpError(path5, response.status, text);
     }
     return text ? JSON.parse(text) : {};
   }
@@ -694,7 +771,7 @@ function testFileOf(test) {
 }
 var TITLE_PATH_SEPARATOR = " \u203A ";
 function identityOf(test, rootDirAbs, rootDirRepo) {
-  const rel = import_node_path3.default.relative(rootDirAbs, test.location.file).split(import_node_path3.default.sep).join("/");
+  const rel = import_node_path4.default.relative(rootDirAbs, test.location.file).split(import_node_path4.default.sep).join("/");
   const trimmedRoot = rootDirRepo.trim();
   const root = trimmedRoot === "" || trimmedRoot === "." || trimmedRoot === "./" ? "" : trimmedRoot.replace(/^\.\//, "").replace(/\/+$/, "");
   const repoPath = root === "" ? rel : `${root}/${rel}`;
@@ -757,6 +834,7 @@ function deadline(ms, what) {
 }
 var PeepsCiReporter = class {
   plan;
+  delivery;
   entries = /* @__PURE__ */ new Map();
   rootDirAbs = "";
   queues = /* @__PURE__ */ new Map();
@@ -785,7 +863,8 @@ var PeepsCiReporter = class {
     }
     const planPath = process.env.PEEPS_PLAN_FILE;
     if (!planPath) throw new Error("PEEPS_PLAN_FILE is not set");
-    this.plan = JSON.parse((0, import_node_fs3.readFileSync)(planPath, "utf8"));
+    this.plan = JSON.parse((0, import_node_fs4.readFileSync)(planPath, "utf8"));
+    this.delivery = new EventDelivery(this.plan.peepsUrl, this.plan.undeliveredDir);
     for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
   }
   printsToStdio() {
@@ -806,7 +885,7 @@ var PeepsCiReporter = class {
           (error) => {
             this.gaveUp = true;
             this.buffered = null;
-            console.log(`[peeps] attach: could not plan this run with Peeps; it runs unreported: ${String(error)}`);
+            console.log(`[peeps] attach: could not plan this run with Peeps; it runs unreported: ${describeError(error)}`);
           }
         );
       } catch (error) {
@@ -847,17 +926,17 @@ var PeepsCiReporter = class {
     if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
     let workspace = env.workspace;
     try {
-      workspace = (0, import_node_fs3.realpathSync)(workspace);
+      workspace = (0, import_node_fs4.realpathSync)(workspace);
     } catch {
     }
-    const rootDir = import_node_path3.default.relative(workspace, config.rootDir).split(import_node_path3.default.sep).join("/") || ".";
+    const rootDir = import_node_path4.default.relative(workspace, config.rootDir).split(import_node_path4.default.sep).join("/") || ".";
     const tests = suite.allTests().map((t) => identityOf(t, config.rootDir, rootDir));
     const unique = [...new Map(tests.map((t) => [planKey(t), t])).values()];
     const files = [];
     for (const file of new Set(suite.allTests().map((t) => t.location.file))) {
       const bytes = await (0, import_promises.readFile)(file);
       files.push({
-        path: import_node_path3.default.relative(workspace, file).split(import_node_path3.default.sep).join("/"),
+        path: import_node_path4.default.relative(workspace, file).split(import_node_path4.default.sep).join("/"),
         blobSha: gitBlobSha(bytes),
         content: bytes.toString("utf8")
       });
@@ -872,6 +951,7 @@ var PeepsCiReporter = class {
     });
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };
+    this.delivery = new EventDelivery(env.peepsUrl, import_node_path4.default.join(this.attachDir, UNDELIVERED_DIR));
     for (const entry of this.plan.runs) this.entries.set(planKey(entry), entry);
     this.batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
     console.log(`[peeps] attach: reporting ${this.entries.size} run(s) to ${env.peepsUrl}`);
@@ -880,7 +960,7 @@ var PeepsCiReporter = class {
   async writeAttachState() {
     if (!this.attachDir || this.batches.length === 0) return;
     await (0, import_promises.writeFile)(
-      import_node_path3.default.join(this.attachDir, "state.json"),
+      import_node_path4.default.join(this.attachDir, "state.json"),
       JSON.stringify({ batches: this.batches, reportDir: this.reportDir }),
       { mode: 384 }
     );
@@ -904,7 +984,7 @@ var PeepsCiReporter = class {
     if (!this.plan.sets) return;
     const list = bounded(identities);
     try {
-      (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.sets.dir, `${name.replace(/\.json$/, "")}-${process.pid}-${Date.now()}.json`), JSON.stringify(list), { mode: 384, flag: "wx" });
+      (0, import_node_fs4.writeFileSync)(import_node_path4.default.join(this.plan.sets.dir, `${name.replace(/\.json$/, "")}-${process.pid}-${Date.now()}.json`), JSON.stringify(list), { mode: 384, flag: "wx" });
     } catch (error) {
       console.log(`[peeps] could not record ${name}: ${String(error)}`);
     }
@@ -938,7 +1018,7 @@ var PeepsCiReporter = class {
     };
     const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
     try {
-      (0, import_node_fs3.writeFileSync)(import_node_path3.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
+      (0, import_node_fs4.writeFileSync)(import_node_path4.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
     } catch (error) {
       console.log(`[peeps] could not record what this attempt ran: ${String(error)}`);
     }
@@ -1006,7 +1086,7 @@ var PeepsCiReporter = class {
       return;
     }
     await Promise.race([flushed, deadline(attachDeadline(ATTACH_FLUSH_DEADLINE_MS), "sending the results to Peeps")]).catch(
-      (error) => console.log(`[peeps] attach: ${String(error)}; some results were not reported`)
+      () => this.delivery.keepInFlight("no answer before the end of the run")
     );
   }
   entryFor(test) {
@@ -1021,32 +1101,8 @@ var PeepsCiReporter = class {
     const events = this.queues.get(entry.runId) ?? [];
     if (events.length === 0) return;
     this.queues.set(entry.runId, []);
-    for (const batch of this.plan.footprints ? eventBatches(events) : [events]) await this.post(entry, batch);
-  }
-  async post(entry, events) {
-    const url = `${this.plan.peepsUrl}/api/v1/runs/${entry.runId}/events`;
-    const body = JSON.stringify({ events });
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const response = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer v1.${entry.credential.exp}.${entry.credential.sig}`,
-            "User-Agent": "peeps-action/0.1"
-          },
-          body,
-          signal: AbortSignal.timeout(1e4)
-        });
-        if (response.ok) return;
-        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          console.log(`[peeps] events for ${entry.runId} rejected: ${response.status} ${await response.text()}`);
-          return;
-        }
-      } catch (error) {
-        if (attempt === 2) console.log(`[peeps] events for ${entry.runId} failed: ${String(error)}`);
-      }
-      await new Promise((r) => setTimeout(r, 1e3 * (attempt + 1)));
+    for (const batch of this.plan.footprints ? eventBatches(events) : [events]) {
+      await this.delivery.send({ runId: entry.runId, credential: entry.credential, events: batch });
     }
   }
 };
@@ -1071,13 +1127,13 @@ function htmlReportDir(config) {
   const html = config.reporter.find(([name]) => name === "html");
   if (!html) return null;
   const fromEnv = process.env.PLAYWRIGHT_HTML_OUTPUT_DIR || process.env.PLAYWRIGHT_HTML_REPORT;
-  if (fromEnv) return import_node_path3.default.resolve(fromEnv);
-  const configDir = config.configFile ? import_node_path3.default.dirname(config.configFile) : config.rootDir;
+  if (fromEnv) return import_node_path4.default.resolve(fromEnv);
+  const configDir = config.configFile ? import_node_path4.default.dirname(config.configFile) : config.rootDir;
   const options = html[1] ?? {};
-  if (options.outputFolder) return import_node_path3.default.resolve(configDir, options.outputFolder);
-  for (let dir = configDir; ; dir = import_node_path3.default.dirname(dir)) {
-    if ((0, import_node_fs3.existsSync)(import_node_path3.default.join(dir, "package.json"))) return import_node_path3.default.join(dir, "playwright-report");
-    if (import_node_path3.default.dirname(dir) === dir) return import_node_path3.default.resolve("playwright-report");
+  if (options.outputFolder) return import_node_path4.default.resolve(configDir, options.outputFolder);
+  for (let dir = configDir; ; dir = import_node_path4.default.dirname(dir)) {
+    if ((0, import_node_fs4.existsSync)(import_node_path4.default.join(dir, "package.json"))) return import_node_path4.default.join(dir, "playwright-report");
+    if (import_node_path4.default.dirname(dir) === dir) return import_node_path4.default.resolve("playwright-report");
   }
 }
 // Annotate the CommonJS export names for ESM import in node:

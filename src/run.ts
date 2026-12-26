@@ -5,6 +5,7 @@
  */
 
 import path from "node:path";
+import { Closing } from "./closing";
 import type { RunnerEnv } from "./env";
 import { listTests } from "./inventory";
 import type { PeepsClient } from "./peeps";
@@ -56,7 +57,7 @@ export async function runDispatched(env: RunnerEnv, peeps: PeepsClient): Promise
   if (!plan) return;
   console.log(`[peeps] run: batch ${plan.batchNumber} holds ${plan.runs.length} run(s)`);
   if (plan.runs.length === 0) {
-    await peeps.post(`/api/v1/ci/batches/${plan.batchId}/complete`, { reportUploaded: false });
+    await new Closing(peeps).complete(plan.batchId, { reportUploaded: false });
     return;
   }
 
