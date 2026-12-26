@@ -329,10 +329,13 @@ export default class PeepsCiReporter implements Reporter {
       });
     }
     const peeps = new PeepsClient(env);
+    // The token first, inside the announce's budget: its own tries would otherwise run past it.
+    const announcing = Date.now();
+    await peeps.token(AbortSignal.any([signal, AbortSignal.timeout(ATTACH_ANNOUNCE_BUDGET_MS)]));
     const response = await announceRun<AttachBatches>(
       peeps,
       { sha: env.sha, jobUrl: env.runUrl, baseUrl: process.env.BASE_URL ?? null, tests: unique, files, ...announceIdentity() },
-      { budgetMs: ATTACH_ANNOUNCE_BUDGET_MS, signal },
+      { budgetMs: ATTACH_ANNOUNCE_BUDGET_MS - (Date.now() - announcing), signal },
     );
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };

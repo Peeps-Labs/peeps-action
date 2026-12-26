@@ -12,6 +12,20 @@ export const PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
 const TOKEN_TRIES = 5;
 const TOKEN_TIMEOUT_MS = 15_000;
 
+/** Resolves after `ms`, or at once when `signal` ends. */
+function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+    if (signal?.aborted) done();
+  });
+}
+
 /** `exp` of a JWT in ms, or "far future" for an opaque API key. */
 function expiryOf(token: string): number {
   const parts = token.split(".");
@@ -70,17 +84,18 @@ export class PeepsClient {
    * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
    * about ten minutes and can be re-requested for as long as the job runs, so
    * an agent session lasting longer than that re-mints transparently.
+   * `signal` ends a mint, its tries too.
    */
-  async token(): Promise<string> {
+  async token(signal?: AbortSignal): Promise<string> {
     if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 60_000) return this.tokenPromise;
-    this.tokenPromise = this.mintToken().then((token) => {
+    this.tokenPromise = this.mintToken(signal).then((token) => {
       this.tokenExpiresAt = expiryOf(token);
       return token;
     });
     return this.tokenPromise;
   }
 
-  private async mintToken(): Promise<string> {
+  private async mintToken(signal?: AbortSignal): Promise<string> {
     // OIDC first, and `PEEPS_API_KEY` only as the off-GitHub fallback. The key
     // used to be read at the top of this function, which read as though it
     // were being preferred.
@@ -101,12 +116,13 @@ export class PeepsClient {
               Authorization: `Bearer ${this.env.oidc.requestToken}`,
               Accept: "application/json",
             },
-            signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]) : AbortSignal.timeout(TOKEN_TIMEOUT_MS),
           });
         } catch (error) {
-          if (attempt >= TOKEN_TRIES) throw error;
+          if (attempt >= TOKEN_TRIES || signal?.aborted) throw error;
           console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
-          await new Promise((r) => setTimeout(r, 2_000 * attempt));
+          await pause(2_000 * attempt, signal);
+          signal?.throwIfAborted();
           continue;
         }
         if (response.ok) {
@@ -120,7 +136,8 @@ export class PeepsClient {
           );
         }
         console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
-        await new Promise((r) => setTimeout(r, 2_000 * attempt));
+        await pause(2_000 * attempt, signal);
+        signal?.throwIfAborted();
       }
     }
     const apiKey = process.env.PEEPS_API_KEY;

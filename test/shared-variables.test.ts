@@ -212,8 +212,10 @@ test("a run Peeps started with nothing to send says so without a warning", async
   assert.doesNotMatch(lines.join("\n"), /::warning::/);
   assert.match(lines.join("\n"), /no variables from Peeps for this run/);
 
-  answerPeeps(() => new Response(JSON.stringify({ error: "internal" }), { status: 500 }));
+  const calls = answerPeeps(() => new Response(JSON.stringify({ error: "internal" }), { status: 500 }));
   const failed = await withConsole(() => exportDispatchedVariables(env, new PeepsClient(env)));
+  // Tried again for the variables' own 10 seconds, not the job's minute.
+  assert.equal(calls.length, 4);
   assert.match(failed.lines.join("\n"), /::warning::Could not get the variables of this run's Peeps environment/);
 });
 

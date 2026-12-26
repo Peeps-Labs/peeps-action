@@ -24,6 +24,8 @@ export interface SetupCallOptions {
   signal?: AbortSignal;
   /** Before each try but the first: an earlier one may have been taken. */
   onRetry?: () => void;
+  /** Its tries count against its own `budgetMs`, not the job's: a call whose failure costs the job nothing. */
+  alone?: boolean;
 }
 
 /** Resolves after `ms`, or at once when `signal` ends. */
@@ -41,15 +43,16 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
 }
 
 export async function setupCall<T>(peeps: Pick<PeepsClient, "post">, path: string, body: unknown, options: SetupCallOptions = {}): Promise<T> {
-  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry } = options;
+  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry, alone = false } = options;
+  const account: object = alone ? {} : peeps;
   for (let tries = 1; ; tries++) {
     const started = Date.now();
     try {
       return await peeps.post<T>(path, body, signal);
     } catch (error) {
       const wait = Math.min(MAX_WAIT_MS, 1000 * 2 ** (tries - 1));
-      const total = (spent.get(peeps) ?? 0) + (Date.now() - started) + wait;
-      spent.set(peeps, total);
+      const total = (spent.get(account) ?? 0) + (Date.now() - started) + wait;
+      spent.set(account, total);
       if (signal?.aborted || !isTransient(error) || total >= budgetMs) throw error;
       console.log(`[peeps] Peeps did not answer ${path}, trying again: ${describeError(error)}`);
       await sleep(wait, signal);
