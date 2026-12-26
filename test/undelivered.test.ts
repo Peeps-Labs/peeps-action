@@ -273,6 +273,53 @@ test("WebdriverIO: every result reaches Peeps when the network drops during the 
   assertAllOnce(peeps, runs.map((r) => r.runId));
 });
 
+test("WebdriverIO: results lost at different times arrive when the network is still down as the run ends, for 30 seconds", async (t) => {
+  logged(t);
+  keepExitCode(t);
+  const peeps = await network(t);
+  const root = scratch(t);
+  writeFileSync(path.join(root, "wdio.conf.js"), "exports.config = {};\n");
+  const spec = path.join(root, "checkout.spec.ts");
+  const runs = ["pays", "refunds", "declines", "ships", "returns", "exchanges"].map((title) => planEntry(`r-${title}`, "checkout.spec.ts", title));
+  const env = envFor(root, peeps.url);
+  let up: NodeJS.Timeout | undefined;
+  t.after(() => {
+    clearTimeout(up);
+    delete process.env.PEEPS_PLAN_FILE;
+    resetForTests();
+  });
+  let ended = 0;
+  let deliveredLive: string[] = [];
+  await executeAppiumAndReport(env, new PeepsClient(env), {
+    configPath: path.join(root, "wdio.conf.js"),
+    runs,
+    batches: [{ batchId: "b-1", batchNumber: 1 }],
+    runner: async (_config, extra) => {
+      process.env.PEEPS_PLAN_FILE = extra.PEEPS_PLAN_FILE;
+      resetForTests();
+      const reporter = new PeepsAppiumReporter({});
+      reporter.emit("runner:start", { specs: [spec] });
+      for (const [i, { titlePath: title }] of runs.entries()) {
+        // Every other test loses its network for longer than the reporter tries.
+        if (i % 2 === 0) peeps.down();
+        reporter.emit("test:start", { title, file: spec });
+        reporter.emit("test:pass", { title, file: spec, duration: 5 });
+        while (!reporter.isSynchronised) await new Promise((r) => setTimeout(r, 20));
+        peeps.up();
+      }
+      deliveredLive = peeps.endedRuns();
+      peeps.down();
+      up = setTimeout(peeps.up, 30_000);
+      ended = Date.now();
+      return 0;
+    },
+  });
+  assert.deepEqual(deliveredLive, ["r-refunds", "r-ships", "r-exchanges"]);
+  assert.ok(Date.now() - ended >= 29_000, "the end of the job waited the outage out");
+  assert.equal(process.exitCode, undefined);
+  assertAllOnce(peeps, runs.map((r) => r.runId));
+});
+
 test("Playwright: every result reaches Peeps when the network drops during the run", async (t) => {
   const root = scratch(t);
   symlinkSync(modules, path.join(root, "node_modules"), "dir");
