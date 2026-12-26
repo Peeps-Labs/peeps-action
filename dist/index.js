@@ -4690,6 +4690,7 @@ function exportSharedVariables(variables, options) {
 async function fetchAndExport(peeps, body, options) {
   let answer;
   try {
+    await peeps.token();
     answer = await setupCall(peeps, "/api/v1/ci/environment-variables", body, {
       budgetMs: VARIABLES_BUDGET_MS,
       alone: true

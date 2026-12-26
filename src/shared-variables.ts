@@ -128,6 +128,8 @@ async function fetchAndExport(
 ): Promise<string[]> {
   let answer: VariablesAnswer;
   try {
+    // The token first: it has its own tries, and the calls after this one need it too.
+    await peeps.token();
     answer = await setupCall<VariablesAnswer>(peeps, "/api/v1/ci/environment-variables", body, {
       budgetMs: VARIABLES_BUDGET_MS,
       alone: true,
