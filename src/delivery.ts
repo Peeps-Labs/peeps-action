@@ -10,6 +10,7 @@
  */
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { PeepsHttpError } from "./peeps";
 
 export interface RunCredential {
   exp: number;
@@ -41,6 +42,12 @@ export function describeError(error: unknown): string {
 /** An answer that may change if asked again. Any other 4xx is final. */
 export function isRetryableStatus(status: number): boolean {
   return status >= 500 || status === 408 || status === 429;
+}
+
+/** The network failed (undici's TypeError has a cause, a bug's has none) or Peeps gave an answer that may change. Anything else is final. */
+export function isTransient(error: unknown): boolean {
+  if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
+  return (error instanceof TypeError && error.cause !== undefined) || (error as { name?: unknown } | null)?.name === "TimeoutError";
 }
 
 /** One request. Throws when it is worth another try; false when Peeps refused it for good. */

@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import type { RunnerEnv } from "./env";
 import { jsonReportTarget } from "./playwright-json";
 import type { PeepsClient } from "./peeps";
+import { setupCall } from "./setup-calls";
 
 const execFileAsync = promisify(execFile);
 
@@ -183,7 +184,7 @@ export async function runInventory(env: RunnerEnv, peeps: PeepsClient): Promise<
   const specs = request.files.length;
   const tests = specFilesOf(list).length ? countSpecs(list) : 0;
   console.log(`[peeps] inventory: ${tests} tests in ${specs} spec files at ${request.sha.slice(0, 7)}`);
-  const result = await peeps.post<{ results: unknown[] }>("/api/v1/ci/inventory", request);
+  const result = await setupCall<{ results: unknown[] }>(peeps, "/api/v1/ci/inventory", request);
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 

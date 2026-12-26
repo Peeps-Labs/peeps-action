@@ -5,9 +5,12 @@
  * issued the job. Outside either, with PEEPS_API_KEY.
  */
 
+import { describeError } from "./delivery";
 import type { RunnerEnv } from "./env";
 
 export const PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
+const TOKEN_TRIES = 5;
+const TOKEN_TIMEOUT_MS = 15_000;
 
 /** `exp` of a JWT in ms, or "far future" for an opaque API key. */
 function expiryOf(token: string): number {
@@ -88,25 +91,35 @@ export class PeepsClient {
       const url = new URL(this.env.oidc.requestUrl);
       url.searchParams.set("audience", PEEPS_OIDC_AUDIENCE);
       // GitHub's token service answers 5xx now and then (a 503 killed one
-      // agent job before it attached); a 4xx is a real permissions problem.
+      // agent job before it attached), and the machine's network can drop; a
+      // 4xx is a real permissions problem.
       for (let attempt = 1; ; attempt++) {
-        const response = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${this.env.oidc.requestToken}`,
-            Accept: "application/json",
-          },
-        });
+        let response: Response;
+        try {
+          response = await fetch(url, {
+            headers: {
+              Authorization: `Bearer ${this.env.oidc.requestToken}`,
+              Accept: "application/json",
+            },
+            signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+          });
+        } catch (error) {
+          if (attempt >= TOKEN_TRIES) throw error;
+          console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
+          await new Promise((r) => setTimeout(r, 2_000 * attempt));
+          continue;
+        }
         if (response.ok) {
           const data = (await response.json()) as { value?: string };
           if (!data.value) throw new Error("GitHub returned no OIDC token value");
           return data.value;
         }
-        if (response.status < 500 || attempt >= 5) {
+        if (response.status < 500 || attempt >= TOKEN_TRIES) {
           throw new Error(
             `Could not obtain a GitHub OIDC token (${response.status}). Does the job have \`permissions: id-token: write\`?`,
           );
         }
-        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/5)`);
+        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
         await new Promise((r) => setTimeout(r, 2_000 * attempt));
       }
     }

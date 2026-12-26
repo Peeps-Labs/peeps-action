@@ -34,6 +34,7 @@ import { eventBatches, sentFootprint, type SentFootprint } from "./footprint/rul
 import { takeFootprint } from "./footprint/trace-file";
 import { gitBlobSha } from "./inventory";
 import { PeepsClient } from "./peeps";
+import { announceIdentity, announceRun } from "./setup-calls";
 import { bounded, terminalOf, type TerminalIdentity, type TestIdentity } from "./three-sets";
 
 /**
@@ -184,6 +185,8 @@ export function physicalOf(footprint: { requests?: Array<{ path: string; method?
 
 export const ATTACH_PLAN_DEADLINE_MS = 60_000;
 export const ATTACH_FLUSH_DEADLINE_MS = 60_000;
+/** A short suite waits for its plan before it ends, so a Peeps that can't be reached costs the customer's step this much and no more. */
+const ATTACH_ANNOUNCE_BUDGET_MS = 15_000;
 
 /** PEEPS_ATTACH_DEADLINE_MS shortens both, so the tests can hang Peeps without waiting a minute. */
 function attachDeadline(fallback: number): number {
@@ -251,8 +254,9 @@ export default class PeepsCiReporter implements Reporter {
       try {
         this.reportDir = htmlReportDir(config);
         this.buffered = [];
+        const planning = new AbortController();
         this.planned = Promise.race([
-          this.planAttachedRun(config, suite),
+          this.planAttachedRun(config, suite, planning.signal),
           deadline(attachDeadline(ATTACH_PLAN_DEADLINE_MS), "planning the run with Peeps"),
         ]).then(
           () => this.replayBuffered(),
@@ -260,6 +264,8 @@ export default class PeepsCiReporter implements Reporter {
             // Nothing planned: the run goes on exactly as it would without Peeps.
             this.gaveUp = true;
             this.buffered = null;
+            // Its tries end here too: one Peeps took now would leave a batch no result reaches.
+            planning.abort();
             console.log(`[peeps] attach: could not plan this run with Peeps; it runs unreported: ${describeError(error)}`);
           },
         );
@@ -302,7 +308,7 @@ export default class PeepsCiReporter implements Reporter {
     }
   }
 
-  private async planAttachedRun(config: FullConfig, suite: Suite): Promise<void> {
+  private async planAttachedRun(config: FullConfig, suite: Suite, signal: AbortSignal): Promise<void> {
     const env = readRunnerEnv(process.env);
     if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
     // Playwright's rootDir is a real path; the workspace may reach it through a symlink.
@@ -323,13 +329,11 @@ export default class PeepsCiReporter implements Reporter {
       });
     }
     const peeps = new PeepsClient(env);
-    const response = await peeps.post<AttachBatches>("/api/v1/ci/batches", {
-      sha: env.sha,
-      jobUrl: env.runUrl,
-      baseUrl: process.env.BASE_URL ?? null,
-      tests: unique,
-      files,
-    });
+    const response = await announceRun<AttachBatches>(
+      peeps,
+      { sha: env.sha, jobUrl: env.runUrl, baseUrl: process.env.BASE_URL ?? null, tests: unique, files, ...announceIdentity() },
+      { budgetMs: ATTACH_ANNOUNCE_BUDGET_MS, signal },
+    );
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };
     this.delivery = new EventDelivery(env.peepsUrl, path.join(this.attachDir!, UNDELIVERED_DIR));

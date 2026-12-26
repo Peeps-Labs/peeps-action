@@ -48,6 +48,7 @@ import { stagedEvidence, uploadEvidence, WDIO_CONFIG } from "./pytest";
 import { announceFieldsOf, negotiateTargetedRuns } from "./reach/preflight";
 import { completeBatches, plannedTestsOf, type PlannedTest } from "./report";
 import type { PlanEntry } from "./reporter";
+import { announceIdentity, announceRun, setupCall } from "./setup-calls";
 
 /** Bundled beside dist/index.js; resolved the same way from src/ (tests) and dist/. */
 export const COLLECTOR = path.join(__dirname, "..", "dist", "appium-collect.mjs");
@@ -291,7 +292,7 @@ export async function runAppiumInventory(env: RunnerEnv, peeps: PeepsClient): Pr
   console.log(
     `[peeps] inventory: ${collection.tests.length} WebdriverIO tests in ${request.files.length} spec files at ${request.sha.slice(0, 7)}`,
   );
-  const result = await peeps.post<{ results: unknown[] }>("/api/v1/ci/inventory", request);
+  const result = await setupCall<{ results: unknown[] }>(peeps, "/api/v1/ci/inventory", request);
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 
@@ -387,7 +388,8 @@ export async function runAppiumReport(
   const built = await buildAppiumList(env, collection);
   const tests = plannedTestsOf(built.list, built.rootDir);
   console.log(`[peeps] report: ${tests.length} tests at ${env.sha.slice(0, 7)} (${env.ref ?? "?"})`);
-  const response = await peeps.post<BatchResponse>("/api/v1/ci/batches", {
+  const response = await announceRun<BatchResponse>(peeps, {
+    ...announceIdentity(),
     sha: env.sha,
     jobUrl: env.runUrl,
     baseUrl: process.env.BASE_URL ?? null,

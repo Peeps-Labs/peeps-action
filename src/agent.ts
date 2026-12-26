@@ -23,6 +23,7 @@ import type { RunnerEnv } from "./env";
 import { hideEnvironmentUrls, type PlanEnvironment, planEnvironmentVariables } from "./environment";
 import type { PeepsClient } from "./peeps";
 import { resolveFramework } from "./pytest";
+import { setupCall } from "./setup-calls";
 import { exportAgentVariables } from "./shared-variables";
 import { createToolServer, makeRedactor, type ToolHandler } from "./tools";
 import { ACTION_VERSION } from "./version";
@@ -69,7 +70,8 @@ export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: Agen
   }
   const specs = [...server.specs, ...(device?.specs ?? [])];
   const handlers: Record<string, ToolHandler> = { ...server.handlers, ...(device?.handlers ?? {}) };
-  const attach = await peeps.post<{ sessionId: string; kind: string; expiresAt: string; environment?: unknown }>(
+  const attach = await setupCall<{ sessionId: string; kind: string; expiresAt: string; environment?: unknown }>(
+    peeps,
     `/api/v1/bridge/sessions/${env.sessionId}/attach`,
     {
       tools: specs,

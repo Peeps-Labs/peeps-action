@@ -20,6 +20,7 @@
 import type { RunnerEnv } from "./env";
 import { nameForLog } from "./environment";
 import { PeepsHttpError, type PeepsClient } from "./peeps";
+import { setupCall } from "./setup-calls";
 
 export interface SharedVariable {
   key: string;
@@ -124,7 +125,7 @@ async function fetchAndExport(
 ): Promise<string[]> {
   let answer: VariablesAnswer;
   try {
-    answer = await peeps.post<VariablesAnswer>("/api/v1/ci/environment-variables", body);
+    answer = await setupCall<VariablesAnswer>(peeps, "/api/v1/ci/environment-variables", body);
   } catch (error) {
     if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
       console.log("[peeps] no variables from Peeps for this run");

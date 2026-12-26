@@ -175,7 +175,7 @@ function sharedVariablesFromInputs(environment, project) {
 
 // src/inventory.ts
 var import_node_child_process = require("node:child_process");
-var import_node_crypto = require("node:crypto");
+var import_node_crypto2 = require("node:crypto");
 var import_node_fs2 = require("node:fs");
 var import_promises2 = require("node:fs/promises");
 var import_node_path3 = __toESM(require("node:path"));
@@ -212,10 +212,272 @@ function parseJsonReport(text2) {
   }
 }
 
+// src/setup-calls.ts
+var import_node_crypto = require("node:crypto");
+
+// src/peeps.ts
+var PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
+var TOKEN_TRIES = 5;
+var TOKEN_TIMEOUT_MS = 15e3;
+function expiryOf(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return Number.MAX_SAFE_INTEGER;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    return typeof payload.exp === "number" ? payload.exp * 1e3 : Number.MAX_SAFE_INTEGER;
+  } catch {
+    return Number.MAX_SAFE_INTEGER;
+  }
+}
+function runnerHeaders(env = process.env) {
+  const headers = {};
+  const name = env.RUNNER_NAME?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 64);
+  const hosting = env.RUNNER_ENVIRONMENT?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 32);
+  if (name) headers["X-Peeps-Runner-Name"] = name;
+  if (hosting) headers["X-Peeps-Runner-Environment"] = hosting;
+  return headers;
+}
+var PeepsHttpError = class extends Error {
+  constructor(path27, status, body) {
+    super(`Peeps ${path27} \u2192 ${status}: ${body.slice(0, 500)}`);
+    this.path = path27;
+    this.status = status;
+    this.body = body;
+    this.name = "PeepsHttpError";
+  }
+  /** The `error` code of a JSON body, e.g. `batch_closed`; null otherwise. */
+  get code() {
+    try {
+      const parsed = JSON.parse(this.body);
+      return typeof parsed.error === "string" ? parsed.error : null;
+    } catch {
+      return null;
+    }
+  }
+};
+var PeepsClient = class {
+  constructor(env) {
+    this.env = env;
+  }
+  tokenPromise = null;
+  tokenExpiresAt = 0;
+  /**
+   * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
+   * about ten minutes and can be re-requested for as long as the job runs, so
+   * an agent session lasting longer than that re-mints transparently.
+   */
+  async token() {
+    if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 6e4) return this.tokenPromise;
+    this.tokenPromise = this.mintToken().then((token) => {
+      this.tokenExpiresAt = expiryOf(token);
+      return token;
+    });
+    return this.tokenPromise;
+  }
+  async mintToken() {
+    if (this.env.idToken) return this.env.idToken;
+    if (this.env.oidc) {
+      const url = new URL(this.env.oidc.requestUrl);
+      url.searchParams.set("audience", PEEPS_OIDC_AUDIENCE);
+      for (let attempt = 1; ; attempt++) {
+        let response;
+        try {
+          response = await fetch(url, {
+            headers: {
+              Authorization: `Bearer ${this.env.oidc.requestToken}`,
+              Accept: "application/json"
+            },
+            signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS)
+          });
+        } catch (error) {
+          if (attempt >= TOKEN_TRIES) throw error;
+          console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
+          await new Promise((r) => setTimeout(r, 2e3 * attempt));
+          continue;
+        }
+        if (response.ok) {
+          const data = await response.json();
+          if (!data.value) throw new Error("GitHub returned no OIDC token value");
+          return data.value;
+        }
+        if (response.status < 500 || attempt >= TOKEN_TRIES) {
+          throw new Error(
+            `Could not obtain a GitHub OIDC token (${response.status}). Does the job have \`permissions: id-token: write\`?`
+          );
+        }
+        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
+        await new Promise((r) => setTimeout(r, 2e3 * attempt));
+      }
+    }
+    const apiKey = process.env.PEEPS_API_KEY;
+    if (apiKey) return apiKey;
+    throw new Error(
+      this.env.platform === "gitlab" ? "No credentials: give the Peeps job `id_tokens: { PEEPS_ID_TOKEN: { aud: https://peepsai.com } }`, or set PEEPS_API_KEY." : "No credentials: run inside GitHub Actions with `id-token: write`, or set PEEPS_API_KEY."
+    );
+  }
+  /** Raw upload (artifacts). Retries transient failures a couple of times. */
+  async postBytes(path27, bytes) {
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await fetch(`${this.env.peepsUrl}${path27}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${await this.token()}`,
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(bytes.byteLength),
+            "User-Agent": "peeps-action/0.1",
+            ...runnerHeaders()
+          },
+          body: new Uint8Array(bytes),
+          signal: AbortSignal.timeout(12e4)
+        });
+        if (response.ok) return;
+        const text2 = await response.text();
+        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
+          throw new Error(`Peeps ${path27} \u2192 ${response.status}: ${text2.slice(0, 300)}`);
+        }
+        lastError = new Error(`Peeps ${path27} \u2192 ${response.status}`);
+      } catch (error) {
+        lastError = error;
+      }
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+  /** GET that treats 204 as "nothing" (long-poll idle) instead of an error. */
+  async getOrNull(path27) {
+    const response = await fetch(`${this.env.peepsUrl}${path27}`, {
+      headers: {
+        Authorization: `Bearer ${await this.token()}`,
+        Accept: "application/json",
+        "User-Agent": "peeps-action/0.1",
+        ...runnerHeaders()
+      },
+      signal: AbortSignal.timeout(4e4)
+    });
+    if (response.status === 204) return null;
+    const text2 = await response.text();
+    if (!response.ok) {
+      throw new PeepsHttpError(path27, response.status, text2);
+    }
+    return JSON.parse(text2);
+  }
+  async get(path27, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path27}`, {
+      headers: {
+        Authorization: `Bearer ${await this.token()}`,
+        Accept: "application/json",
+        "User-Agent": "peeps-action/0.1",
+        ...runnerHeaders()
+      },
+      ...signal ? { signal } : {}
+    });
+    const text2 = await response.text();
+    if (!response.ok) {
+      throw new PeepsHttpError(path27, response.status, text2);
+    }
+    return JSON.parse(text2);
+  }
+  async post(path27, body, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path27}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${await this.token()}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "User-Agent": "peeps-action/0.1",
+        ...runnerHeaders()
+      },
+      body: JSON.stringify(body),
+      ...signal ? { signal } : {}
+    });
+    const text2 = await response.text();
+    if (!response.ok) {
+      throw new PeepsHttpError(path27, response.status, text2);
+    }
+    return text2 ? JSON.parse(text2) : {};
+  }
+};
+
+// src/delivery.ts
+var UNDELIVERED_DIR = "undelivered";
+var REQUEST_TIMEOUT_MS = 1e4;
+function describeError(error) {
+  const cause = error?.cause;
+  if (cause === void 0 || cause === null) return String(error);
+  const { code, message } = cause;
+  const why = [code, message].filter((part) => typeof part === "string" && part !== "").join(": ");
+  return `${String(error)} (${why || String(cause)})`;
+}
+function isRetryableStatus(status) {
+  return status >= 500 || status === 408 || status === 429;
+}
+function isTransient(error) {
+  if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
+  return error instanceof TypeError && error.cause !== void 0 || error?.name === "TimeoutError";
+}
+async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer v1.${batch.credential.exp}.${batch.credential.sig}`,
+      "User-Agent": "peeps-action/0.1"
+    },
+    body: JSON.stringify({ events: batch.events }),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (response.ok) return true;
+  if (isRetryableStatus(response.status)) throw new Error(`Peeps answered ${response.status}`);
+  console.log(`[peeps] events for ${batch.runId} rejected: ${response.status} ${await response.text()}`);
+  return false;
+}
+
+// src/setup-calls.ts
+var SETUP_BUDGET_MS = 6e4;
+var MAX_WAIT_MS = 5e3;
+var spent = /* @__PURE__ */ new WeakMap();
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+    if (signal?.aborted) done();
+  });
+}
+async function setupCall(peeps, path27, body, options = {}) {
+  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry } = options;
+  for (let tries = 1; ; tries++) {
+    const started = Date.now();
+    try {
+      return await peeps.post(path27, body, signal);
+    } catch (error) {
+      const wait = Math.min(MAX_WAIT_MS, 1e3 * 2 ** (tries - 1));
+      const total = (spent.get(peeps) ?? 0) + (Date.now() - started) + wait;
+      spent.set(peeps, total);
+      if (signal?.aborted || !isTransient(error) || total >= budgetMs) throw error;
+      console.log(`[peeps] Peeps did not answer ${path27}, trying again: ${describeError(error)}`);
+      await sleep(wait, signal);
+      signal?.throwIfAborted();
+      onRetry?.();
+    }
+  }
+}
+var announceIdentity = () => ({ announceId: (0, import_node_crypto.randomUUID)() });
+function announceRun(peeps, body, options) {
+  if (typeof body.announceId !== "string") throw new Error("An announce needs its id: Peeps would make a batch of each try");
+  return setupCall(peeps, "/api/v1/ci/batches", body, options);
+}
+
 // src/inventory.ts
 var execFileAsync = (0, import_node_util.promisify)(import_node_child_process.execFile);
 function gitBlobSha(content) {
-  return (0, import_node_crypto.createHash)("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+  return (0, import_node_crypto2.createHash)("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
 }
 function specFilesOf(list) {
   const files = /* @__PURE__ */ new Set();
@@ -319,7 +581,7 @@ async function runInventory(env, peeps) {
   const specs = request.files.length;
   const tests = specFilesOf(list).length ? countSpecs(list) : 0;
   console.log(`[peeps] inventory: ${tests} tests in ${specs} spec files at ${request.sha.slice(0, 7)}`);
-  const result = await peeps.post("/api/v1/ci/inventory", request);
+  const result = await setupCall(peeps, "/api/v1/ci/inventory", request);
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 function countSpecs(list) {
@@ -332,186 +594,12 @@ function countSpecs(list) {
   return n;
 }
 
-// src/peeps.ts
-var PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
-function expiryOf(token) {
-  const parts = token.split(".");
-  if (parts.length !== 3) return Number.MAX_SAFE_INTEGER;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-    return typeof payload.exp === "number" ? payload.exp * 1e3 : Number.MAX_SAFE_INTEGER;
-  } catch {
-    return Number.MAX_SAFE_INTEGER;
-  }
-}
-function runnerHeaders(env = process.env) {
-  const headers = {};
-  const name = env.RUNNER_NAME?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 64);
-  const hosting = env.RUNNER_ENVIRONMENT?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 32);
-  if (name) headers["X-Peeps-Runner-Name"] = name;
-  if (hosting) headers["X-Peeps-Runner-Environment"] = hosting;
-  return headers;
-}
-var PeepsHttpError = class extends Error {
-  constructor(path27, status, body) {
-    super(`Peeps ${path27} \u2192 ${status}: ${body.slice(0, 500)}`);
-    this.path = path27;
-    this.status = status;
-    this.body = body;
-    this.name = "PeepsHttpError";
-  }
-  /** The `error` code of a JSON body, e.g. `batch_closed`; null otherwise. */
-  get code() {
-    try {
-      const parsed = JSON.parse(this.body);
-      return typeof parsed.error === "string" ? parsed.error : null;
-    } catch {
-      return null;
-    }
-  }
-};
-var PeepsClient = class {
-  constructor(env) {
-    this.env = env;
-  }
-  tokenPromise = null;
-  tokenExpiresAt = 0;
-  /**
-   * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
-   * about ten minutes and can be re-requested for as long as the job runs, so
-   * an agent session lasting longer than that re-mints transparently.
-   */
-  async token() {
-    if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 6e4) return this.tokenPromise;
-    this.tokenPromise = this.mintToken().then((token) => {
-      this.tokenExpiresAt = expiryOf(token);
-      return token;
-    });
-    return this.tokenPromise;
-  }
-  async mintToken() {
-    if (this.env.idToken) return this.env.idToken;
-    if (this.env.oidc) {
-      const url = new URL(this.env.oidc.requestUrl);
-      url.searchParams.set("audience", PEEPS_OIDC_AUDIENCE);
-      for (let attempt = 1; ; attempt++) {
-        const response = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${this.env.oidc.requestToken}`,
-            Accept: "application/json"
-          }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          if (!data.value) throw new Error("GitHub returned no OIDC token value");
-          return data.value;
-        }
-        if (response.status < 500 || attempt >= 5) {
-          throw new Error(
-            `Could not obtain a GitHub OIDC token (${response.status}). Does the job have \`permissions: id-token: write\`?`
-          );
-        }
-        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/5)`);
-        await new Promise((r) => setTimeout(r, 2e3 * attempt));
-      }
-    }
-    const apiKey = process.env.PEEPS_API_KEY;
-    if (apiKey) return apiKey;
-    throw new Error(
-      this.env.platform === "gitlab" ? "No credentials: give the Peeps job `id_tokens: { PEEPS_ID_TOKEN: { aud: https://peepsai.com } }`, or set PEEPS_API_KEY." : "No credentials: run inside GitHub Actions with `id-token: write`, or set PEEPS_API_KEY."
-    );
-  }
-  /** Raw upload (artifacts). Retries transient failures a couple of times. */
-  async postBytes(path27, bytes) {
-    let lastError;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const response = await fetch(`${this.env.peepsUrl}${path27}`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${await this.token()}`,
-            "Content-Type": "application/octet-stream",
-            "Content-Length": String(bytes.byteLength),
-            "User-Agent": "peeps-action/0.1",
-            ...runnerHeaders()
-          },
-          body: new Uint8Array(bytes),
-          signal: AbortSignal.timeout(12e4)
-        });
-        if (response.ok) return;
-        const text2 = await response.text();
-        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          throw new Error(`Peeps ${path27} \u2192 ${response.status}: ${text2.slice(0, 300)}`);
-        }
-        lastError = new Error(`Peeps ${path27} \u2192 ${response.status}`);
-      } catch (error) {
-        lastError = error;
-      }
-      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-    }
-    throw lastError instanceof Error ? lastError : new Error(String(lastError));
-  }
-  /** GET that treats 204 as "nothing" (long-poll idle) instead of an error. */
-  async getOrNull(path27) {
-    const response = await fetch(`${this.env.peepsUrl}${path27}`, {
-      headers: {
-        Authorization: `Bearer ${await this.token()}`,
-        Accept: "application/json",
-        "User-Agent": "peeps-action/0.1",
-        ...runnerHeaders()
-      },
-      signal: AbortSignal.timeout(4e4)
-    });
-    if (response.status === 204) return null;
-    const text2 = await response.text();
-    if (!response.ok) {
-      throw new PeepsHttpError(path27, response.status, text2);
-    }
-    return JSON.parse(text2);
-  }
-  async get(path27, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path27}`, {
-      headers: {
-        Authorization: `Bearer ${await this.token()}`,
-        Accept: "application/json",
-        "User-Agent": "peeps-action/0.1",
-        ...runnerHeaders()
-      },
-      ...signal ? { signal } : {}
-    });
-    const text2 = await response.text();
-    if (!response.ok) {
-      throw new PeepsHttpError(path27, response.status, text2);
-    }
-    return JSON.parse(text2);
-  }
-  async post(path27, body, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path27}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${await this.token()}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "User-Agent": "peeps-action/0.1",
-        ...runnerHeaders()
-      },
-      body: JSON.stringify(body),
-      ...signal ? { signal } : {}
-    });
-    const text2 = await response.text();
-    if (!response.ok) {
-      throw new PeepsHttpError(path27, response.status, text2);
-    }
-    return text2 ? JSON.parse(text2) : {};
-  }
-};
-
 // src/report.ts
 var import_node_child_process5 = require("node:child_process");
 var import_node_fs7 = require("node:fs");
 
 // src/capture-config.ts
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 var import_promises3 = require("node:fs/promises");
 var import_node_path4 = __toESM(require("node:path"));
 var import_node_url = require("node:url");
@@ -607,7 +695,7 @@ var recordCoverage = (worker, dir) => `if (process.env.TEST_WORKER_INDEX !== und
 async function prepareCaptureConfig(env, options = {}) {
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
-  const configPath = import_node_path4.default.join(dir, `.peeps-capture-${(0, import_node_crypto2.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
+  const configPath = import_node_path4.default.join(dir, `.peeps-capture-${(0, import_node_crypto3.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
   const load = !file ? "const loaded = {};" : esm ? `import * as loaded from ${JSON.stringify((0, import_node_url.pathToFileURL)(file).href)};` : `const loaded = await require(${JSON.stringify(file)});`;
   const body = `
 const config = await (loaded && typeof loaded === "object" && "default" in loaded ? loaded.default : loaded);
@@ -678,48 +766,12 @@ var import_node_path18 = __toESM(require("node:path"));
 // src/closing.ts
 var import_promises4 = require("node:fs/promises");
 var import_node_path5 = __toESM(require("node:path"));
-
-// src/delivery.ts
-var UNDELIVERED_DIR = "undelivered";
-var REQUEST_TIMEOUT_MS = 1e4;
-function describeError(error) {
-  const cause = error?.cause;
-  if (cause === void 0 || cause === null) return String(error);
-  const { code, message } = cause;
-  const why = [code, message].filter((part) => typeof part === "string" && part !== "").join(": ");
-  return `${String(error)} (${why || String(cause)})`;
-}
-function isRetryableStatus(status) {
-  return status >= 500 || status === 408 || status === 429;
-}
-async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
-  const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer v1.${batch.credential.exp}.${batch.credential.sig}`,
-      "User-Agent": "peeps-action/0.1"
-    },
-    body: JSON.stringify({ events: batch.events }),
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-  if (response.ok) return true;
-  if (isRetryableStatus(response.status)) throw new Error(`Peeps answered ${response.status}`);
-  console.log(`[peeps] events for ${batch.runId} rejected: ${response.status} ${await response.text()}`);
-  return false;
-}
-
-// src/closing.ts
 var CLOSING_BUDGET_MS = 6e4;
 var PARALLEL_RUNS = 8;
-var MAX_WAIT_MS = 5e3;
+var MAX_WAIT_MS2 = 5e3;
 var COMPLETE_TIMEOUT_MS = 3e4;
-var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-var waitAfter = (tries) => Math.min(MAX_WAIT_MS, 1e3 * 2 ** (tries - 1));
-function isTransient(error) {
-  if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
-  return error instanceof TypeError && error.cause !== void 0 || error?.name === "TimeoutError";
-}
+var sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var waitAfter = (tries) => Math.min(MAX_WAIT_MS2, 1e3 * 2 ** (tries - 1));
 async function readUndelivered(dir) {
   const names = await (0, import_promises4.readdir)(dir).catch(() => []);
   const runs = /* @__PURE__ */ new Map();
@@ -761,7 +813,7 @@ var Closing = class {
         this.leftMs -= Date.now() - started + wait;
         if (!isTransient(error) || this.leftMs <= 0) throw error;
         console.log(`[peeps] could not complete batch ${batchId} yet, trying again: ${describeError(error)}`);
-        await sleep(wait);
+        await sleep2(wait);
       }
     }
   }
@@ -787,7 +839,7 @@ var Closing = class {
             run.shift();
           } catch (error) {
             failure2 = error;
-            await sleep(Math.min(waitAfter(tries++), Math.max(0, deadline - Date.now())));
+            await sleep2(Math.min(waitAfter(tries++), Math.max(0, deadline - Date.now())));
           }
         }
         if (run.length > 0) left.push(run);
@@ -916,7 +968,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path8 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.20.2";
+var ACTION_VERSION = "1.20.3";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -1271,10 +1323,10 @@ function encodePayload(value, version = RECORDING_CODEC_VERSION, writer = RECORD
 }
 
 // src/three-sets.ts
-var import_node_crypto4 = require("node:crypto");
+var import_node_crypto5 = require("node:crypto");
 
 // src/evidence/hash.ts
-var import_node_crypto3 = require("node:crypto");
+var import_node_crypto4 = require("node:crypto");
 var ROUTE_ENCODER_VERSION = 1;
 var KEY_BYTES = 32;
 var ID_HEX = 32;
@@ -1288,10 +1340,10 @@ function parseProjectKey(text2) {
   return key.length === KEY_BYTES && key.toString("base64url") === text2 ? key : null;
 }
 function keyedId(key, kind, value) {
-  return (0, import_node_crypto3.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
+  return (0, import_node_crypto4.createHmac)("sha256", key).update(`${kind}\0${value}`).digest("hex").slice(0, ID_HEX);
 }
 function segmentId(key, segment) {
-  return (0, import_node_crypto3.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
+  return (0, import_node_crypto4.createHmac)("sha256", key).update(`route-segment\0${segment}`).digest("hex").slice(0, SEGMENT_HEX);
 }
 function tokenOf(key, plain) {
   const table = /^(table:[rw]):(.+)$/s.exec(plain);
@@ -1501,11 +1553,11 @@ function legOf(input2) {
   const major = input2.node.replace(/^v/, "").split(".")[0] ?? "";
   const shard = input2.shard && input2.shard.total > 1 ? [[input2.shard.current, input2.shard.total]] : [];
   const entry = [...input2.matrix ? [["matrix", input2.matrix]] : [], ...input2.key ? [["key", input2.key]] : []];
-  return (0, import_node_crypto4.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard, ...entry])).digest("hex");
+  return (0, import_node_crypto5.createHash)("sha256").update(JSON.stringify(["leg", 1, input2.job, input2.platform, input2.arch, major, digests, ...shard, ...entry])).digest("hex");
 }
 function matrixLegOf(env) {
   const read = (name) => (env[`INPUT_${name.toUpperCase()}`] ?? "").trim();
-  const hash = (value) => (0, import_node_crypto4.createHash)("sha256").update(value).digest("hex");
+  const hash = (value) => (0, import_node_crypto5.createHash)("sha256").update(value).digest("hex");
   const matrixText = read("leg-matrix");
   let matrixValue = null;
   try {
@@ -1809,7 +1861,7 @@ function footprintsRecording(key, input2) {
 }
 
 // src/evidence/upload.ts
-var import_node_crypto5 = require("node:crypto");
+var import_node_crypto6 = require("node:crypto");
 var import_node_zlib = require("node:zlib");
 var FINGERPRINT_PATH = "/api/v1/ci/impact/fingerprint";
 var evidencePath = (batchId) => `/api/v1/ci/batches/${encodeURIComponent(batchId)}/evidence`;
@@ -1838,7 +1890,7 @@ var say = (message) => console.log(`[peeps] ${message}`);
 async function uploadFingerprint(transport, input2, log = say) {
   try {
     const payload = encodePayload(input2.blob, input2.codecVersion, input2.writer);
-    const digest = (0, import_node_crypto5.createHash)("sha256").update(payload).digest("hex");
+    const digest = (0, import_node_crypto6.createHash)("sha256").update(payload).digest("hex");
     const bytes = (0, import_node_zlib.gzipSync)(payload);
     if (bytes.length > MAX_BLOB_BYTES) throw new Error(`the fingerprint is ${bytes.length} bytes, over ${MAX_BLOB_BYTES}`);
     const query = new URLSearchParams({ projectId: input2.projectId, protocolVersion: String(PROTOCOL_VERSION), binding: input2.binding, keyVersion: input2.keyVersion, digest });
@@ -2154,10 +2206,10 @@ function normalisePath(path27) {
 }
 function attribute(input2) {
   const budget = input2.budget ?? ATTRIBUTION_BUDGET;
-  let spent = 0;
+  let spent2 = 0;
   let stopped = false;
   const over = () => {
-    if (!stopped && (spent > budget || spent % 1024 === 0 && input2.shouldStop?.() === true)) stopped = true;
+    if (!stopped && (spent2 > budget || spent2 % 1024 === 0 && input2.shouldStop?.() === true)) stopped = true;
     return stopped;
   };
   let qualification = { cause: null, run: null, route: null };
@@ -2198,7 +2250,7 @@ function attribute(input2) {
         if (attempt.run !== "") landed[attempt.run] = false;
       }
       for (const request of attempt.requests) {
-        ++spent;
+        ++spent2;
         if (over()) break;
         if (!request.cached) {
           const k = key(request.method, request.path);
@@ -2213,7 +2265,7 @@ function attribute(input2) {
     }
     const served2 = /* @__PURE__ */ new Map();
     for (const l of invocation.log.lines) {
-      ++spent;
+      ++spent2;
       if (over()) break;
       const k = key(l.method, l.path);
       served2.set(k, (served2.get(k) ?? 0) + 1);
@@ -2874,7 +2926,7 @@ function settleBuildDir(dir, snapshot) {
 
 // src/evidence/server/lifecycle.ts
 var import_node_child_process3 = require("node:child_process");
-var import_node_crypto6 = require("node:crypto");
+var import_node_crypto7 = require("node:crypto");
 var import_node_fs6 = require("node:fs");
 var import_node_path13 = __toESM(require("node:path"));
 
@@ -2939,13 +2991,13 @@ var groupAlive = (pid) => {
     return false;
   }
 };
-var sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var sleep3 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitUntil(done, timeoutMs, everyMs) {
   const deadline = Date.now() + timeoutMs;
   for (; ; ) {
     if (await done()) return true;
     if (Date.now() >= deadline) return false;
-    await sleep2(everyMs);
+    await sleep3(everyMs);
   }
 }
 function readInvocationCoverage(dir, problems) {
@@ -2987,7 +3039,7 @@ async function runInvocation(app, options, tests) {
   (0, import_node_fs6.mkdirSync)(options.dir, { recursive: true, mode: 448 });
   let probe = {};
   if (options.probe) {
-    const nonce = (0, import_node_crypto6.randomBytes)(16).toString("hex");
+    const nonce = (0, import_node_crypto7.randomBytes)(16).toString("hex");
     (0, import_node_fs6.writeFileSync)(import_node_path13.default.join(options.dir, "probe"), nonce, { mode: 384 });
     probe = { [PROBE_HEADER]: nonce };
   }
@@ -3873,7 +3925,8 @@ async function runReport(env, peeps, options) {
       // The leg whenever there is one: the fingerprint went up under it, so the exact base finds it (Fable N11).
       ...codecVersion >= 3 && leg ? { leg } : {},
       // The tested tree, for S3b (review sol 15).
-      ...treeSha ? { treeSha } : {}
+      ...treeSha ? { treeSha } : {},
+      ...announceIdentity()
     };
     let reach = computed;
     let saidTooLarge = false;
@@ -3885,13 +3938,13 @@ async function runReport(env, peeps, options) {
     };
     let response;
     try {
-      response = await peeps.post("/api/v1/ci/batches", sized({ ...announce, ...reach ? { reach } : {}, ...impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {} }));
+      response = await announceRun(peeps, sized({ ...announce, ...reach ? { reach } : {}, ...impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {} }));
     } catch (error) {
       if (!reach && !impact || !(error instanceof PeepsHttpError) || error.status >= 500 || error.status === 401 || error.status === 403) throw error;
       console.log(`[peeps] Peeps refused what this ${reach ? "pull request reaches" : "job recorded"} (${error.status}), so everything runs and nothing is recorded`);
       reach = void 0;
       impact = null;
-      response = await peeps.post("/api/v1/ci/batches", sized(announce));
+      response = await announceRun(peeps, sized(announce));
     }
     const recorded = impact?.projects.slice(0, MAX_RECEIPTS).map((project) => ({ project, batch: response.batches.find((b) => b.projectId === project.projectId) })).filter((p) => p.batch !== void 0).map(({ project, batch }) => ({ ...project, batchId: batch.batchId, runIds: batch.runs.map((run) => run.runId) }));
     const conflict = recorded?.some((p) => p.collect.coverage) ? await coverageConflictIn([rootDirAbs, env.workingDirectory]) : null;
@@ -4491,10 +4544,11 @@ var import_node_path19 = __toESM(require("node:path"));
 
 // src/plan.ts
 async function requestPlan(peeps, sessionId, body) {
+  let repeated = false;
   try {
-    return await peeps.post(`/api/v1/ci/batches/${sessionId}/plan`, body);
+    return await setupCall(peeps, `/api/v1/ci/batches/${sessionId}/plan`, body, { onRetry: () => repeated = true });
   } catch (error) {
-    if (error instanceof PeepsHttpError && error.status === 409 && error.code === "batch_closed") {
+    if (!repeated && error instanceof PeepsHttpError && error.status === 409 && error.code === "batch_closed") {
       console.log(
         "[peeps] Peeps closed this batch before the job started (it was cancelled, or Peeps stopped waiting for the job); nothing to run."
       );
@@ -4631,7 +4685,7 @@ function exportSharedVariables(variables, options) {
 async function fetchAndExport(peeps, body, options) {
   let answer;
   try {
-    answer = await peeps.post("/api/v1/ci/environment-variables", body);
+    answer = await setupCall(peeps, "/api/v1/ci/environment-variables", body);
   } catch (error) {
     if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
       console.log("[peeps] no variables from Peeps for this run");
@@ -4690,7 +4744,7 @@ var import_node_util4 = require("node:util");
 
 // src/appium.ts
 var import_node_child_process7 = require("node:child_process");
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var import_node_fs10 = require("node:fs");
 var import_promises13 = require("node:fs/promises");
 var import_node_os6 = require("node:os");
@@ -4749,7 +4803,7 @@ function jsonFitLength(text2, offset, maxChars, maxBytes) {
 
 // src/pytest.ts
 var import_node_child_process6 = require("node:child_process");
-var import_node_crypto7 = require("node:crypto");
+var import_node_crypto8 = require("node:crypto");
 var import_node_fs9 = require("node:fs");
 var import_promises12 = require("node:fs/promises");
 var import_node_os5 = require("node:os");
@@ -4949,7 +5003,7 @@ async function runPytestInventory(env, peeps) {
   console.log(
     `[peeps] inventory: ${collection.items.length} pytest items in ${request.files.length} modules at ${request.sha.slice(0, 7)}`
   );
-  const result = await peeps.post("/api/v1/ci/inventory", request);
+  const result = await setupCall(peeps, "/api/v1/ci/inventory", request);
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 async function runPytestReport(env, peeps) {
@@ -4959,7 +5013,8 @@ async function runPytestReport(env, peeps) {
   const planned = plannedPytestTests(collection, rootDir);
   console.log(`[peeps] report: ${planned.length} tests at ${env.sha.slice(0, 7)} (${env.ref ?? "?"})`);
   const jobUrl = env.runUrl;
-  const response = await peeps.post("/api/v1/ci/batches", {
+  const response = await announceRun(peeps, {
+    ...announceIdentity(),
     sha: env.sha,
     jobUrl,
     baseUrl: process.env.BASE_URL ?? null,
@@ -5116,7 +5171,7 @@ function artifactName(rel, runIdByOutputDir) {
   const flat = (runId ? [runId, ...rest] : [dir, ...rest]).join("-").replace(/[^A-Za-z0-9._-]/g, "_");
   if (flat.length <= 200) return `data/${flat}`;
   const ext = import_node_path21.default.extname(flat);
-  return `data/${(0, import_node_crypto7.createHash)("sha1").update(rel).digest("hex")}${ext}`;
+  return `data/${(0, import_node_crypto8.createHash)("sha1").update(rel).digest("hex")}${ext}`;
 }
 async function* walkOutput(dir, rel = "") {
   let entries;
@@ -5373,7 +5428,7 @@ async function runAppiumInventory(env, peeps) {
   console.log(
     `[peeps] inventory: ${collection.tests.length} WebdriverIO tests in ${request.files.length} spec files at ${request.sha.slice(0, 7)}`
   );
-  const result = await peeps.post("/api/v1/ci/inventory", request);
+  const result = await setupCall(peeps, "/api/v1/ci/inventory", request);
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 function recordVideoRunIdsOf(batches) {
@@ -5426,7 +5481,8 @@ async function runAppiumReport(env, peeps, runner, ffmpegCheck) {
   const built = await buildAppiumList(env, collection);
   const tests = plannedTestsOf(built.list, built.rootDir);
   console.log(`[peeps] report: ${tests.length} tests at ${env.sha.slice(0, 7)} (${env.ref ?? "?"})`);
-  const response = await peeps.post("/api/v1/ci/batches", {
+  const response = await announceRun(peeps, {
+    ...announceIdentity(),
     sha: env.sha,
     jobUrl: env.runUrl,
     baseUrl: process.env.BASE_URL ?? null,
@@ -5624,7 +5680,7 @@ function stopOnSignal() {
 }
 async function writeWrapperConfig(configPath, options) {
   const ts = /\.[cm]?ts$/.test(configPath);
-  const wrapper = import_node_path22.default.join(import_node_path22.default.dirname(configPath), `.peeps-${(0, import_node_crypto8.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
+  const wrapper = import_node_path22.default.join(import_node_path22.default.dirname(configPath), `.peeps-${(0, import_node_crypto9.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
   const source = [
     "// Written by peeps-action for this run and removed after it; never committed.",
     'import { createRequire } from "node:module";',
@@ -5988,7 +6044,7 @@ var DeviceError = class extends Error {
     this.code = code;
   }
 };
-var sleep3 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var sleep4 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var duration = (ms) => ms >= 1e3 ? `${Math.round(ms / 1e3)} s` : `${ms} ms`;
 function withTimeout(promise, ms, message) {
   let timer;
@@ -6547,10 +6603,10 @@ async function startAppiumServer(env, signal, startMs = APPIUM_START_MS) {
     stopped ??= (async () => {
       if (exited !== null) return;
       kill("SIGTERM");
-      await Promise.race([exitedPromise, sleep3(2e3)]);
+      await Promise.race([exitedPromise, sleep4(2e3)]);
       if (exited === null) {
         kill("SIGKILL");
-        await Promise.race([exitedPromise, sleep3(1e3)]);
+        await Promise.race([exitedPromise, sleep4(1e3)]);
       }
     })();
     return stopped;
@@ -6575,7 +6631,7 @@ ${output.slice(-2e3)}`);
       throw new Error(`Appium did not answer on port ${port} within ${Math.round(startMs / 1e3)} s:
 ${output.slice(-2e3)}`);
     }
-    await sleep3(500);
+    await sleep4(500);
   }
   console.log(`[peeps] Appium ${bin} listening on ${url}; log ${logFile}`);
   return { url, logFile, stop };
@@ -6583,7 +6639,7 @@ ${output.slice(-2e3)}`);
 
 // src/tools.ts
 var import_node_child_process9 = require("node:child_process");
-var import_node_crypto9 = require("node:crypto");
+var import_node_crypto10 = require("node:crypto");
 var import_node_fs12 = require("node:fs");
 var import_promises16 = require("node:fs/promises");
 var import_node_os9 = require("node:os");
@@ -6991,7 +7047,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   }
   if (hashing.outOfTime()) return { kind: "file", sha256: null, reason: "time budget for digests spent" };
   try {
-    const hash = (0, import_node_crypto9.createHash)("sha256");
+    const hash = (0, import_node_crypto10.createHash)("sha256");
     for await (const chunk of (0, import_node_fs12.createReadStream)(abs)) hash.update(chunk);
     return { kind: "file", sha256: hash.digest("hex") };
   } catch (error) {
@@ -7787,7 +7843,8 @@ async function runAgent(env, peeps, options = {}) {
   }
   const specs = [...server.specs, ...device?.specs ?? []];
   const handlers = { ...server.handlers, ...device?.handlers ?? {} };
-  const attach = await peeps.post(
+  const attach = await setupCall(
+    peeps,
     `/api/v1/bridge/sessions/${env.sessionId}/attach`,
     {
       tools: specs,
@@ -7939,7 +7996,7 @@ function playwrightJob(env) {
 }
 
 // src/attach.ts
-var import_node_crypto10 = require("node:crypto");
+var import_node_crypto11 = require("node:crypto");
 var import_promises18 = require("node:fs/promises");
 var import_node_os10 = require("node:os");
 var import_node_path26 = __toESM(require("node:path"));
@@ -7984,11 +8041,11 @@ return { default: withPeeps };
 `;
 }
 async function runAttachStart(env) {
-  const stateDir = import_node_path26.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), `peeps-attach-${(0, import_node_crypto10.randomUUID)()}`);
+  const stateDir = import_node_path26.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), `peeps-attach-${(0, import_node_crypto11.randomUUID)()}`);
   await (0, import_promises18.mkdir)(stateDir, { recursive: true, mode: 448 });
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
-  const configPath = import_node_path26.default.join(dir, `.peeps-attach-${(0, import_node_crypto10.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
+  const configPath = import_node_path26.default.join(dir, `.peeps-attach-${(0, import_node_crypto11.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
   const reporterPath = import_node_path26.default.join(__dirname, "reporter.js");
   try {
     await (0, import_promises18.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {
@@ -8228,7 +8285,7 @@ function verdictOf(statuses) {
 }
 async function waitForVercelPreview(request, deps = {}) {
   const doFetch = deps.fetch ?? fetch;
-  const sleep4 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep5 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now = deps.now ?? Date.now;
   const pollMs = deps.pollMs ?? 1e4;
   const short = request.sha.slice(0, 7);
@@ -8310,7 +8367,7 @@ async function waitForVercelPreview(request, deps = {}) {
       const others = request.project && projects.length > 0 ? ` This commit has previews of: ${projects.map((p) => nameForLog(p) || "Preview").join(", ")}; check preview-project.` : "";
       throw new Error(`No successful Vercel preview of ${short}${request.project ? ` for ${nameForLog(request.project)}` : ""} after ${Math.round(request.timeoutMs / 1e3)}s.${others}`);
     }
-    await sleep4(pollMs);
+    await sleep5(pollMs);
   }
 }
 async function previewBaseUrl(mode, env, githubToken, deps = {}, log = console.log) {

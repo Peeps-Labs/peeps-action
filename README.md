@@ -809,6 +809,19 @@ Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
 
+## 1.20.3
+
+- A short network outage on the CI machine while a job is being set up no
+  longer fails the job. The calls made before any test runs (the job's
+  identity token, the list of tests, the start of the run, a run Peeps
+  started, the variables from Peeps and an agent's connection) were tried
+  once. Now each is tried again after a network error or an answer that may
+  change (a 5xx, 408 or 429), for about a minute over the whole job, and for
+  15 seconds in attach mode. A refusal still ends the job at once, and a
+  job whose calls are all answered waits for nothing.
+- The start of a run carries an id of its own, so when only the answer was
+  lost, Peeps gives the same run back instead of starting a second one.
+
 ## 1.20.2
 
 - A short network outage on the CI machine no longer turns passed tests into

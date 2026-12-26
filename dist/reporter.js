@@ -45,7 +45,7 @@ __export(reporter_exports, {
   windowOf: () => windowOf
 });
 module.exports = __toCommonJS(reporter_exports);
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 var import_node_fs4 = require("node:fs");
 var import_promises = require("node:fs/promises");
 var import_node_path4 = __toESM(require("node:path"));
@@ -53,6 +53,193 @@ var import_node_path4 = __toESM(require("node:path"));
 // src/delivery.ts
 var import_node_fs = require("node:fs");
 var import_node_path = __toESM(require("node:path"));
+
+// src/peeps.ts
+var PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
+var TOKEN_TRIES = 5;
+var TOKEN_TIMEOUT_MS = 15e3;
+function expiryOf(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return Number.MAX_SAFE_INTEGER;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    return typeof payload.exp === "number" ? payload.exp * 1e3 : Number.MAX_SAFE_INTEGER;
+  } catch {
+    return Number.MAX_SAFE_INTEGER;
+  }
+}
+function runnerHeaders(env = process.env) {
+  const headers = {};
+  const name = env.RUNNER_NAME?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 64);
+  const hosting = env.RUNNER_ENVIRONMENT?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 32);
+  if (name) headers["X-Peeps-Runner-Name"] = name;
+  if (hosting) headers["X-Peeps-Runner-Environment"] = hosting;
+  return headers;
+}
+var PeepsHttpError = class extends Error {
+  constructor(path5, status, body) {
+    super(`Peeps ${path5} \u2192 ${status}: ${body.slice(0, 500)}`);
+    this.path = path5;
+    this.status = status;
+    this.body = body;
+    this.name = "PeepsHttpError";
+  }
+  /** The `error` code of a JSON body, e.g. `batch_closed`; null otherwise. */
+  get code() {
+    try {
+      const parsed = JSON.parse(this.body);
+      return typeof parsed.error === "string" ? parsed.error : null;
+    } catch {
+      return null;
+    }
+  }
+};
+var PeepsClient = class {
+  constructor(env) {
+    this.env = env;
+  }
+  tokenPromise = null;
+  tokenExpiresAt = 0;
+  /**
+   * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
+   * about ten minutes and can be re-requested for as long as the job runs, so
+   * an agent session lasting longer than that re-mints transparently.
+   */
+  async token() {
+    if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 6e4) return this.tokenPromise;
+    this.tokenPromise = this.mintToken().then((token) => {
+      this.tokenExpiresAt = expiryOf(token);
+      return token;
+    });
+    return this.tokenPromise;
+  }
+  async mintToken() {
+    if (this.env.idToken) return this.env.idToken;
+    if (this.env.oidc) {
+      const url = new URL(this.env.oidc.requestUrl);
+      url.searchParams.set("audience", PEEPS_OIDC_AUDIENCE);
+      for (let attempt = 1; ; attempt++) {
+        let response;
+        try {
+          response = await fetch(url, {
+            headers: {
+              Authorization: `Bearer ${this.env.oidc.requestToken}`,
+              Accept: "application/json"
+            },
+            signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS)
+          });
+        } catch (error) {
+          if (attempt >= TOKEN_TRIES) throw error;
+          console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
+          await new Promise((r) => setTimeout(r, 2e3 * attempt));
+          continue;
+        }
+        if (response.ok) {
+          const data = await response.json();
+          if (!data.value) throw new Error("GitHub returned no OIDC token value");
+          return data.value;
+        }
+        if (response.status < 500 || attempt >= TOKEN_TRIES) {
+          throw new Error(
+            `Could not obtain a GitHub OIDC token (${response.status}). Does the job have \`permissions: id-token: write\`?`
+          );
+        }
+        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
+        await new Promise((r) => setTimeout(r, 2e3 * attempt));
+      }
+    }
+    const apiKey = process.env.PEEPS_API_KEY;
+    if (apiKey) return apiKey;
+    throw new Error(
+      this.env.platform === "gitlab" ? "No credentials: give the Peeps job `id_tokens: { PEEPS_ID_TOKEN: { aud: https://peepsai.com } }`, or set PEEPS_API_KEY." : "No credentials: run inside GitHub Actions with `id-token: write`, or set PEEPS_API_KEY."
+    );
+  }
+  /** Raw upload (artifacts). Retries transient failures a couple of times. */
+  async postBytes(path5, bytes) {
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await fetch(`${this.env.peepsUrl}${path5}`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${await this.token()}`,
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(bytes.byteLength),
+            "User-Agent": "peeps-action/0.1",
+            ...runnerHeaders()
+          },
+          body: new Uint8Array(bytes),
+          signal: AbortSignal.timeout(12e4)
+        });
+        if (response.ok) return;
+        const text = await response.text();
+        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
+          throw new Error(`Peeps ${path5} \u2192 ${response.status}: ${text.slice(0, 300)}`);
+        }
+        lastError = new Error(`Peeps ${path5} \u2192 ${response.status}`);
+      } catch (error) {
+        lastError = error;
+      }
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+  /** GET that treats 204 as "nothing" (long-poll idle) instead of an error. */
+  async getOrNull(path5) {
+    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
+      headers: {
+        Authorization: `Bearer ${await this.token()}`,
+        Accept: "application/json",
+        "User-Agent": "peeps-action/0.1",
+        ...runnerHeaders()
+      },
+      signal: AbortSignal.timeout(4e4)
+    });
+    if (response.status === 204) return null;
+    const text = await response.text();
+    if (!response.ok) {
+      throw new PeepsHttpError(path5, response.status, text);
+    }
+    return JSON.parse(text);
+  }
+  async get(path5, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
+      headers: {
+        Authorization: `Bearer ${await this.token()}`,
+        Accept: "application/json",
+        "User-Agent": "peeps-action/0.1",
+        ...runnerHeaders()
+      },
+      ...signal ? { signal } : {}
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new PeepsHttpError(path5, response.status, text);
+    }
+    return JSON.parse(text);
+  }
+  async post(path5, body, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${await this.token()}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "User-Agent": "peeps-action/0.1",
+        ...runnerHeaders()
+      },
+      body: JSON.stringify(body),
+      ...signal ? { signal } : {}
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new PeepsHttpError(path5, response.status, text);
+    }
+    return text ? JSON.parse(text) : {};
+  }
+};
+
+// src/delivery.ts
 var UNDELIVERED_DIR = "undelivered";
 var TRIES = 3;
 var REQUEST_TIMEOUT_MS = 1e4;
@@ -65,6 +252,10 @@ function describeError(error) {
 }
 function isRetryableStatus(status) {
   return status >= 500 || status === 408 || status === 429;
+}
+function isTransient(error) {
+  if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
+  return error instanceof TypeError && error.cause !== void 0 || error?.name === "TimeoutError";
 }
 async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
   const response = await fetch(`${peepsUrl}/api/v1/runs/${batch.runId}/events`, {
@@ -575,186 +766,55 @@ function takeFootprint(attempt, use, origins, log = console.log) {
 
 // src/inventory.ts
 var import_node_child_process = require("node:child_process");
-var import_node_crypto = require("node:crypto");
+var import_node_crypto2 = require("node:crypto");
 var import_node_util = require("node:util");
-var execFileAsync = (0, import_node_util.promisify)(import_node_child_process.execFile);
-function gitBlobSha(content) {
-  return (0, import_node_crypto.createHash)("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+
+// src/setup-calls.ts
+var import_node_crypto = require("node:crypto");
+var SETUP_BUDGET_MS = 6e4;
+var MAX_WAIT_MS = 5e3;
+var spent = /* @__PURE__ */ new WeakMap();
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+    if (signal?.aborted) done();
+  });
+}
+async function setupCall(peeps, path5, body, options = {}) {
+  const { budgetMs = SETUP_BUDGET_MS, signal, onRetry } = options;
+  for (let tries = 1; ; tries++) {
+    const started = Date.now();
+    try {
+      return await peeps.post(path5, body, signal);
+    } catch (error) {
+      const wait = Math.min(MAX_WAIT_MS, 1e3 * 2 ** (tries - 1));
+      const total = (spent.get(peeps) ?? 0) + (Date.now() - started) + wait;
+      spent.set(peeps, total);
+      if (signal?.aborted || !isTransient(error) || total >= budgetMs) throw error;
+      console.log(`[peeps] Peeps did not answer ${path5}, trying again: ${describeError(error)}`);
+      await sleep(wait, signal);
+      signal?.throwIfAborted();
+      onRetry?.();
+    }
+  }
+}
+var announceIdentity = () => ({ announceId: (0, import_node_crypto.randomUUID)() });
+function announceRun(peeps, body, options) {
+  if (typeof body.announceId !== "string") throw new Error("An announce needs its id: Peeps would make a batch of each try");
+  return setupCall(peeps, "/api/v1/ci/batches", body, options);
 }
 
-// src/peeps.ts
-var PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
-function expiryOf(token) {
-  const parts = token.split(".");
-  if (parts.length !== 3) return Number.MAX_SAFE_INTEGER;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-    return typeof payload.exp === "number" ? payload.exp * 1e3 : Number.MAX_SAFE_INTEGER;
-  } catch {
-    return Number.MAX_SAFE_INTEGER;
-  }
+// src/inventory.ts
+var execFileAsync = (0, import_node_util.promisify)(import_node_child_process.execFile);
+function gitBlobSha(content) {
+  return (0, import_node_crypto2.createHash)("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
 }
-function runnerHeaders(env = process.env) {
-  const headers = {};
-  const name = env.RUNNER_NAME?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 64);
-  const hosting = env.RUNNER_ENVIRONMENT?.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 32);
-  if (name) headers["X-Peeps-Runner-Name"] = name;
-  if (hosting) headers["X-Peeps-Runner-Environment"] = hosting;
-  return headers;
-}
-var PeepsHttpError = class extends Error {
-  constructor(path5, status, body) {
-    super(`Peeps ${path5} \u2192 ${status}: ${body.slice(0, 500)}`);
-    this.path = path5;
-    this.status = status;
-    this.body = body;
-    this.name = "PeepsHttpError";
-  }
-  /** The `error` code of a JSON body, e.g. `batch_closed`; null otherwise. */
-  get code() {
-    try {
-      const parsed = JSON.parse(this.body);
-      return typeof parsed.error === "string" ? parsed.error : null;
-    } catch {
-      return null;
-    }
-  }
-};
-var PeepsClient = class {
-  constructor(env) {
-    this.env = env;
-  }
-  tokenPromise = null;
-  tokenExpiresAt = 0;
-  /**
-   * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
-   * about ten minutes and can be re-requested for as long as the job runs, so
-   * an agent session lasting longer than that re-mints transparently.
-   */
-  async token() {
-    if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 6e4) return this.tokenPromise;
-    this.tokenPromise = this.mintToken().then((token) => {
-      this.tokenExpiresAt = expiryOf(token);
-      return token;
-    });
-    return this.tokenPromise;
-  }
-  async mintToken() {
-    if (this.env.idToken) return this.env.idToken;
-    if (this.env.oidc) {
-      const url = new URL(this.env.oidc.requestUrl);
-      url.searchParams.set("audience", PEEPS_OIDC_AUDIENCE);
-      for (let attempt = 1; ; attempt++) {
-        const response = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${this.env.oidc.requestToken}`,
-            Accept: "application/json"
-          }
-        });
-        if (response.ok) {
-          const data = await response.json();
-          if (!data.value) throw new Error("GitHub returned no OIDC token value");
-          return data.value;
-        }
-        if (response.status < 500 || attempt >= 5) {
-          throw new Error(
-            `Could not obtain a GitHub OIDC token (${response.status}). Does the job have \`permissions: id-token: write\`?`
-          );
-        }
-        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/5)`);
-        await new Promise((r) => setTimeout(r, 2e3 * attempt));
-      }
-    }
-    const apiKey = process.env.PEEPS_API_KEY;
-    if (apiKey) return apiKey;
-    throw new Error(
-      this.env.platform === "gitlab" ? "No credentials: give the Peeps job `id_tokens: { PEEPS_ID_TOKEN: { aud: https://peepsai.com } }`, or set PEEPS_API_KEY." : "No credentials: run inside GitHub Actions with `id-token: write`, or set PEEPS_API_KEY."
-    );
-  }
-  /** Raw upload (artifacts). Retries transient failures a couple of times. */
-  async postBytes(path5, bytes) {
-    let lastError;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const response = await fetch(`${this.env.peepsUrl}${path5}`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${await this.token()}`,
-            "Content-Type": "application/octet-stream",
-            "Content-Length": String(bytes.byteLength),
-            "User-Agent": "peeps-action/0.1",
-            ...runnerHeaders()
-          },
-          body: new Uint8Array(bytes),
-          signal: AbortSignal.timeout(12e4)
-        });
-        if (response.ok) return;
-        const text = await response.text();
-        if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          throw new Error(`Peeps ${path5} \u2192 ${response.status}: ${text.slice(0, 300)}`);
-        }
-        lastError = new Error(`Peeps ${path5} \u2192 ${response.status}`);
-      } catch (error) {
-        lastError = error;
-      }
-      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-    }
-    throw lastError instanceof Error ? lastError : new Error(String(lastError));
-  }
-  /** GET that treats 204 as "nothing" (long-poll idle) instead of an error. */
-  async getOrNull(path5) {
-    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
-      headers: {
-        Authorization: `Bearer ${await this.token()}`,
-        Accept: "application/json",
-        "User-Agent": "peeps-action/0.1",
-        ...runnerHeaders()
-      },
-      signal: AbortSignal.timeout(4e4)
-    });
-    if (response.status === 204) return null;
-    const text = await response.text();
-    if (!response.ok) {
-      throw new PeepsHttpError(path5, response.status, text);
-    }
-    return JSON.parse(text);
-  }
-  async get(path5, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
-      headers: {
-        Authorization: `Bearer ${await this.token()}`,
-        Accept: "application/json",
-        "User-Agent": "peeps-action/0.1",
-        ...runnerHeaders()
-      },
-      ...signal ? { signal } : {}
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new PeepsHttpError(path5, response.status, text);
-    }
-    return JSON.parse(text);
-  }
-  async post(path5, body, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path5}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${await this.token()}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "User-Agent": "peeps-action/0.1",
-        ...runnerHeaders()
-      },
-      body: JSON.stringify(body),
-      ...signal ? { signal } : {}
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new PeepsHttpError(path5, response.status, text);
-    }
-    return text ? JSON.parse(text) : {};
-  }
-};
 
 // src/three-sets.ts
 var THREE_SETS_LIMITS = {
@@ -844,6 +904,7 @@ function physicalOf(footprint, result, repeated, hidden) {
 }
 var ATTACH_PLAN_DEADLINE_MS = 6e4;
 var ATTACH_FLUSH_DEADLINE_MS = 6e4;
+var ATTACH_ANNOUNCE_BUDGET_MS = 15e3;
 function attachDeadline(fallback) {
   const override = Number(process.env.PEEPS_ATTACH_DEADLINE_MS);
   return Number.isFinite(override) && override > 0 ? override : fallback;
@@ -898,14 +959,16 @@ var PeepsCiReporter = class {
       try {
         this.reportDir = htmlReportDir(config);
         this.buffered = [];
+        const planning = new AbortController();
         this.planned = Promise.race([
-          this.planAttachedRun(config, suite),
+          this.planAttachedRun(config, suite, planning.signal),
           deadline(attachDeadline(ATTACH_PLAN_DEADLINE_MS), "planning the run with Peeps")
         ]).then(
           () => this.replayBuffered(),
           (error) => {
             this.gaveUp = true;
             this.buffered = null;
+            planning.abort();
             console.log(`[peeps] attach: could not plan this run with Peeps; it runs unreported: ${describeError(error)}`);
           }
         );
@@ -942,7 +1005,7 @@ var PeepsCiReporter = class {
       console.log(`[peeps] attach: ${String(error)}`);
     }
   }
-  async planAttachedRun(config, suite) {
+  async planAttachedRun(config, suite, signal) {
     const env = readRunnerEnv(process.env);
     if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
     let workspace = env.workspace;
@@ -963,13 +1026,11 @@ var PeepsCiReporter = class {
       });
     }
     const peeps = new PeepsClient(env);
-    const response = await peeps.post("/api/v1/ci/batches", {
-      sha: env.sha,
-      jobUrl: env.runUrl,
-      baseUrl: process.env.BASE_URL ?? null,
-      tests: unique,
-      files
-    });
+    const response = await announceRun(
+      peeps,
+      { sha: env.sha, jobUrl: env.runUrl, baseUrl: process.env.BASE_URL ?? null, tests: unique, files, ...announceIdentity() },
+      { budgetMs: ATTACH_ANNOUNCE_BUDGET_MS, signal }
+    );
     if (this.gaveUp) return;
     this.plan = { peepsUrl: env.peepsUrl, rootDir, runs: response.batches.flatMap((b) => b.runs) };
     this.delivery = new EventDelivery(env.peepsUrl, import_node_path4.default.join(this.attachDir, UNDELIVERED_DIR));
@@ -1037,7 +1098,7 @@ var PeepsCiReporter = class {
       // Which recording invocation ran it: a setup project's test runs in every one (Fable B1).
       ...invocationIndex() !== null ? { invocation: invocationIndex() } : {}
     };
-    const name = `att-${(0, import_node_crypto2.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
+    const name = `att-${(0, import_node_crypto3.createHash)("sha256").update(test.id).digest("hex").slice(0, 16)}-${result.retry}-${process.pid}.json`;
     try {
       (0, import_node_fs4.writeFileSync)(import_node_path4.default.join(this.plan.evidence.dir, name), JSON.stringify(record), { mode: 384, flag: "wx" });
     } catch (error) {
