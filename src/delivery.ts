@@ -1,8 +1,9 @@
 /**
  * Sending a test's events to Peeps, shared by the Playwright and WebdriverIO reporters.
  *
- * A request gets three tries over about three seconds: a reporter runs inside the customer's
- * tests and must not hold them. What still can't be sent is kept in a file (`EventDelivery.keep`),
+ * A request gets three tries, 1 s and 2 s apart: about three seconds when the network refuses it at
+ * once, up to 33 when no answer comes (`REQUEST_TIMEOUT_MS` a try). A reporter runs inside the
+ * customer's tests and must not hold them. What still can't be sent is kept in a file (`EventDelivery.keep`),
  * and the job's last step sends it again before it closes the batch (`closing.ts`). A run Peeps
  * has no result for when its batch closes reads as failed, so dropping events here would turn a
  * few seconds without network into failures of tests that passed.
