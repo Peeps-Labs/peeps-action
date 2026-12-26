@@ -89,12 +89,25 @@ var EventDelivery = class {
   }
   /** Sent and not yet answered for: neither delivered, refused nor kept. */
   inFlight = /* @__PURE__ */ new Set();
+  /** Each run's latest request. Its next one waits for it: a `run_end` that overtook its `test_end` would settle the run without it. */
+  latest = /* @__PURE__ */ new Map();
+  /** Runs with kept events. Their later ones are kept behind them, for the same reason. */
+  keptRuns = /* @__PURE__ */ new Set();
   get idle() {
     return this.inFlight.size === 0;
   }
   /** Never rejects: a result that can't be sent is kept, or said to be lost. */
-  async send(batch) {
+  send(batch) {
     this.inFlight.add(batch);
+    const sending = (this.latest.get(batch.runId) ?? Promise.resolve()).then(() => this.deliver(batch));
+    this.latest.set(batch.runId, sending);
+    return sending;
+  }
+  async deliver(batch) {
+    if (this.keptRuns.has(batch.runId) && this.inFlight.has(batch)) {
+      this.keep(batch, "earlier events of this run are waiting");
+      return;
+    }
     let failure;
     for (let attempt = 1; attempt <= TRIES && this.inFlight.has(batch); attempt++) {
       try {
@@ -119,6 +132,7 @@ var EventDelivery = class {
       const { runId, credential, events } = batch;
       (0, import_node_fs.appendFileSync)(import_node_path.default.join(this.undeliveredDir, `events-${process.pid}.jsonl`), `${JSON.stringify({ runId, credential, events })}
 `, { mode: 384 });
+      this.keptRuns.add(runId);
       console.log(`[peeps] events for ${batch.runId} not delivered yet, sending them again when the run is over: ${why}`);
     } catch (error) {
       console.log(`[peeps] events for ${batch.runId} failed: ${why}; not kept: ${String(error)}`);

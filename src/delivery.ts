@@ -63,6 +63,10 @@ export async function postEvents(peepsUrl: string, batch: EventBatch, timeoutMs 
 export class EventDelivery {
   /** Sent and not yet answered for: neither delivered, refused nor kept. */
   private readonly inFlight = new Set<EventBatch>();
+  /** Each run's latest request. Its next one waits for it: a `run_end` that overtook its `test_end` would settle the run without it. */
+  private readonly latest = new Map<string, Promise<void>>();
+  /** Runs with kept events. Their later ones are kept behind them, for the same reason. */
+  private readonly keptRuns = new Set<string>();
 
   constructor(
     private readonly peepsUrl: string,
@@ -75,8 +79,18 @@ export class EventDelivery {
   }
 
   /** Never rejects: a result that can't be sent is kept, or said to be lost. */
-  async send(batch: EventBatch): Promise<void> {
+  send(batch: EventBatch): Promise<void> {
     this.inFlight.add(batch);
+    const sending = (this.latest.get(batch.runId) ?? Promise.resolve()).then(() => this.deliver(batch));
+    this.latest.set(batch.runId, sending);
+    return sending;
+  }
+
+  private async deliver(batch: EventBatch): Promise<void> {
+    if (this.keptRuns.has(batch.runId) && this.inFlight.has(batch)) {
+      this.keep(batch, "earlier events of this run are waiting");
+      return;
+    }
     let failure: unknown;
     for (let attempt = 1; attempt <= TRIES && this.inFlight.has(batch); attempt++) {
       try {
@@ -104,6 +118,7 @@ export class EventDelivery {
       const { runId, credential, events } = batch;
       // 0600: the line carries the run's credential, as the plan file does.
       appendFileSync(path.join(this.undeliveredDir, `events-${process.pid}.jsonl`), `${JSON.stringify({ runId, credential, events })}\n`, { mode: 0o600 });
+      this.keptRuns.add(runId);
       console.log(`[peeps] events for ${batch.runId} not delivered yet, sending them again when the run is over: ${why}`);
     } catch (error) {
       console.log(`[peeps] events for ${batch.runId} failed: ${why}; not kept: ${String(error)}`);

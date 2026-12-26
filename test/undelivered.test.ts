@@ -107,6 +107,30 @@ test("events in flight when the process must end are kept once", async (t) => {
   assert.equal(readFileSync(path.join(dir, name!), "utf8").trimEnd().split("\n").length, 1);
 });
 
+test("once a run's events are kept, its later ones wait behind them: a run_end never overtakes its test_end", async (t) => {
+  logged(t);
+  const peeps = await network(t);
+  const dir = path.join(scratch(t), "undelivered");
+  peeps.down();
+  const delivery = new EventDelivery(peeps.url, dir);
+  await delivery.send(batch("r-1", 1, "test_end"));
+  peeps.up();
+  await Promise.all([delivery.send(batch("r-1", 2, "run_end")), delivery.send(batch("r-2", 3, "run_end"))]);
+  assert.equal(delivery.idle, true);
+  // The network is back: another run is delivered, this one waits for the end of the job.
+  assert.deepEqual(peeps.posts.map((p) => p.runId), ["r-2"]);
+  await new Closing(new PeepsClient(envFor(dir, peeps.url)), { peepsUrl: peeps.url, dir }).complete("b-1", {});
+  assert.deepEqual(peeps.posts.filter((p) => p.runId === "r-1").flatMap((p) => p.events.map((e) => e.type)), ["test_end", "run_end"]);
+});
+
+test("a run's requests are sent one at a time, in order, through a retry", async (t) => {
+  logged(t);
+  const peeps = await network(t, { outageMs: 500 });
+  const delivery = new EventDelivery(peeps.url, path.join(scratch(t), "undelivered"));
+  await Promise.all([delivery.send(batch("r-1", 1, "test_end")), new Promise((r) => setTimeout(r, 600)).then(() => delivery.send(batch("r-1", 2, "run_end")))]);
+  assert.deepEqual(peeps.posts.flatMap((p) => p.events.map((e) => e.type)), ["test_end", "run_end"]);
+});
+
 test("events Peeps refuses for good are neither tried again nor kept", async (t) => {
   const lines = logged(t);
   let requests = 0;
