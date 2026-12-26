@@ -818,8 +818,8 @@ access token Peeps was given (Maintainer).
   over, before the batch closes, and closing the batch is tried again too. This
   covers Playwright, WebdriverIO and pytest, and attach mode.
   A job whose results all arrived waits for nothing. One that still can't reach
-  Peeps when its tests are over waits about a minute, then ends with the exit
-  status its tests gave it.
+  Peeps when its tests are over waits one to two minutes, then ends with the
+  exit status its tests gave it.
 - A network error in the log now says what caused it, for example
   `fetch failed (ECONNRESET: read ECONNRESET)`.
 

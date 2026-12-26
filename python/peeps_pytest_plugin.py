@@ -771,9 +771,11 @@ class _Streamer:
         # `retry`. Counted across logfinish calls, because
         # pytest-rerunfailures 16 gives every attempt its own.
         self.attempts_ended: Dict[str, int] = {}
-        # What the delivery thread is sending, until it is answered or kept.
-        self.sending: Optional[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = None
-        self.sending_lock = threading.Lock()
+        # Every batch handed to the delivery thread and not yet answered or
+        # kept, in order. Once `gave_up`, the session's end has kept them all.
+        self.undelivered: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+        self.gave_up = False
+        self.delivery_lock = threading.Lock()
         # One delivery thread, in order; drained at session finish.
         self.outbox: "queue.Queue[Any]" = queue.Queue()
         threading.Thread(
@@ -895,13 +897,10 @@ class _Streamer:
             time.sleep(0.1)
         if self.outbox.unfinished_tasks:
             why = f"no answer after {DELIVERY_DRAIN_SECONDS}s"
-            self._keep_sending(why)
-            while True:
-                try:
-                    entry, events = self.outbox.get_nowait()
-                except queue.Empty:
-                    break
-                self._keep(entry, events, why)
+            with self.delivery_lock:
+                self.gave_up = True
+                for entry, events in self.undelivered:
+                    self._keep(entry, events, why)
         if self.results_out:
             _write_json(
                 self.results_out,
@@ -924,29 +923,25 @@ class _Streamer:
         if not events:
             return
         self.queues[run_id] = []
+        with self.delivery_lock:
+            self.undelivered.append((entry, events))
         self.outbox.put((entry, events))
 
     def _deliver_forever(self) -> None:
         while True:
             entry, events = self.outbox.get()
-            with self.sending_lock:
-                self.sending = (entry, events)
             try:
+                if self.gave_up:
+                    continue
                 failure = self._post(entry, events)
-                if failure is not None:
-                    self._keep_sending(failure)
+                with self.delivery_lock:
+                    if self.gave_up:
+                        continue
+                    if failure is not None:
+                        self._keep(entry, events, failure)
+                    self.undelivered.pop(0)
             finally:
-                with self.sending_lock:
-                    self.sending = None
                 self.outbox.task_done()
-
-    def _keep_sending(self, why: str) -> None:
-        """Keep what is being sent, once: the session's end and the delivery
-        thread can both give up on it."""
-        with self.sending_lock:
-            if self.sending is not None:
-                self._keep(*self.sending, why)
-            self.sending = None
 
     def _keep(self, entry: Dict[str, Any], events: List[Dict[str, Any]], why: str) -> None:
         run_id = entry["runId"]

@@ -123,6 +123,19 @@ test("once a run's events are kept, its later ones wait behind them: a run_end n
   assert.deepEqual(peeps.posts.filter((p) => p.runId === "r-1").flatMap((p) => p.events.map((e) => e.type)), ["test_end", "run_end"]);
 });
 
+test("a run's kept events hold back its later ones from another process too (a WebdriverIO retry's new worker)", async (t) => {
+  logged(t);
+  const peeps = await network(t);
+  const dir = path.join(scratch(t), "undelivered");
+  peeps.down();
+  await new EventDelivery(peeps.url, dir).send(batch("r-1", 1, "test_end"));
+  peeps.up();
+  await new EventDelivery(peeps.url, dir).send(batch("r-1", 2, "test_end", "run_end"));
+  assert.equal(peeps.posts.length, 0);
+  await new Closing(new PeepsClient(envFor(dir, peeps.url)), { peepsUrl: peeps.url, dir }).complete("b-1", {});
+  assert.deepEqual(peeps.posts.map((p) => p.events[0]!.timestamp), [1, 2]);
+});
+
 test("a run's requests are sent one at a time, in order, through a retry", async (t) => {
   logged(t);
   const peeps = await network(t, { outageMs: 500 });
@@ -191,6 +204,30 @@ test("closing a batch waits out an outage, and gives up at once on a refusal", a
   assert.deepEqual(seen, [0, 503, 200]);
   await assert.rejects(closing.complete("b-1", {}), /404/);
   assert.equal(seen.length, 4);
+});
+
+test("a request to close a batch that never gets an answer is given up on and tried again", async (t) => {
+  logged(t);
+  let tries = 0;
+  t.mock.method(globalThis, "fetch", (_url: string, init: RequestInit) => {
+    if (++tries > 1) return Promise.resolve(new Response("{}"));
+    return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+  });
+  // Nothing else is pending while the request hangs: keep the process up.
+  const up = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(up));
+  await new Closing(new PeepsClient(envFor("/w", "http://127.0.0.1:9")), null, 5_000, 200).complete("b-1", {});
+  assert.equal(tries, 2);
+});
+
+test("an error that is not the network's is not tried again", async (t) => {
+  let tries = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    tries++;
+    throw new TypeError("Invalid URL");
+  });
+  await assert.rejects(new Closing(new PeepsClient(envFor("/w", "http://127.0.0.1:9"))).complete("b-1", {}), /Invalid URL/);
+  assert.equal(tries, 1);
 });
 
 test("a network error is logged with its cause", () => {
@@ -290,4 +327,34 @@ test("pytest: every result reaches Peeps when the network drops during the run",
   });
   assert.equal(process.exitCode, undefined);
   assertAllOnce(peeps, ids.map((id) => `r-${id}`));
+});
+
+test("pytest: what is still waiting when the session gives up is kept, whatever the delivery thread is doing", { skip: !python && "no pytest" }, (t) => {
+  const root = scratch(t);
+  const plan = path.join(root, "plan.json");
+  const dir = path.join(root, "undelivered");
+  const ids = ["r-1", "r-2", "r-3", "r-4"];
+  writeFileSync(plan, JSON.stringify({ peepsUrl: "http://127.0.0.1:9", undeliveredDir: dir, runs: Object.fromEntries(ids.map((runId) => [runId, { runId, credential: { exp: 1, sig: "s" } }])) }));
+  // The first request ends just as the session starts keeping; any later one never gets an answer.
+  writeFileSync(path.join(root, "drain.py"), `
+import sys, threading, time
+import peeps_pytest_plugin as plugin
+plugin.DELIVERY_DRAIN_SECONDS = 0.3
+giving_up, never = threading.Event(), threading.Event()
+def post(self, entry, events):
+    (giving_up if entry["runId"] == "r-1" else never).wait()
+real_keep = plugin._Streamer._keep
+def keep(self, *args):
+    giving_up.set()
+    time.sleep(0.2)
+    real_keep(self, *args)
+plugin._Streamer._post, plugin._Streamer._keep = post, keep
+streamer = plugin._Streamer(sys.argv[1], None)
+for run_id in streamer.runs:
+    streamer._enqueue(run_id, {"type": "run_end", "timestamp": 1})
+streamer.pytest_sessionfinish(None)
+`);
+  execFileSync(python!, [path.join(root, "drain.py"), plan], { env: { ...process.env, PYTHONPATH: path.resolve(__dirname, "../python") } });
+  const kept = readdirSync(dir).flatMap((name) => readFileSync(path.join(dir, name), "utf8").trimEnd().split("\n")).map((line) => (JSON.parse(line) as EventBatch).runId);
+  assert.deepEqual(kept.sort(), ids);
 });

@@ -485,7 +485,7 @@ var PeepsClient = class {
     }
     return JSON.parse(text2);
   }
-  async post(path27, body) {
+  async post(path27, body, signal) {
     const response = await fetch(`${this.env.peepsUrl}${path27}`, {
       method: "POST",
       headers: {
@@ -495,7 +495,8 @@ var PeepsClient = class {
         "User-Agent": "peeps-action/0.1",
         ...runnerHeaders()
       },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      ...signal ? { signal } : {}
     });
     const text2 = await response.text();
     if (!response.ok) {
@@ -712,11 +713,12 @@ async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
 var CLOSING_BUDGET_MS = 6e4;
 var PARALLEL_RUNS = 8;
 var MAX_WAIT_MS = 5e3;
+var COMPLETE_TIMEOUT_MS = 3e4;
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var waitAfter = (tries) => Math.min(MAX_WAIT_MS, 1e3 * 2 ** (tries - 1));
 function isTransient(error) {
   if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
-  return error instanceof TypeError || error?.name === "TimeoutError";
+  return error instanceof TypeError && error.cause !== void 0 || error?.name === "TimeoutError";
 }
 async function readUndelivered(dir) {
   const names = await (0, import_promises4.readdir)(dir).catch(() => []);
@@ -735,9 +737,10 @@ async function readUndelivered(dir) {
   return [...runs.values()].map((batches) => batches.sort((a, b) => startOf(a) - startOf(b)));
 }
 var Closing = class {
-  constructor(peeps, kept = null, budgetMs = CLOSING_BUDGET_MS) {
+  constructor(peeps, kept = null, budgetMs = CLOSING_BUDGET_MS, completeTimeoutMs = COMPLETE_TIMEOUT_MS) {
     this.peeps = peeps;
     this.kept = kept;
+    this.completeTimeoutMs = completeTimeoutMs;
     this.leftMs = budgetMs;
   }
   leftMs;
@@ -751,7 +754,7 @@ var Closing = class {
     for (let tries = 1; ; tries++) {
       const started = Date.now();
       try {
-        await this.peeps.post(`/api/v1/ci/batches/${batchId}/complete`, body);
+        await this.peeps.post(`/api/v1/ci/batches/${batchId}/complete`, body, AbortSignal.timeout(this.completeTimeoutMs));
         return;
       } catch (error) {
         const wait = waitAfter(tries);

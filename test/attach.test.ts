@@ -220,14 +220,15 @@ for (const behaviour of ["unreachable", "error", "hang"] as const) {
 }
 
 test("results the network dropped during the customer's step reach Peeps from attach-finish, before the batch closes", async (t) => {
-  // Before the reporter's third try, so what is still in flight is kept too.
-  const job = await attachedJob(t, "drop-events", { PEEPS_ATTACH_DEADLINE_MS: "2000" });
+  const job = await attachedJob(t, "drop-events");
   assertUnchanged(job);
   assert.ok(job.peeps.network.dropped > 0);
   const ended = events(job.peeps.requests).filter((v) => v.type === "test_end");
   assert.deepEqual(ended.map((v) => `${v.testName} ${v.status}`).sort(), ["checkout works passed", "refund fails failed"], job.attached.output + job.finish.output);
   const order = job.peeps.requests.map((v) => v.pathname);
-  assert.ok(!order.slice(order.indexOf("/api/v1/ci/batches/batch/complete")).some((v) => v.endsWith("/events")));
+  const closed = order.indexOf("/api/v1/ci/batches/batch/complete");
+  assert.ok(closed > 0, order.join(" "));
+  assert.ok(!order.slice(closed).some((v) => v.endsWith("/events")));
 });
 
 test("an attach step never fails the job, even on an environment it cannot read", async (t) => {

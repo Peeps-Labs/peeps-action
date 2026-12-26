@@ -186,7 +186,7 @@ export class PeepsClient {
     return JSON.parse(text) as T;
   }
 
-  async post<T>(path: string, body: unknown): Promise<T> {
+  async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`${this.env.peepsUrl}${path}`, {
       method: "POST",
       headers: {
@@ -197,6 +197,7 @@ export class PeepsClient {
         ...runnerHeaders(),
       },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     });
     const text = await response.text();
     if (!response.ok) {

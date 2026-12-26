@@ -14,14 +14,16 @@ export const CLOSING_BUDGET_MS = 60_000;
 /** Runs sent again at once. */
 const PARALLEL_RUNS = 8;
 const MAX_WAIT_MS = 5_000;
+/** One try at closing a batch: a connection that died without a word never answers. Closing twice is safe. */
+const COMPLETE_TIMEOUT_MS = 30_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const waitAfter = (tries: number) => Math.min(MAX_WAIT_MS, 1000 * 2 ** (tries - 1));
 
-/** The network failed (undici throws a TypeError) or Peeps gave an answer that may change. Anything else is final. */
+/** The network failed (undici's TypeError has a cause, a bug's has none) or Peeps gave an answer that may change. Anything else is final. */
 function isTransient(error: unknown): boolean {
   if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
-  return error instanceof TypeError || (error as { name?: unknown } | null)?.name === "TimeoutError";
+  return (error instanceof TypeError && error.cause !== undefined) || (error as { name?: unknown } | null)?.name === "TimeoutError";
 }
 
 /** The kept requests by run, each run's in the order they happened: its `run_end` settles it from what came before. */
@@ -52,6 +54,7 @@ export class Closing {
     private readonly peeps: PeepsClient,
     private readonly kept: { peepsUrl: string; dir: string } | null = null,
     budgetMs = CLOSING_BUDGET_MS,
+    private readonly completeTimeoutMs = COMPLETE_TIMEOUT_MS,
   ) {
     this.leftMs = budgetMs;
   }
@@ -64,7 +67,7 @@ export class Closing {
     for (let tries = 1; ; tries++) {
       const started = Date.now();
       try {
-        await this.peeps.post(`/api/v1/ci/batches/${batchId}/complete`, body);
+        await this.peeps.post(`/api/v1/ci/batches/${batchId}/complete`, body, AbortSignal.timeout(this.completeTimeoutMs));
         return;
       } catch (error) {
         const wait = waitAfter(tries);

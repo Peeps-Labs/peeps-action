@@ -7,7 +7,7 @@
  * has no result for when its batch closes reads as failed, so dropping events here would turn a
  * few seconds without network into failures of tests that passed.
  */
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export interface RunCredential {
@@ -65,8 +65,6 @@ export class EventDelivery {
   private readonly inFlight = new Set<EventBatch>();
   /** Each run's latest request. Its next one waits for it: a `run_end` that overtook its `test_end` would settle the run without it. */
   private readonly latest = new Map<string, Promise<void>>();
-  /** Runs with kept events. Their later ones are kept behind them, for the same reason. */
-  private readonly keptRuns = new Set<string>();
 
   constructor(
     private readonly peepsUrl: string,
@@ -87,7 +85,8 @@ export class EventDelivery {
   }
 
   private async deliver(batch: EventBatch): Promise<void> {
-    if (this.keptRuns.has(batch.runId) && this.inFlight.has(batch)) {
+    const marker = this.keptMarker(batch.runId);
+    if (marker && existsSync(marker) && this.inFlight.has(batch)) {
       this.keep(batch, "earlier events of this run are waiting");
       return;
     }
@@ -110,6 +109,14 @@ export class EventDelivery {
     for (const batch of [...this.inFlight]) this.keep(batch, why);
   }
 
+  /**
+   * Exists once a run has kept events: its later ones are kept behind them. A file, because
+   * WebdriverIO runs a spec file's retry in a new process.
+   */
+  private keptMarker(runId: string): string | undefined {
+    return this.undeliveredDir && path.join(this.undeliveredDir, `kept-${runId}`);
+  }
+
   private keep(batch: EventBatch, why: string): void {
     // Synchronous, so nothing is half written when the process exits.
     try {
@@ -118,7 +125,7 @@ export class EventDelivery {
       const { runId, credential, events } = batch;
       // 0600: the line carries the run's credential, as the plan file does.
       appendFileSync(path.join(this.undeliveredDir, `events-${process.pid}.jsonl`), `${JSON.stringify({ runId, credential, events })}\n`, { mode: 0o600 });
-      this.keptRuns.add(runId);
+      writeFileSync(this.keptMarker(runId)!, "", { mode: 0o600 });
       console.log(`[peeps] events for ${batch.runId} not delivered yet, sending them again when the run is over: ${why}`);
     } catch (error) {
       console.log(`[peeps] events for ${batch.runId} failed: ${why}; not kept: ${String(error)}`);

@@ -91,8 +91,6 @@ var EventDelivery = class {
   inFlight = /* @__PURE__ */ new Set();
   /** Each run's latest request. Its next one waits for it: a `run_end` that overtook its `test_end` would settle the run without it. */
   latest = /* @__PURE__ */ new Map();
-  /** Runs with kept events. Their later ones are kept behind them, for the same reason. */
-  keptRuns = /* @__PURE__ */ new Set();
   get idle() {
     return this.inFlight.size === 0;
   }
@@ -104,7 +102,8 @@ var EventDelivery = class {
     return sending;
   }
   async deliver(batch) {
-    if (this.keptRuns.has(batch.runId) && this.inFlight.has(batch)) {
+    const marker = this.keptMarker(batch.runId);
+    if (marker && (0, import_node_fs.existsSync)(marker) && this.inFlight.has(batch)) {
       this.keep(batch, "earlier events of this run are waiting");
       return;
     }
@@ -125,6 +124,13 @@ var EventDelivery = class {
   keepInFlight(why) {
     for (const batch of [...this.inFlight]) this.keep(batch, why);
   }
+  /**
+   * Exists once a run has kept events: its later ones are kept behind them. A file, because
+   * WebdriverIO runs a spec file's retry in a new process.
+   */
+  keptMarker(runId) {
+    return this.undeliveredDir && import_node_path.default.join(this.undeliveredDir, `kept-${runId}`);
+  }
   keep(batch, why) {
     try {
       if (!this.undeliveredDir) throw new Error("nowhere to keep them");
@@ -132,7 +138,7 @@ var EventDelivery = class {
       const { runId, credential, events } = batch;
       (0, import_node_fs.appendFileSync)(import_node_path.default.join(this.undeliveredDir, `events-${process.pid}.jsonl`), `${JSON.stringify({ runId, credential, events })}
 `, { mode: 384 });
-      this.keptRuns.add(runId);
+      (0, import_node_fs.writeFileSync)(this.keptMarker(runId), "", { mode: 384 });
       console.log(`[peeps] events for ${batch.runId} not delivered yet, sending them again when the run is over: ${why}`);
     } catch (error) {
       console.log(`[peeps] events for ${batch.runId} failed: ${why}; not kept: ${String(error)}`);
@@ -729,7 +735,7 @@ var PeepsClient = class {
     }
     return JSON.parse(text);
   }
-  async post(path5, body) {
+  async post(path5, body, signal) {
     const response = await fetch(`${this.env.peepsUrl}${path5}`, {
       method: "POST",
       headers: {
@@ -739,7 +745,8 @@ var PeepsClient = class {
         "User-Agent": "peeps-action/0.1",
         ...runnerHeaders()
       },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      ...signal ? { signal } : {}
     });
     const text = await response.text();
     if (!response.ok) {
