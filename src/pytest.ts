@@ -28,6 +28,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Closing } from "./closing";
+import { describeError } from "./delivery";
 import type { RunnerEnv } from "./env";
 import { gitBlobSha } from "./inventory";
 import type { PeepsClient } from "./peeps";
@@ -434,7 +436,7 @@ export async function runPytestDispatched(env: RunnerEnv, peeps: PeepsClient): P
   const nodeIds = Object.keys(byNodeId);
   if (nodeIds.length === 0) {
     // Never start pytest without node ids: with none it runs the whole suite.
-    await peeps.post(`/api/v1/ci/batches/${plan.batchId}/complete`, { reportUploaded: false });
+    await new Closing(peeps).complete(plan.batchId, { reportUploaded: false });
     if (plan.runs.length > 0) {
       throw new Error(`none of the ${plan.runs.length} planned test(s) were collected at this commit`);
     }
@@ -493,6 +495,7 @@ export async function executePytestAndReport(
 ): Promise<void> {
   const scratch = await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "peeps-"));
   const planFile = path.join(scratch, "plan.json");
+  const undeliveredDir = path.join(scratch, "undelivered");
   const resultsFile = path.join(scratch, "results.json");
   const outputDir = path.join(scratch, "output");
   // `peeps_artifacts_dir` directories and the files the plugin staged from
@@ -505,7 +508,7 @@ export async function executePytestAndReport(
       { runId: run.runId, credential: run.credential },
     ]),
   );
-  await writeFile(planFile, JSON.stringify({ peepsUrl: env.peepsUrl, runs }), { mode: 0o600 });
+  await writeFile(planFile, JSON.stringify({ peepsUrl: env.peepsUrl, runs, undeliveredDir }), { mode: 0o600 });
 
   // `--rootdir` pinned to what collection found: node ids are relative to it,
   // and explicit node-id arguments under a nested pytest config would
@@ -551,6 +554,7 @@ export async function executePytestAndReport(
     },
   );
 
+  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
   const runIdByOutputDir = await readOutputDirs(resultsFile, input.byNodeId);
   const evidence = await stagedEvidence(path.join(artifactsDir, "upload"), input.byNodeId);
   for (const b of input.batches) {
@@ -572,9 +576,9 @@ export async function executePytestAndReport(
       // (`index.html`) as every run's artifact link. pytest writes no such
       // report, so the link would 404: the artifacts are in the batch's
       // `data/`, named by run, and nothing links them yet.
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false });
+      await closing.complete(b.batchId, { reportUploaded: false });
     } catch (error) {
-      console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
+      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
     }
   }
   console.log(`[peeps] pytest exited with ${code}`);

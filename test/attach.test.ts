@@ -17,8 +17,11 @@ const cli = path.join(modules, "playwright/cli.js");
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
 interface Request { pathname: string; artifact: string | null; bytes: Buffer }
-/** `finish-hang`: plans and takes results, then never answers the report upload. */
-type PeepsBehaviour = "ok" | "error" | "hang" | "finish-hang";
+/**
+ * `finish-hang`: plans and takes results, then never answers the report upload. `drop-events`: the
+ * network drops every result sent during the customer's step, and is back for attach-finish.
+ */
+type PeepsBehaviour = "ok" | "error" | "hang" | "finish-hang" | "drop-events";
 
 /**
  * A customer suite as Kixie's is shaped: a TS config with several reporters of its own, one
@@ -62,8 +65,14 @@ test("refund fails", async ({ page }) => {
 
 async function fakePeeps(t: TestContext, behaviour: PeepsBehaviour) {
   const requests: Request[] = [];
+  const network = { dropped: 0, back: false };
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (behaviour === "drop-events" && !network.back && url.pathname.endsWith("/events")) {
+      network.dropped += 1;
+      req.socket.destroy();
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const bytes = Buffer.concat(chunks);
@@ -90,7 +99,7 @@ async function fakePeeps(t: TestContext, behaviour: PeepsBehaviour) {
     server.closeAllConnections();
     server.close(() => resolve());
   }));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests, network };
 }
 
 /** The job's environment: fake CI only, nothing from this machine's own CI or Peeps setup. */
@@ -143,7 +152,7 @@ async function customerRun(suite: string, env: NodeJS.ProcessEnv, attachConfig?:
 /** attach-start, the customer's step, attach-finish: the three steps of an attached job. */
 async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreachable", extra: NodeJS.ProcessEnv = {}) {
   const f = await fixture(t);
-  const peeps = behaviour === "unreachable" ? { url: "http://127.0.0.1:9", requests: [] } : await fakePeeps(t, behaviour);
+  const peeps = behaviour === "unreachable" ? { url: "http://127.0.0.1:9", requests: [], network: { dropped: 0, back: false } } : await fakePeeps(t, behaviour);
   const env = jobEnv(f.root, peeps.url, { PEEPS_ATTACH_DEADLINE_MS: "3000", ...extra });
 
   const baseline = await customerRun(f.suite, env);
@@ -152,6 +161,7 @@ async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreacha
   const vars = await exported(f.root);
   const stepEnv = { ...env, ...vars };
   const attached = await customerRun(f.suite, stepEnv, vars.PEEPS_ATTACH_CONFIG);
+  peeps.network.back = true;
   const finish = await spawnNode([action], f.root, { ...stepEnv, INPUT_MODE: "attach-finish" });
   return { f, peeps, baseline, start, vars, attached, finish };
 }
@@ -208,6 +218,18 @@ for (const behaviour of ["unreachable", "error", "hang"] as const) {
     assert.ok(!(await readdir(job.f.suite)).some((v) => v.startsWith(".peeps-attach-")));
   });
 }
+
+test("results the network dropped during the customer's step reach Peeps from attach-finish, before the batch closes", async (t) => {
+  const job = await attachedJob(t, "drop-events");
+  assertUnchanged(job);
+  assert.ok(job.peeps.network.dropped > 0);
+  const ended = events(job.peeps.requests).filter((v) => v.type === "test_end");
+  assert.deepEqual(ended.map((v) => `${v.testName} ${v.status}`).sort(), ["checkout works passed", "refund fails failed"], job.attached.output + job.finish.output);
+  const order = job.peeps.requests.map((v) => v.pathname);
+  const closed = order.indexOf("/api/v1/ci/batches/batch/complete");
+  assert.ok(closed > 0, order.join(" "));
+  assert.ok(!order.slice(closed).some((v) => v.endsWith("/events")));
+});
 
 test("an attach step never fails the job, even on an environment it cannot read", async (t) => {
   const f = await fixture(t);

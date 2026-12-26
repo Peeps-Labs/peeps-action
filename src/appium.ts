@@ -35,6 +35,8 @@ import {
   type LocalResultsLine,
   type PeepsWdioOptions,
 } from "./appium-reporter";
+import { Closing } from "./closing";
+import { describeError } from "./delivery";
 import type { RunnerEnv } from "./env";
 import { type PlanEnvironment, planEnvironmentVariables } from "./environment";
 import { gitBlobSha, type PlaywrightList, type PlaywrightSuite } from "./inventory";
@@ -552,7 +554,7 @@ export async function runAppiumDispatched(env: RunnerEnv, peeps: PeepsClient): P
   }
   if (matched.length === 0) {
     // Never start wdio without a selection: with none it runs the whole suite.
-    await peeps.post(`/api/v1/ci/batches/${plan.batchId}/complete`, { reportUploaded: false });
+    await new Closing(peeps).complete(plan.batchId, { reportUploaded: false });
     if (plan.runs.length > 0) {
       throw new Error(`none of the ${plan.runs.length} planned test(s) were collected at this commit`);
     }
@@ -743,7 +745,8 @@ export async function executeAppiumAndReport(
   const planFile = path.join(scratch, "plan.json");
   const artifactsDir = path.join(scratch, "evidence");
   await mkdir(artifactsDir);
-  const plan: AppiumPlanFile = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: input.runs };
+  const undeliveredDir = path.join(scratch, "undelivered");
+  const plan: AppiumPlanFile = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: input.runs, undeliveredDir };
   // Run mode and a narrowed report: the grep matches titles only; the root hook holds it to the planned (file, title path) pairs.
   if (input.selection) plan.onlyPlanned = true;
   if (input.selection?.alsoRun?.length) plan.alsoRun = input.selection.alsoRun;
@@ -786,6 +789,7 @@ export async function executeAppiumAndReport(
     });
   }
 
+  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
   const byRunId = Object.fromEntries(input.runs.map((run) => [run.runId, run]));
   const evidence = await stagedEvidence(path.join(artifactsDir, "upload"), byRunId);
   // The JUnit XML covers the whole run: with several batches (one per Peeps
@@ -803,12 +807,12 @@ export async function executeAppiumAndReport(
     if (junitDir && input.batches.length === 1) await uploadJunit(peeps, b.batchId, junitDir);
     try {
       // No HTML report: the evidence is in the batch's `data/`, named by run.
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, {
+      await closing.complete(b.batchId, {
         reportUploaded: false,
         ...(input.ranFullSuite ? { ranFullSuite: true } : {}),
       });
     } catch (error) {
-      console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
+      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
     }
   }
   console.log(`[peeps] wdio exited with ${code}`);

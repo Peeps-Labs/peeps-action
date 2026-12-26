@@ -15,6 +15,8 @@ import { prepareCaptureConfig } from "./capture-config";
 import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Closing } from "./closing";
+import { describeError } from "./delivery";
 import type { AppInput, RunnerEnv } from "./env";
 import { listTests, specFilePayload, specFilesOf, testFilesOf, type PlaywrightList, type PlaywrightSuite } from "./inventory";
 import {
@@ -408,12 +410,13 @@ export async function verifiedGrep(
 }
 
 export async function completeBatches(peeps: PeepsClient, batches: Array<{ batchId: string }>, executed?: Executed, sets?: unknown[]): Promise<void> {
+  const closing = new Closing(peeps);
   for (const b of batches) {
     try {
       // Nothing ran: the effective plan and the terminals are empty (version 3).
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, { reportUploaded: false, ...(executed ? { executed } : {}), ...(sets ? { effective: [], terminals: [] } : {}) });
+      await closing.complete(b.batchId, { reportUploaded: false, ...(executed ? { executed } : {}), ...(sets ? { effective: [], terminals: [] } : {}) });
     } catch (error) {
-      console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
+      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
     }
   }
 }
@@ -452,6 +455,7 @@ export async function executeAndReport(
   const scratch = await mkdtemp(path.join(process.env.RUNNER_TEMP ?? tmpdir(), "peeps-"));
   const planFile = path.join(scratch, "plan.json");
   const reportDir = path.join(scratch, "report");
+  const undeliveredDir = path.join(scratch, "undelivered");
   // A targeted run on codec 3 with the app given starts the app itself, with the request log only,
   // so each attempt's reset, teardown and leftover work can be checked (PQA-3201 A11).
   const wantsIsolation =
@@ -463,7 +467,7 @@ export async function executeAndReport(
   if (notOwned) console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
   const isolating = notOwned ? null : wantsIsolation;
   const narrowed = input.narrowed === true && !notOwned;
-  const plan: PlanFile = { peepsUrl: env.peepsUrl, rootDir: input.rootDir, runs: input.runs };
+  const plan: PlanFile = { peepsUrl: env.peepsUrl, rootDir: input.rootDir, runs: input.runs, undeliveredDir };
   if (narrowed) plan.narrowed = true;
   if (input.footprints) plan.footprints = { origins: input.footprints.origins, hiddenRequests: input.footprints.hiddenRequests };
   const evidence = input.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? tmpdir()).catch(() => null) : null;
@@ -573,6 +577,7 @@ export async function executeAndReport(
 
   const read = input.sets ? await readSets(setsDir!, invocations).catch(() => ({ effective: null, terminals: null })) : null;
   const completion = input.sets ? completionFields(input.sets, { ...read!, isolation: isolationEntries && boundedIsolation(isolationEntries) }) : null;
+  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
   let reportUploaded = false;
   for (const b of input.batches) {
     try {
@@ -594,9 +599,9 @@ export async function executeAndReport(
         [["isolation"], ["effective", "terminals"]],
       );
       if (fit.dropped.length > 0) console.log(`[peeps] not sending ${fit.dropped.join(", ")} for batch ${b.batchNumber}: past what Peeps takes in one request`);
-      await peeps.post(`/api/v1/ci/batches/${b.batchId}/complete`, fit.body);
+      await closing.complete(b.batchId, fit.body);
     } catch (error) {
-      console.log(`[peeps] could not complete batch ${b.batchId}: ${String(error)}`);
+      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
     }
   }
   console.log(`[peeps] playwright exited with ${exitCode}`);
