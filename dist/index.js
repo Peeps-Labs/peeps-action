@@ -6327,6 +6327,7 @@ async function maskedCopy(dir, shared = [], budgetMs = MASK_BUDGET_MS) {
   const masked = import_node_path23.default.join(scratch, "files");
   let code = null;
   let child;
+  let deadline;
   process.once("exit", () => {
     child?.kill("SIGKILL");
     try {
@@ -6339,12 +6340,14 @@ async function maskedCopy(dir, shared = [], budgetMs = MASK_BUDGET_MS) {
     await (0, import_promises15.writeFile)(spec, JSON.stringify({ headers: [], baseUrls: [], secrets }), { mode: 384 });
     code = await new Promise((resolve) => {
       const env = { ...process.env, NODE_OPTIONS: "" };
-      child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env, timeout: budgetMs, killSignal: "SIGKILL" });
+      child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env });
+      deadline = setTimeout(() => child?.kill("SIGKILL"), budgetMs);
       child.on("error", () => resolve(null));
       child.on("close", resolve);
     });
   } catch {
   }
+  clearTimeout(deadline);
   await (0, import_promises15.rm)(spec, { force: true }).catch(() => {
   });
   if (code !== 0) console.log("::warning::Peeps could not mask the job's secrets in all of the run's files, so some of them are not uploaded.");

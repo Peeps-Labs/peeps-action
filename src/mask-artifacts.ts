@@ -62,6 +62,7 @@ export async function maskedCopy(dir: string, shared: ReadonlyArray<string> = []
   const masked = path.join(scratch, "files");
   let code: number | null = null;
   let child: ChildProcess | undefined;
+  let deadline: NodeJS.Timeout | undefined;
   process.once("exit", () => {
     child?.kill("SIGKILL");
     try {
@@ -76,13 +77,17 @@ export async function maskedCopy(dir: string, shared: ReadonlyArray<string> = []
     code = await new Promise<number | null>((resolve) => {
       // The job's NODE_OPTIONS are for its tests: a loader there could break this.
       const env = { ...process.env, NODE_OPTIONS: "" };
-      child = spawn(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env, timeout: budgetMs, killSignal: "SIGKILL" });
+      child = spawn(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env });
+      // Not spawn's own `timeout`: when the masker can't start, Node leaves that
+      // timer running, and the action would wait it out before it ends.
+      deadline = setTimeout(() => child?.kill("SIGKILL"), budgetMs);
       child.on("error", () => resolve(null));
       child.on("close", resolve);
     });
   } catch {
     // No room for the copy, most likely: said below, like any other failure.
   }
+  clearTimeout(deadline);
   await rm(spec, { force: true }).catch(() => {});
   if (code !== 0) console.log("::warning::Peeps could not mask the job's secrets in all of the run's files, so some of them are not uploaded.");
   return masked;

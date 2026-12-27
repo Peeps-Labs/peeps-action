@@ -76,6 +76,18 @@ test("masking that runs out of time says so and leaves nothing unmasked to uploa
   }
 });
 
+test("a masker that can't start keeps nothing waiting", async (t) => {
+  const { dir } = await report(t);
+  t.mock.method(console, "log", () => {});
+  const { execPath } = process;
+  process.execPath = "/no/such/node";
+  t.after(() => { process.execPath = execPath; });
+  const timers = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+  const before = timers();
+  assert.deepEqual(await readdir(await maskedCopy(dir)).catch(() => []), []);
+  assert.equal(timers(), before, "a timer left running holds the job open until it fires");
+});
+
 test("a temp folder that can't be written to never fails the job", async (t) => {
   const { root, dir } = await report(t);
   process.env.RUNNER_TEMP = path.join(root, "missing");
