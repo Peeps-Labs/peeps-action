@@ -960,6 +960,8 @@ test("a file a test saved is uploaded with the job's password masked", needsPyte
 });
 
 test("a masker that can't start uploads no file, and the job ends as its tests did", needsPytest, async () => {
+  const peeps = await fakePeeps();
+  process.env.PEEPS_API_KEY = "test-key";
   const { execPath, exitCode } = process;
   const peeps = await fakePeeps();
   process.env.PEEPS_API_KEY = "test-key";
