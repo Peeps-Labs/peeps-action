@@ -42,6 +42,7 @@ import { type PlanEnvironment, planEnvironmentVariables } from "./environment";
 import { gitBlobSha, type PlaywrightList, type PlaywrightSuite } from "./inventory";
 import { jsonBytes, jsonFitLength } from "./json-fit";
 import { answeredNarrowed, isNarrowed } from "./narrow";
+import { maskedCopy } from "./mask-artifacts";
 import type { PeepsClient } from "./peeps";
 import { requestPlan } from "./plan";
 import { stagedEvidence, uploadEvidence, WDIO_CONFIG } from "./pytest";
@@ -793,7 +794,7 @@ export async function executeAppiumAndReport(
 
   const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
   const byRunId = Object.fromEntries(input.runs.map((run) => [run.runId, run]));
-  const evidence = await stagedEvidence(path.join(artifactsDir, "upload"), byRunId);
+  const evidence = await stagedEvidence(await maskedCopy(path.join(artifactsDir, "upload"), env.sharedSecrets), byRunId);
   // The JUnit XML covers the whole run: with several batches (one per Peeps
   // project) each file holds other batches' tests and their failure text, so
   // it is uploaded only when the run is one batch.
@@ -806,7 +807,7 @@ export async function executeAppiumAndReport(
       const uploaded = await uploadEvidence(peeps, b.batchId, mine);
       console.log(`[peeps] uploaded ${uploaded} test attachment(s) for batch ${b.batchNumber}`);
     }
-    if (junitDir && input.batches.length === 1) await uploadJunit(peeps, b.batchId, junitDir);
+    if (junitDir && input.batches.length === 1) await uploadJunit(peeps, b.batchId, await maskedCopy(junitDir, env.sharedSecrets));
     try {
       // No HTML report: the evidence is in the batch's `data/`, named by run.
       await closing.complete(b.batchId, {

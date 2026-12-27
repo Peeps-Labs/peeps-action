@@ -62,6 +62,8 @@ export interface RunnerEnv {
    * (`shared-variables.ts`). Null when not asked for.
    */
   sharedVariablesFrom?: { environment: string; project: string | null } | null;
+  /** The passwords and API keys among the variables Peeps sent this job, to mask in its report. */
+  sharedSecrets?: string[];
 }
 
 export interface AppInput {

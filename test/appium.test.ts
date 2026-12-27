@@ -933,6 +933,7 @@ test("with specFileRetries, the last attempt's failure closes the run", async ()
 test("a run writes a wrapper beside the config, uploads what the workers staged, and closes the batch", async () => {
   const peeps = await fakePeeps();
   process.env.PEEPS_API_KEY = "test-key";
+  process.env.APP_PASSWORD = "Xk9!made-up"; // a made-up password, typed by the test below
   const exitCode = process.exitCode;
   try {
     const { root, suite } = workspace();
@@ -957,6 +958,7 @@ test("a run writes a wrapper beside the config, uploads what the workers staged,
         mkdirSync(upload);
         writeFileSync(path.join(upload, "r-1-evidence-screenshot.png"), "PNG!");
         writeFileSync(path.join(upload, "r-9-evidence-screenshot.png"), "PNG!");
+        writeFileSync(path.join(upload, "r-1-evidence-page-source.xml.dat"), '<EditText text="Xk9!made-up"/>');
         return 1;
       },
     });
@@ -980,12 +982,18 @@ test("a run writes a wrapper beside the config, uploads what the workers staged,
     });
     assert.equal((config.reporters as unknown[])[0], "spec");
     assert.equal(typeof (config.reporters as unknown[])[1], "function");
-    assert.deepEqual(peeps.received.artifacts, ["data/r-1-evidence-screenshot.png"]);
+    assert.deepEqual([...peeps.received.artifacts].sort(), [
+      "data/r-1-evidence-page-source.xml.dat",
+      "data/r-1-evidence-screenshot.png",
+    ]);
     assert.equal(peeps.received.bodies.get("data/r-1-evidence-screenshot.png"), "PNG!");
+    // The page source holds what the test typed: the password is masked before it leaves.
+    assert.equal(peeps.received.bodies.get("data/r-1-evidence-page-source.xml.dat"), '<EditText text="••••••••"/>');
     assert.deepEqual(peeps.received.completed, [{ batchId: "b-1", body: { reportUploaded: false } }]);
     // A failing suite fails the job, as it would without Peeps.
     assert.equal(process.exitCode, 1);
   } finally {
+    delete process.env.APP_PASSWORD;
     process.exitCode = exitCode;
     peeps.close();
   }

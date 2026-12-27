@@ -587,6 +587,30 @@ password that is a common word, or a URL your specs also hold, doesn't hide
 your code. The agent can't write the mask into a file. The run that checks a fix gets them
 too.
 
+## Secrets in a run's files
+
+Before a run's files go to Peeps, the action makes a copy with the job's
+secrets shown as `••••••••`, and uploads that. This covers Playwright's HTML
+report with the traces, page snapshots, recorded requests and test output in it;
+what a pytest test saved, attached or traced; and an Appium test's page source,
+attachments and JUnit XML. A value is masked in every form these files write it
+in (URL and form encoded, JSON, HTML, base64). What the action looks for:
+
+- the passwords and API keys Peeps sent the job ("Variables from Peeps"), of 3
+  characters or more, one under 8 only where it stands as a word of its own;
+- the job's environment variables of 8 characters or more whose name holds
+  `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE`, `CREDENTIAL`, `COOKIE` or
+  `SESSION`, or ends in `_KEY`.
+
+It can't see a secret with another name, or one your tests read from a file or
+get while they run, such as a session cookie. In attach modes, set the variable
+for the `attach-finish` step too (at the job level, for example), since that
+step does the masking. **Screenshots and video are not changed**, so a secret
+visible on the page is visible there. Nor does this change the error message
+and output sent with each test's result. The files on the runner are untouched. If
+the masking fails, the job logs a warning and only the files it masked are
+uploaded.
+
 ## Modes
 
 | Mode | What runs on your runner |
@@ -835,6 +859,17 @@ action detects GitLab from `GITLAB_CI` and reads:
 Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
+
+## 1.21.0
+
+- Secrets are masked in a run's files before they are uploaded, in `report`,
+  `run` and attach modes: in Playwright's HTML report, its traces, page
+  snapshots and recorded requests included, in what pytest tests save and
+  attach, and in an Appium test's page source, attachments and JUnit XML. Masked
+  are the passwords and API keys Peeps sent the job, and the job's own
+  variables named like a credential (`*_TOKEN`, `*_SECRET`, `*_KEY`,
+  `*PASSWORD*`…). Screenshots and video are not changed. The files on the
+  runner stay as the tests wrote them. See "Secrets in a run's files".
 
 ## 1.20.4
 

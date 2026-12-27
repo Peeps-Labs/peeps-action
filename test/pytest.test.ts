@@ -940,6 +940,25 @@ test("only plain files the plugin staged for a run of this job are uploaded", as
   assert.deepEqual(await stagedEvidence(path.join(dir, "missing"), { "a.py::t": run }), []);
 });
 
+test("a file a test saved is uploaded with the job's password masked", needsPytest, async () => {
+  process.env.APP_PASSWORD = "Xk9!made-up"; // a made-up password
+  try {
+    const { received, byNodeId } = await runSuiteWith(
+      "",
+      (suite) =>
+        writeFileSync(
+          path.join(suite, "tests", "test_saves_log.py"),
+          "import os\ndef test_log(peeps_artifacts_dir):\n    (peeps_artifacts_dir / 'app.log').write_text('login ' + os.environ['APP_PASSWORD'] + ' ok')\n",
+        ),
+      CAMERA,
+    );
+    const { runId } = byNodeId["tests/test_saves_log.py::test_log"]!;
+    assert.equal(received.bodies.get(`data/${runId}-evidence-app.log`), "login •••••••• ok");
+  } finally {
+    delete process.env.APP_PASSWORD;
+  }
+});
+
 test("evidence stays within its byte budget however its text is encoded", needsPytest, () => {
   // Every character cap met, yet non-ASCII text escapes to ~12 bytes a
   // character: without a byte budget this is a 1.4 MB request, refused.

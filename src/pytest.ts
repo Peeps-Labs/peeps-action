@@ -32,6 +32,7 @@ import { Closing } from "./closing";
 import { describeError } from "./delivery";
 import type { RunnerEnv } from "./env";
 import { gitBlobSha } from "./inventory";
+import { maskedCopy } from "./mask-artifacts";
 import type { PeepsClient } from "./peeps";
 import { type PlanEnvironment, planEnvironmentVariables } from "./environment";
 import { MAX_VIDEO_BYTES } from "./appium-reporter";
@@ -558,10 +559,11 @@ export async function executePytestAndReport(
 
   const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
   const runIdByOutputDir = await readOutputDirs(resultsFile, input.byNodeId);
-  const evidence = await stagedEvidence(path.join(artifactsDir, "upload"), input.byNodeId);
+  const uploadDir = await maskedCopy(outputDir, env.sharedSecrets);
+  const evidence = await stagedEvidence(await maskedCopy(path.join(artifactsDir, "upload"), env.sharedSecrets), input.byNodeId);
   for (const b of input.batches) {
     try {
-      const uploaded = await uploadOutput(peeps, b.batchId, outputDir, runIdByOutputDir);
+      const uploaded = await uploadOutput(peeps, b.batchId, uploadDir, runIdByOutputDir);
       console.log(`[peeps] uploaded ${uploaded} artifact file(s) for batch ${b.batchNumber}`);
     } catch (error) {
       console.log(`[peeps] artifact upload failed for batch ${b.batchId}: ${String(error)}`);
