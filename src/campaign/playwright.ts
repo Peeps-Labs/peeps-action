@@ -27,7 +27,7 @@ import { runToTheEnd, tailOf, type Ended } from "./processes";
 const overConfig = (proxy: string, outputDir: string, reporter: string) => `
 const behind = (use) => {
   const { proxy, ...launchOptions } = use?.launchOptions ?? {};
-  return { ...use, launchOptions, proxy: { server: ${JSON.stringify(proxy)} }, ignoreHTTPSErrors: true, trace: "on", screenshot: "off", video: "off" };
+  return { ...use, ...(use?.launchOptions && { launchOptions }), proxy: { server: ${JSON.stringify(proxy)} }, ignoreHTTPSErrors: true, trace: "on", screenshot: "off", video: "off" };
 };
 const once = { outputDir: ${JSON.stringify(outputDir)}, retries: 0, repeatEach: 1 };
 withEvidence.use = behind(config.use);

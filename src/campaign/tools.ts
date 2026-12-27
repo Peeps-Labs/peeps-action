@@ -171,8 +171,10 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
         allowedHosts: app.allowedHosts,
         shared: app.shared,
         notWrites: app.notWrites.map((source) => new RegExp(source)),
-        // An app this machine runs itself is never reached through a proxy.
-        outboundProxy: app.shared ? (process.env.HTTPS_PROXY ?? null) : null,
+        // An app on this machine's own loopback is never reached through a proxy.
+        outboundProxy: /^(localhost|127\.[\d.]+|\[::1\])$/.test(new URL(app.origin).hostname)
+          ? null
+          : (process.env.HTTPS_PROXY ?? process.env.https_proxy ?? null),
         answerWithinMs: app.answerWithinMs,
       });
       try {
