@@ -12,12 +12,20 @@
  * the background right after attach, and are stopped when the loop ends, on
  * SIGTERM/SIGINT, or on an error. A signal also stops a `run_tests` still
  * running WebdriverIO and removes its temporary config.
+ *
+ * With `PEEPS_CAMPAIGN=1` in the job's environment and a session Peeps calls a
+ * campaign, it also serves the two `campaign_*` tools (`campaign/tools.ts`),
+ * in place of `run_tests` and `git_commit_push`. Without either, nothing of it
+ * is there.
  */
 
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 import { stopAppiumRuns } from "./appium";
+import type { CampaignJob } from "./campaign/edge/wire";
+import { EDGE_HASH } from "./campaign/edge-hash";
+import { createCampaignTools, type CampaignTools } from "./campaign/tools";
 import { createDeviceTools, type DeviceToolHost, type DeviceToolsDeps } from "./device-tools";
 import type { RunnerEnv } from "./env";
 import { hideEnvironmentUrls, type PlanEnvironment, planEnvironmentVariables } from "./environment";
@@ -25,7 +33,7 @@ import type { PeepsClient } from "./peeps";
 import { resolveFramework } from "./pytest";
 import { setupCall } from "./setup-calls";
 import { exportAgentVariables } from "./shared-variables";
-import { createToolServer, makeRedactor, type ToolHandler } from "./tools";
+import { createToolServer, makeRedactor, ToolError, type ToolHandler } from "./tools";
 import { ACTION_VERSION } from "./version";
 
 const execFileAsync = promisify(execFile);
@@ -68,7 +76,24 @@ export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: Agen
       console.log(`[peeps] device-tools is for Appium suites; this one is ${framework}, so no device tools are offered`);
     }
   }
-  const specs = [...server.specs, ...(device?.specs ?? [])];
+  // What a campaign's job masks besides: the sign-ins it made.
+  let secrets: string[] = [];
+  let testVars: Record<string, string> = {};
+  let campaign: CampaignTools | null = null;
+  if (process.env.PEEPS_CAMPAIGN === "1" && framework === "playwright") {
+    campaign = createCampaignTools(env, {
+      redact: (text) => jobRedact(text),
+      redactSource: server.redactSource,
+      addSecrets: (values) => {
+        secrets = [...secrets, ...values];
+        jobRedact = makeRedactor(process.env, secrets);
+        server.addSecrets(values);
+      },
+      hookAt: server.hookAt,
+      testEnv: () => testVars,
+    });
+  }
+  const specs = [...server.specs, ...(device?.specs ?? []), ...(campaign?.specs ?? [])];
   const handlers: Record<string, ToolHandler> = { ...server.handlers, ...(device?.handlers ?? {}) };
   const attach = await setupCall<{ sessionId: string; kind: string; expiresAt: string; environment?: unknown }>(
     peeps,
@@ -79,11 +104,14 @@ export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: Agen
         ...(await runnerInfoFor(env)),
         framework,
         ...(device ? { deviceTools: device.info() } : {}),
+        ...(campaign ? { campaign: { protocol: 1, edgeHash: EDGE_HASH } satisfies CampaignJob } : {}),
       },
     },
   );
   const expiresAt = new Date(attach.expiresAt).getTime();
   console.log(`[peeps] agent session ${attach.sessionId} (${attach.kind}) attached; ${specs.length} tools; cap ${attach.expiresAt}`);
+  // The tools are declared before Peeps says what kind of session it is.
+  if (attach.kind === "campaign") Object.assign(handlers, NOT_IN_A_CAMPAIGN, campaign?.handlers);
   // Before anything starts: an environment this action cannot read stops the
   // job here, with no test run and no device session opened.
   const handed = attachEnvironment(attach.environment);
@@ -93,18 +121,20 @@ export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: Agen
   // `peeps-environment`'s. Masked in the job log and in every result Peeps'
   // agent reads, so a test that signs in runs here as it does in a run there
   // (shared-variables.ts).
-  const secrets = await exportAgentVariables(env, peeps, { handed: handed !== null });
+  secrets = await exportAgentVariables(env, peeps, { handed: handed !== null });
   // Rebuilt even with no secret: a variable just set is in the environment,
   // which each redactor reads only when it is built.
   jobRedact = makeRedactor(process.env, secrets);
   server.addSecrets(secrets);
   server.setTestEnv(environment.vars);
+  testVars = environment.vars;
   // However the job ends: a run_tests still running WebdriverIO is stopped and
-  // its temporary config removed; Appium and the device session are closed.
+  // its temporary config removed; Appium and the device session are closed;
+  // a campaign's run is stopped and its private folder deleted.
   const host = device;
   const onSignal = (signal: NodeJS.Signals) => {
     console.log(`[peeps] ${signal}: stopping what the session started`);
-    void stopForSignal(host, signal).finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
+    void Promise.allSettled([stopForSignal(host, signal), campaign?.close()]).finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   };
   const handleSignals = options.handleSignals !== false;
   if (handleSignals) {
@@ -119,9 +149,20 @@ export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: Agen
       process.off("SIGTERM", onSignal);
       process.off("SIGINT", onSignal);
     }
+    await campaign?.close();
     await host?.close("agent session over");
   }
 }
+
+/** What a campaign's session may not do: a run past the proxy reaches any host, and a push leaves the runner. */
+const NOT_IN_A_CAMPAIGN: Record<string, ToolHandler> = Object.fromEntries(
+  ["run_tests", "git_commit_push"].map((tool) => [
+    tool,
+    async () => {
+      throw new ToolError(`${tool} is not available in a campaign's session`);
+    },
+  ]),
+);
 
 /** On SIGTERM/SIGINT: stop a running wdio (removing its wrapper) and close the device session, together. */
 export async function stopForSignal(device: DeviceToolHost | null, signal: NodeJS.Signals): Promise<void> {
@@ -273,10 +314,10 @@ function describeOutcome(
   return "ok";
 }
 
-/** Arguments for the job log, without the ones that carry secrets or bulk: a token, file contents, a patch, typed text. */
+/** Arguments for the job log, without the ones that carry secrets or bulk: a token, file contents, a patch, typed text, a campaign's overlay (a file's contents too). */
 export function summarizeArgs(args: Record<string, unknown>): string {
   return Object.entries(args)
-    .filter(([k]) => k !== "token" && k !== "content" && k !== "patch" && k !== "text")
+    .filter(([k]) => k !== "token" && k !== "content" && k !== "patch" && k !== "text" && k !== "overlay")
     .map(([k, v]) => `${k}=${JSON.stringify(v).slice(0, 60)}`)
     .join(", ");
 }

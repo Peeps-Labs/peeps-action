@@ -58,6 +58,7 @@ This is more than "test results". Concretely:
 | The runner's name and whether GitHub or your team hosts it (`RUNNER_NAME`, `RUNNER_ENVIRONMENT`), shown masked on the batch page | all modes, GitHub Actions |
 | The sha actually checked out (`git rev-parse HEAD`), and this action's version | `agent` |
 | Tool results in an agent session: file contents, diffs, test output (for a failed Playwright test, its `error-context.md`, which holds the page's accessibility snapshot at the failure: up to 16 KB each and 128 KB per run, masked like every result. It is read only when it is a regular file, not a symlink, named `error-context.md`, inside the workspace or a Playwright project's output directory. Those checks stop a mistaken attachment, not a hostile spec: the output directory comes from the Playwright config, which an agent can edit, and a hard link passes them; for a failed Appium test, its page source), and the sha256 of each changed file's contents (files up to 5 MB; symlinks are never followed) | `agent` |
+| In a coverage campaign only (`PEEPS_CAMPAIGN=1`): sign-ins your own script made, and reports of runs with traces and recorded requests, both unmasked (see "Coverage campaigns") | `agent` |
 | Appium, only when the project's **Record video** setting is on in Peeps: a **screen recording of every planned test, pass or fail**, from its first `beforeEach` to its end, and for a failed test up to 8 still frames from the end of it | `report`, `run` |
 | Appium, only with `device-tools: true`: what the device tools read from the app under test, when Peeps' agent calls them: **page source** of the screen (native hierarchy XML, or a WebView's HTML), element texts and positions, context names, **device logs** (logcat or syslog), and **screenshots** | `agent` |
 
@@ -246,6 +247,51 @@ Two specifics a reviewer should weigh:
   action's own temporary WebdriverIO configs (`.peeps-*.wdio.conf.*`).
 - **The push is a force push** to the `peeps/*` branch it names. An existing
   Peeps branch of the same name is replaced; nothing else can be.
+
+### Coverage campaigns
+
+A campaign is a session in which Peeps adds end-to-end tests to your repository
+and checks each one by running it. **Nothing in this section happens unless the
+job's environment has `PEEPS_CAMPAIGN=1` and Peeps starts the session as a
+campaign.** In any other session the two tools below do nothing: a job with the
+variable names them when it connects, before it knows what the session is.
+
+What a campaign's job may do besides reading and writing files as above:
+
+- `campaign_run` runs the specs Peeps names, with your own Playwright config,
+  behind a proxy on the runner. The proxy lets pages, contexts and Playwright's
+  `request` calls reach only the app and the hosts Peeps lists, refuses requests
+  a shared app must not get (a sign-out, a change of members, a payment, an
+  invitation, and what your settings forbid), and can break one thing in the
+  app's answers to see that the test notices. Your config's web server and
+  reporters are not started.
+- `campaign_sign_ins` runs your own `.peeps/campaign/sign-in` (see the README),
+  as committed, like `.peeps/run-tests`.
+- `run_tests` and `git_commit_push` are refused.
+
+The proxy is a guardrail, not a sandbox. A spec, a config, a global setup and
+your sign-in script are code: their own network calls, a browser they launch
+themselves, or a test that names another proxy do not go through it. For an
+https app the proxy answers with a certificate of its own, made for that run,
+and checks the app's real one itself.
+
+What leaves the runner, only to Peeps and only when it asks:
+
+- each test's result and error, and which hosts and requests were refused;
+  masked like every tool result, with the values of the sign-ins masked too;
+- the sign-ins your script made (Playwright's `storageState`), **unmasked**:
+  they are live sessions of the accounts it signs in as, so use test accounts;
+- a report of a run, sent to a signed https address Peeps gives: Playwright's
+  JSON report and traces, and every request the run sent the app with its answer.
+  **It is not masked** and holds cookies and page content. 100 MB at the most.
+
+On the runner, the sign-ins and the recorded requests are kept in a temporary
+folder only the job's user can read, and deleted when the session ends or the
+job is cancelled. The job log never says a cookie, a sign-in, a recorded
+request, an overlay's text or an upload address. When a run is over, out of
+time or cancelled, Playwright and all it started are stopped, and the files the
+action put in your checkout for that run (its config, and the one spec Peeps may
+add) are removed; a hard kill of the action itself can leave them.
 
 ### You control whether this can happen at all
 

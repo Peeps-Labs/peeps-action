@@ -1,0 +1,8 @@
+src/campaign/edge/ is a byte-for-byte copy of peeps' folder of the same name,
+without its tests. Do not edit it here: change it in peeps, copy it again, and
+set the commit and hash below and EDGE_HASH in src/campaign/edge-hash.ts.
+
+repository: Peeps-Labs/peeps
+commit:     f0188b302d8596bc243cda0fb91c1521671869d9 ("Say what a run on a runner answers when it is cut short")
+path:       src/server/coverage-campaign/edge/
+root hash:  03db9250405bff372cd6cadf99b74f861e108c186ec333d4b6aece31eaeff7da (`rootHash` of the folder's own root-hash.ts)
