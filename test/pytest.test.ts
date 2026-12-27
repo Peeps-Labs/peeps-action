@@ -963,8 +963,6 @@ test("a masker that can't start uploads no file, and the job ends as its tests d
   const peeps = await fakePeeps();
   process.env.PEEPS_API_KEY = "test-key";
   const { execPath, exitCode } = process;
-  const peeps = await fakePeeps();
-  process.env.PEEPS_API_KEY = "test-key";
   process.env.APP_PASSWORD = "Xk9!made-up"; // a made-up password
   process.execPath = "/no/such/node"; // what the masker is started with
   try {
