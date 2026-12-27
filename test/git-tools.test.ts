@@ -353,6 +353,25 @@ test("run_tests reports each test's final attempt with its retry index", async (
   );
 });
 
+test("run_tests runs the file it was given and no other, from a checkout reached through a link too", async (t) => {
+  const { ws } = await repo(t);
+  await symlink(path.resolve(__dirname, "../node_modules"), path.join(ws, "node_modules"), "dir");
+  await writeFile(path.join(ws, "pw.config.ts"), 'import { defineConfig } from "@playwright/test";\nexport default defineConfig({ testDir: "./pw", workers: 1 });\n');
+  // A path that reads as another pattern when it isn't escaped, one that ends with it, and one that only shares its start.
+  for (const file of ["[id]/a.spec.ts", "more/[id]/a.spec.ts", "i/a.spec.ts", "[id]/a.spec.tsx"]) {
+    await mkdir(path.dirname(path.join(ws, "pw", file)), { recursive: true });
+    await writeFile(path.join(ws, "pw", file), `import { test } from "@playwright/test";\ntest(${JSON.stringify(file)}, async () => {});\n`);
+  }
+  const link = `${ws}-link`;
+  await symlink(ws, link, "dir");
+  t.after(() => rm(link, { force: true }));
+  for (const root of [ws, link]) {
+    const env = { workspace: root, workingDirectory: root, configPath: "pw.config.ts", platform: "github" } as unknown as RunnerEnv;
+    const out = (await createToolServer(env).handlers.run_tests!({ file: "pw/[id]/a.spec.ts" })) as { results: Array<{ title: string }> };
+    assert.deepEqual(out.results.map((r) => r.title), ["[id]/a.spec.ts"], JSON.stringify(out).slice(0, 2000));
+  }
+});
+
 test("run_tests names each result's file repo-relative, and a failed one carries Playwright's error context", async (t) => {
   const { ws } = await repo(t);
   // A monorepo: Playwright runs from app/, and its JSON names files relative

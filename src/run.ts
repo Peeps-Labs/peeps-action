@@ -61,10 +61,7 @@ export async function runDispatched(env: RunnerEnv, peeps: PeepsClient): Promise
     return;
   }
 
-  // Repo-relative spec paths → paths relative to the working directory.
-  const files = [...new Set(plan.runs.map((r) => r.path))].map((p) =>
-    path.relative(env.workingDirectory, path.join(env.workspace, p)).split(path.sep).join("/"),
-  );
+  const files = [...new Set(plan.runs.map((r) => r.path))];
   const environment = planEnvironmentVariables(plan.environment, process.env);
   if (environment.log) console.log(environment.log);
   await executeAndReport(env, peeps, {

@@ -972,7 +972,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path8 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.20.3";
+var ACTION_VERSION = "1.20.4";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -4319,7 +4319,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
 }
 var UNSHARD = "--shard=1/1";
 function selectionArgs(selection) {
-  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, "--", ...selection.files];
+  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, ...selection.files.map((file) => specFilter(`/${file}`).slice(1))];
 }
 function invocationArgs(invocation) {
   if (invocation.files === null) return ["--grep", "(?!)", "--pass-with-no-tests"];
@@ -4630,9 +4630,7 @@ async function runDispatched(env, peeps) {
     await new Closing(peeps).complete(plan.batchId, { reportUploaded: false });
     return;
   }
-  const files = [...new Set(plan.runs.map((r) => r.path))].map(
-    (p) => import_node_path19.default.relative(env.workingDirectory, import_node_path19.default.join(env.workspace, p)).split(import_node_path19.default.sep).join("/")
-  );
+  const files = [...new Set(plan.runs.map((r) => r.path))];
   const environment = planEnvironmentVariables(plan.environment, process.env);
   if (environment.log) console.log(environment.log);
   await executeAndReport(env, peeps, {
@@ -7369,7 +7367,7 @@ function createToolServer(env, deps = {}) {
       if (owners.length === 0 && typeof args.grep === "string" && args.grep) cmd.push("--grep", args.grep);
       for (const p of owners.length > 0 ? owners : project ? [project] : []) cmd.push("--project", p);
       if (env.configPath) cmd.push("--config", env.configPath);
-      if (owners.length === 0) cmd.push("--", rel);
+      if (owners.length === 0) cmd.push(specFilter(import_node_path25.default.join(await (0, import_promises16.realpath)(env.workingDirectory), rel)));
       const started = Date.now();
       const target = await jsonReportTarget();
       let run;

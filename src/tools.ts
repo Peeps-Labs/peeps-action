@@ -43,6 +43,7 @@ import { promisify } from "node:util";
 import { runAppiumTests, type WdioRunner } from "./appium";
 import { MAX_ATTACHMENT_BYTES } from "./appium-reporter";
 import type { RunnerEnv } from "./env";
+import { specFilter } from "./evidence/server/record";
 import { jsonBytes, jsonFitLength } from "./json-fit";
 import { jsonReportTarget } from "./playwright-json";
 import { resolveFramework } from "./pytest";
@@ -884,9 +885,11 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       if (owners.length === 0 && typeof args.grep === "string" && args.grep) cmd.push("--grep", args.grep);
       for (const p of owners.length > 0 ? owners : project ? [project] : []) cmd.push("--project", p);
       if (env.configPath) cmd.push("--config", env.configPath);
-      // `--` last, so a path that begins with a dash is a file argument and not
-      // an option Playwright would honour.
-      if (owners.length === 0) cmd.push("--", rel);
+      // Playwright matches it with each spec's whole path, which starts at the
+      // real folder it runs in. No `--` before it: since 1.61 Playwright ignores
+      // files after one and runs the whole suite. It starts with `^`, so it's
+      // never read as an option.
+      if (owners.length === 0) cmd.push(specFilter(path.join(await realpath(env.workingDirectory), rel)));
       const started = Date.now();
       const target = await jsonReportTarget();
       let run: { code: number; stdout: string; stderr: string };
