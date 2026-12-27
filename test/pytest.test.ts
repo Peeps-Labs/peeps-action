@@ -960,11 +960,12 @@ test("a file a test saved is uploaded with the job's password masked", needsPyte
 });
 
 test("a masker that can't start uploads no file, and the job ends as its tests did", needsPytest, async () => {
+  const peeps = await fakePeeps();
+  process.env.PEEPS_API_KEY = "test-key";
   const { execPath, exitCode } = process;
   process.env.APP_PASSWORD = "Xk9!made-up"; // a made-up password
   process.execPath = "/no/such/node"; // what the masker is started with
   try {
-    const peeps = await fakePeeps();
     const { root } = workspace(CAMERA);
     const env = envFor(root, { "INPUT_WORKING-DIRECTORY": "e2e", PEEPS_API_URL: peeps.url });
     const collection = await collectPytest(env);
@@ -972,13 +973,13 @@ test("a masker that can't start uploads no file, and the job ends as its tests d
     const { byNodeId } = planFor(collection, "e2e", [passing]);
     process.exitCode = 0;
     await executePytestAndReport(env, new PeepsClient(env), { collection, byNodeId, batches: [{ batchId: "b-3", batchNumber: 3 }], nodeIds: [passing] });
-    peeps.close();
     assert.ok(!process.exitCode, "a passing suite passes");
     assert.deepEqual(peeps.received.artifacts, []);
     const ended = peeps.received.events.get(byNodeId[passing]!.runId)!.find((event) => event.type === "test_end");
     assert.equal(ended!.status, "passed");
     assert.equal(peeps.received.completed.length, 1);
   } finally {
+    peeps.close();
     process.execPath = execPath;
     process.exitCode = exitCode;
     delete process.env.APP_PASSWORD;
