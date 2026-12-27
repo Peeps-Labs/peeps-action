@@ -809,6 +809,13 @@ Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
 
+## 1.20.4
+
+- With Playwright 1.61 or newer, a test run Peeps' agent asked for on one spec
+  ran the whole suite, and a run Peeps started could also run a test of the same
+  name in another file. Newer Playwrights ignore the files named after a `--`,
+  so the action no longer passes one. Each now runs only the files it names.
+
 ## 1.20.3
 
 - A short network outage on the CI machine while a job is being set up no

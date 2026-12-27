@@ -824,6 +824,7 @@ export interface RecordingV3Context {
 
 /** The tests Playwright runs: Peeps' grep and files; `unshard` when the config shards and Peeps chose from this shard. */
 export interface Selection {
+  /** Whole paths, as Playwright lists them. */
   files: string[];
   grep: string;
   unshard?: boolean;
@@ -833,14 +834,14 @@ export interface Selection {
 const UNSHARD = "--shard=1/1";
 
 /**
- * A selection's arguments. `--grep` before `--`, then the file list. The paths come from Peeps'
- * plan, so without the separator an entry like `--config=whatever.ts` survives the path math
- * unchanged and reaches Playwright as an OPTION rather than a file. Everything after `--` is a
- * positional argument. A sharding config's selection runs whole: Peeps chose it from this
- * shard's tests, and Playwright would shard it again, running some of them.
+ * A selection's arguments. No `--` before the files: since 1.61 Playwright ignores files after
+ * one, and the grep alone would also run a test of the same name in another file. The paths come
+ * from Peeps' plan, so an entry like `--config=whatever.ts` must not reach Playwright as an
+ * option: each filter starts with `^`. A sharding config's selection runs whole: Peeps chose it
+ * from this shard's tests, and Playwright would shard it again, running some of them.
  */
 export function selectionArgs(selection: Selection): string[] {
-  return [...(selection.unshard ? [UNSHARD] : []), "--grep", selection.grep, "--", ...selection.files];
+  return [...(selection.unshard ? [UNSHARD] : []), "--grep", selection.grep, ...selection.files.map(specFilter)];
 }
 
 /**

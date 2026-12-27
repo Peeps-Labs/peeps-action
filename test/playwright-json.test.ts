@@ -133,8 +133,11 @@ test("a config that shards: its --list holds its own shard, a --shard=1/1 list t
   const inventory = new Set(fields.inventory!.map((i) => `${i.path} › ${i.titlePath.join(" › ")}`));
   assert.ok(tests.every((t) => inventory.has(`${t.path} › ${t.titlePath}`)));
   // The selection Peeps hands a sharded leg runs whole: Playwright would shard it again otherwise.
-  assert.deepEqual(selectionArgs({ files: ["a.spec.ts"], grep: "^x$", unshard: true }), ["--shard=1/1", "--grep", "^x$", "--", "a.spec.ts"]);
-  assert.deepEqual(selectionArgs({ files: ["a.spec.ts"], grep: "^x$" }), ["--grep", "^x$", "--", "a.spec.ts"]);
+  assert.deepEqual(selectionArgs({ files: ["/w/a.spec.ts"], grep: "^x$", unshard: true }), ["--shard=1/1", "--grep", "^x$", "^/w/a\\.spec\\.ts$"]);
+  assert.deepEqual(selectionArgs({ files: ["/w/a.spec.ts"], grep: "^x$" }), ["--grep", "^x$", "^/w/a\\.spec\\.ts$"]);
+  // Playwright itself: a test of that name in another file stays out.
+  const chosen = await listTests(env, selectionArgs({ files: ["a", "c"].map((name) => path.join(list.config.rootDir!, `${name}.spec.ts`)), grep: " one$", unshard: true }));
+  assert.deepEqual(plannedTestsOf(chosen, ".").map((t) => t.titlePath).sort(), ["a one", "c one"]);
 });
 
 test("one identity rule: the inventory from Playwright's --list and the reporter's set identity agree, anonymous describes and repeats included (PQA-3201 A7, review sol 13)", async (t) => {
