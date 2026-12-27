@@ -47,7 +47,7 @@ import { specFilter } from "./evidence/server/record";
 import { jsonBytes, jsonFitLength } from "./json-fit";
 import { jsonReportTarget } from "./playwright-json";
 import { resolveFramework } from "./pytest";
-import { RUN_TESTS_HOOK, redactHttpCalls, runPytestTool } from "./pytest-run-tool";
+import { RUN_TESTS_HOOK, redactHttpCalls, runPytestTool, type HookPlan } from "./pytest-run-tool";
 
 const execFileAsync = promisify(execFile);
 
@@ -74,6 +74,10 @@ export interface ToolServer {
    * repository's text.
    */
   addSecrets: (values: ReadonlyArray<string>) => void;
+  /** Masks as `read_file` does in the repository's own text: a test's title or path then reads the same everywhere. */
+  redactSource: (text: string) => string;
+  /** Copies one of the customer's hooks under `.peeps/` into a folder, as `run_tests` does its own. */
+  hookAt: (hook: string, scratchDir: string) => Promise<HookPlan>;
 }
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -492,10 +496,10 @@ export function makeRedactor(env: NodeJS.ProcessEnv, secrets: ReadonlyArray<stri
   return (text) => text.replace(pattern, REDACTED);
 }
 
-const REDACTED = "[redacted]";
+export const REDACTED = "[redacted]";
 
 /** Refused: a write that would save a masked value's marker into the repository. */
-const MASKED_WRITE =
+export const MASKED_WRITE =
   "refused: the content adds [redacted], which stands for a value masked in what you read, not text to save; write the real code, or leave those lines as they are";
 
 function count(text: string, needle: string): number {
@@ -652,6 +656,32 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
     () => null,
   );
 
+  /** One of the customer's hooks under `.peeps/`, copied out of the commit under test into `scratchDir`. */
+  const hookAt = async (hook: string, scratchDir: string): Promise<HookPlan> => {
+    const sha = await commitUnderTest;
+    if (!sha) return { kind: "none" };
+    const listed = await runGit(["ls-tree", sha, "--", hook]);
+    if (!listed.stdout.startsWith("100755 blob ")) return { kind: "none" };
+    // The agent's writes are refused under .peeps/; this catches one
+    // that reached it another way (through a symlink, say), since a
+    // hook may read its own files from the checkout.
+    try {
+      await runGit(["diff", "--quiet", sha, "--", ".peeps"]);
+      const untracked = await runGit(["ls-files", "--others", "--", ".peeps"]);
+      if (untracked.stdout.trim() !== "") return { kind: "changed" };
+    } catch {
+      return { kind: "changed" };
+    }
+    // What runs is a copy out of the commit, so nothing written to the
+    // checkout after that check reaches it.
+    const archive = path.join(scratchDir, "peeps.tar");
+    const copy = path.join(scratchDir, "hook");
+    await mkdir(copy);
+    await runGit(["archive", "--format=tar", "-o", archive, sha, ".peeps"]);
+    await execFileAsync("tar", ["-xf", archive, "-C", copy]);
+    return { kind: "ready", path: path.join(copy, hook) };
+  };
+
   const handlers: Record<string, ToolHandler> = {
     async read_file(args) {
       const requested = str(args, "path");
@@ -795,30 +825,7 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
           keyword: typeof args.grep === "string" && args.grep ? args.grep : null,
           browser: typeof args.project === "string" && args.project ? args.project : null,
           extraEnv: testEnv,
-          hook: async (scratchDir) => {
-            const sha = await commitUnderTest;
-            if (!sha) return { kind: "none" };
-            const listed = await runGit(["ls-tree", sha, "--", RUN_TESTS_HOOK]);
-            if (!listed.stdout.startsWith("100755 blob ")) return { kind: "none" };
-            // The agent's writes are refused under .peeps/; this catches one
-            // that reached it another way (through a symlink, say), since a
-            // hook may read its own files from the checkout.
-            try {
-              await runGit(["diff", "--quiet", sha, "--", ".peeps"]);
-              const untracked = await runGit(["ls-files", "--others", "--", ".peeps"]);
-              if (untracked.stdout.trim() !== "") return { kind: "changed" };
-            } catch {
-              return { kind: "changed" };
-            }
-            // What runs is a copy out of the commit, so nothing written to the
-            // checkout after that check reaches it.
-            const archive = path.join(scratchDir, "peeps.tar");
-            const copy = path.join(scratchDir, "hook");
-            await mkdir(copy);
-            await runGit(["archive", "--format=tar", "-o", archive, sha, ".peeps"]);
-            await execFileAsync("tar", ["-xf", archive, "-C", copy]);
-            return { kind: "ready", path: path.join(copy, RUN_TESTS_HOOK) };
-          },
+          hook: (scratchDir) => hookAt(RUN_TESTS_HOOK, scratchDir),
         });
         return {
           ...ran,
@@ -1166,6 +1173,8 @@ export function createToolServer(env: RunnerEnv, deps: ToolServerDeps = {}): Too
       redact = makeRedactor(process.env, secrets);
       redactSource = makeRedactor(sourceEnv, longSecrets(secrets));
     },
+    redactSource: (text) => redactSource(text),
+    hookAt,
   };
 }
 

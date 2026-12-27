@@ -135,7 +135,8 @@ const recordCoverage = (worker: string, dir: string) => `if (process.env.TEST_WO
 }
 `;
 
-export async function prepareCaptureConfig(env: RunnerEnv, options: { defaultRetries?: number; collectFootprints?: boolean; physical?: boolean; coverage?: { worker: string; dir: string }; ownsApp?: boolean } = {}): Promise<{
+/** `last` is source of the caller's own, run on `withEvidence` after everything else here. */
+export async function prepareCaptureConfig(env: RunnerEnv, options: { defaultRetries?: number; collectFootprints?: boolean; physical?: boolean; coverage?: { worker: string; dir: string }; ownsApp?: boolean; last?: string } = {}): Promise<{
   configPath: string;
   cleanup: () => Promise<void>;
 }> {
@@ -184,7 +185,7 @@ const withEvidence = {
     video: config.use?.video === undefined ? defaultVideo : config.use.video,
   },
 };
-${options.ownsApp ? OWN_APP : ""}${options.collectFootprints || options.physical ? recordTraces(options.physical === true) : ""}${options.coverage ? recordCoverage(options.coverage.worker, options.coverage.dir) : ""}`;
+${options.ownsApp ? OWN_APP : ""}${options.collectFootprints || options.physical ? recordTraces(options.physical === true) : ""}${options.coverage ? recordCoverage(options.coverage.worker, options.coverage.dir) : ""}${options.last ?? ""}`;
   // Await both raw CJS exports and the unwrapped value, matching Playwright's
   // async loader. Export a default envelope so its own unwrap cannot discard
   // an original config's unrelated `default` property.

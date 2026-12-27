@@ -725,6 +725,33 @@ commits, so it cannot know that branch or commit yet. The simplest setup has
 your own CI run the lab on pushes to `peeps/*` branches, where both are known,
 and the hook only print the marker.
 
+**Signing in for a coverage campaign.** Only a job with `PEEPS_CAMPAIGN=1` in its
+environment, in a session Peeps starts as a campaign, uses this. Peeps needs a
+sign-in for each kind of person your app knows, and only your repository knows
+how to make one. Commit an executable `.peeps/campaign/sign-in`. Peeps runs it
+from the working directory, with the job's environment and the Peeps
+environment's variables:
+
+```bash
+.peeps/campaign/sign-in <folder> <app-origin> <role-id>...
+```
+
+For each role, sign in to the app at `<app-origin>` (such as
+`https://staging.example.com`) with a test account, and write Playwright's
+`storageState` to `<folder>/<role-id>.json`:
+
+```js
+await context.storageState({ path: `${folder}/${role}.json` });
+```
+
+A role with such a file counts as signed in, whatever the exit code. For one
+without, Peeps shows the exit code and the end of what the script printed, with
+the job's secrets masked, so print why it failed. The folder is empty and new
+each time, and is deleted afterwards. A file may be 1 MB at the most, and the
+script has 5 minutes for all roles. Like `.peeps/run-tests`, it runs as a copy
+taken from the commit under test, and not at all while `.peeps/` differs from
+that commit. [SECURITY.md](SECURITY.md) says what else a campaign does.
+
 **What `run_tests` reports for Playwright.** In `agent` mode, each result
 names its spec as `file`, relative to the repository root (Playwright's own
 report names it relative to its `testDir`), and its `line`. `file` is left out
