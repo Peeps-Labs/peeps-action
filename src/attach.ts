@@ -26,6 +26,7 @@ import { Closing } from "./closing";
 import { describeError, UNDELIVERED_DIR } from "./delivery";
 import type { RunnerEnv } from "./env";
 import type { PeepsClient } from "./peeps";
+import { maskedCopy } from "./mask-artifacts";
 import { uploadReport } from "./report";
 
 /** What the reporter leaves for attach-finish in the state directory. */
@@ -128,11 +129,12 @@ export async function runAttachFinish(env: RunnerEnv, peeps: PeepsClient): Promi
   }
   const state = JSON.parse(raw) as AttachState;
   const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: path.join(stateDir, UNDELIVERED_DIR) });
+  const uploadDir = state.reportDir && (await maskedCopy(state.reportDir));
   for (const b of state.batches) {
     let reportUploaded = false;
-    if (state.reportDir) {
+    if (uploadDir) {
       try {
-        const uploaded = await uploadReport(peeps, b.batchId, state.reportDir);
+        const uploaded = await uploadReport(peeps, b.batchId, uploadDir);
         reportUploaded = uploaded > 0;
         console.log(`[peeps] uploaded ${uploaded} report file(s) for batch ${b.batchNumber}`);
       } catch (error) {

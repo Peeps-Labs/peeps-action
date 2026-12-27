@@ -940,6 +940,52 @@ test("only plain files the plugin staged for a run of this job are uploaded", as
   assert.deepEqual(await stagedEvidence(path.join(dir, "missing"), { "a.py::t": run }), []);
 });
 
+test("a file a test saved is uploaded with the job's password masked", needsPytest, async () => {
+  process.env.APP_PASSWORD = "Xk9!made-up"; // a made-up password
+  try {
+    const { received, byNodeId } = await runSuiteWith(
+      "",
+      (suite) =>
+        writeFileSync(
+          path.join(suite, "tests", "test_saves_log.py"),
+          "import os\ndef test_log(peeps_artifacts_dir):\n    (peeps_artifacts_dir / 'app.log').write_text('login ' + os.environ['APP_PASSWORD'] + ' ok')\n",
+        ),
+      CAMERA,
+    );
+    const { runId } = byNodeId["tests/test_saves_log.py::test_log"]!;
+    assert.equal(received.bodies.get(`data/${runId}-evidence-app.log`), "login •••••••• ok");
+  } finally {
+    delete process.env.APP_PASSWORD;
+  }
+});
+
+test("a masker that can't start uploads no file, and the job ends as its tests did", needsPytest, async () => {
+  const peeps = await fakePeeps();
+  process.env.PEEPS_API_KEY = "test-key";
+  const { execPath, exitCode } = process;
+  process.env.APP_PASSWORD = "Xk9!made-up"; // a made-up password
+  process.execPath = "/no/such/node"; // what the masker is started with
+  try {
+    const { root } = workspace(CAMERA);
+    const env = envFor(root, { "INPUT_WORKING-DIRECTORY": "e2e", PEEPS_API_URL: peeps.url });
+    const collection = await collectPytest(env);
+    const passing = "tests/test_camera.py::test_saves_frame";
+    const { byNodeId } = planFor(collection, "e2e", [passing]);
+    process.exitCode = 0;
+    await executePytestAndReport(env, new PeepsClient(env), { collection, byNodeId, batches: [{ batchId: "b-3", batchNumber: 3 }], nodeIds: [passing] });
+    assert.ok(!process.exitCode, "a passing suite passes");
+    assert.deepEqual(peeps.received.artifacts, []);
+    const ended = peeps.received.events.get(byNodeId[passing]!.runId)!.find((event) => event.type === "test_end");
+    assert.equal(ended!.status, "passed");
+    assert.equal(peeps.received.completed.length, 1);
+  } finally {
+    peeps.close();
+    process.execPath = execPath;
+    process.exitCode = exitCode;
+    delete process.env.APP_PASSWORD;
+  }
+});
+
 test("evidence stays within its byte budget however its text is encoded", needsPytest, () => {
   // Every character cap met, yet non-ASCII text escapes to ~12 bytes a
   // character: without a byte budget this is a 1.4 MB request, refused.

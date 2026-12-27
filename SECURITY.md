@@ -79,17 +79,23 @@ trace setting wouldn't have kept before the report is built, so what's uploaded
 is what you configured. A suite whose tests set their own trace with `test.use` is
 never recorded this way. Screenshots and video show page
 content. A trace records HTTP requests and responses, which means headers,
-cookies and bearer tokens your tests obtained against your app. Nothing
-redacts the report before upload. If that is not acceptable, turn tracing off
-for the Peeps job, or do not run `report`/`run` modes. Attach modes enable
+cookies and bearer tokens your tests obtained against your app. The action
+masks the secrets it knows before upload: the passwords and API keys Peeps sent
+the job, and the job's variables named like a credential (README, "Secrets in
+a run's files"). It does not know a token your app issued during a test, or a
+secret under another name, and it does not change screenshots or video. If that
+is not acceptable, turn tracing off for the Peeps job, or do not run
+`report`/`run` modes. Attach modes enable
 nothing: an attached run uploads what your own config captured.
 
 **An Appium failure sends what was on the device.** The screenshot shows the
 app's screen as the test left it, whatever data it displayed. The page source
 is the text of every element on that screen: labels, field values your test
-typed (the platforms normally show password fields masked; Peeps masks
-nothing), and for a WebView its HTML as the page serialises it, including
-hidden inputs and any token or state embedded in the markup. Nothing redacts either before upload.
+typed (the platforms normally show password fields masked), and for a WebView
+its HTML as the page serialises it, including hidden inputs and any token or
+state embedded in the markup. The secrets the action knows are masked in the
+page source before upload, as in a Playwright report above; the screenshot is
+not changed.
 Passing tests send neither. If that is not acceptable for a suite, use test
 accounts and data in it, or do not run `report`/`run` modes for it.
 

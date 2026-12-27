@@ -238,9 +238,9 @@ function runnerHeaders(env = process.env) {
   return headers;
 }
 var PeepsHttpError = class extends Error {
-  constructor(path30, status, body) {
-    super(`Peeps ${path30} \u2192 ${status}: ${body.slice(0, 500)}`);
-    this.path = path30;
+  constructor(path31, status, body) {
+    super(`Peeps ${path31} \u2192 ${status}: ${body.slice(0, 500)}`);
+    this.path = path31;
     this.status = status;
     this.body = body;
     this.name = "PeepsHttpError";
@@ -319,11 +319,11 @@ var PeepsClient = class {
     );
   }
   /** Raw upload (artifacts). Retries transient failures a couple of times. */
-  async postBytes(path30, bytes) {
+  async postBytes(path31, bytes) {
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await fetch(`${this.env.peepsUrl}${path30}`, {
+        const response = await fetch(`${this.env.peepsUrl}${path31}`, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${await this.token()}`,
@@ -338,9 +338,9 @@ var PeepsClient = class {
         if (response.ok) return;
         const text4 = await response.text();
         if (response.status < 500 && response.status !== 408 && response.status !== 429) {
-          throw new Error(`Peeps ${path30} \u2192 ${response.status}: ${text4.slice(0, 300)}`);
+          throw new Error(`Peeps ${path31} \u2192 ${response.status}: ${text4.slice(0, 300)}`);
         }
-        lastError = new Error(`Peeps ${path30} \u2192 ${response.status}`);
+        lastError = new Error(`Peeps ${path31} \u2192 ${response.status}`);
       } catch (error) {
         lastError = error;
       }
@@ -349,8 +349,8 @@ var PeepsClient = class {
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
   /** GET that treats 204 as "nothing" (long-poll idle) instead of an error. */
-  async getOrNull(path30) {
-    const response = await fetch(`${this.env.peepsUrl}${path30}`, {
+  async getOrNull(path31) {
+    const response = await fetch(`${this.env.peepsUrl}${path31}`, {
       headers: {
         Authorization: `Bearer ${await this.token()}`,
         Accept: "application/json",
@@ -362,12 +362,12 @@ var PeepsClient = class {
     if (response.status === 204) return null;
     const text4 = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path30, response.status, text4);
+      throw new PeepsHttpError(path31, response.status, text4);
     }
     return JSON.parse(text4);
   }
-  async get(path30, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path30}`, {
+  async get(path31, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path31}`, {
       headers: {
         Authorization: `Bearer ${await this.token()}`,
         Accept: "application/json",
@@ -378,12 +378,12 @@ var PeepsClient = class {
     });
     const text4 = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path30, response.status, text4);
+      throw new PeepsHttpError(path31, response.status, text4);
     }
     return JSON.parse(text4);
   }
-  async post(path30, body, signal) {
-    const response = await fetch(`${this.env.peepsUrl}${path30}`, {
+  async post(path31, body, signal) {
+    const response = await fetch(`${this.env.peepsUrl}${path31}`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${await this.token()}`,
@@ -397,7 +397,7 @@ var PeepsClient = class {
     });
     const text4 = await response.text();
     if (!response.ok) {
-      throw new PeepsHttpError(path30, response.status, text4);
+      throw new PeepsHttpError(path31, response.status, text4);
     }
     return text4 ? JSON.parse(text4) : {};
   }
@@ -453,19 +453,19 @@ async function postEvents(peepsUrl, batch, timeoutMs = REQUEST_TIMEOUT_MS) {
 var SETUP_BUDGET_MS = 6e4;
 var MAX_WAIT_MS = 5e3;
 var spent = /* @__PURE__ */ new WeakMap();
-async function setupCall(peeps, path30, body, options = {}) {
+async function setupCall(peeps, path31, body, options = {}) {
   const { budgetMs = SETUP_BUDGET_MS, signal, onRetry, alone = false } = options;
   const account = alone ? {} : peeps;
   for (let tries = 1; ; tries++) {
     const started = Date.now();
     try {
-      return await peeps.post(path30, body, signal);
+      return await peeps.post(path31, body, signal);
     } catch (error) {
       const wait = Math.min(MAX_WAIT_MS, 1e3 * 2 ** (tries - 1));
       const total = (spent.get(account) ?? 0) + (Date.now() - started) + wait;
       spent.set(account, total);
       if (signal?.aborted || !isTransient(error) || total >= budgetMs) throw error;
-      console.log(`[peeps] Peeps did not answer ${path30}, trying again: ${describeError(error)}`);
+      console.log(`[peeps] Peeps did not answer ${path31}, trying again: ${describeError(error)}`);
       await sleep(wait, signal);
       signal?.throwIfAborted();
       onRetry?.();
@@ -599,8 +599,8 @@ function countSpecs(list2) {
 }
 
 // src/report.ts
-var import_node_child_process5 = require("node:child_process");
-var import_node_fs7 = require("node:fs");
+var import_node_child_process9 = require("node:child_process");
+var import_node_fs12 = require("node:fs");
 
 // src/capture-config.ts
 var import_node_crypto3 = require("node:crypto");
@@ -763,9 +763,9 @@ return { default: withEvidence };
 }
 
 // src/report.ts
-var import_promises11 = require("node:fs/promises");
-var import_node_os4 = require("node:os");
-var import_node_path18 = __toESM(require("node:path"));
+var import_promises16 = require("node:fs/promises");
+var import_node_os9 = require("node:os");
+var import_node_path24 = __toESM(require("node:path"));
 
 // src/closing.ts
 var import_promises4 = require("node:fs/promises");
@@ -972,7 +972,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path8 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.20.4";
+var ACTION_VERSION = "1.21.0";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -1362,8 +1362,8 @@ function tokenOf(key, plain2) {
 function identityToken(key, identity2) {
   return `test:${keyedId(key, "test", JSON.stringify([identity2.path, identity2.titlePath, identity2.project, identity2.repeat]))}`;
 }
-function pathToken(key, path30) {
-  return `route:${encodePath(key, path30)}`;
+function pathToken(key, path31) {
+  return `route:${encodePath(key, path31)}`;
 }
 function segmentsOf(route) {
   return route.split("/").map((raw) => raw.split(";", 1)[0]).filter((segment) => segment !== "").map((segment) => {
@@ -1384,8 +1384,8 @@ function encodeMatcher(key, route) {
   });
   return `/${out.join("/")}`;
 }
-function encodePath(key, path30) {
-  const out = segmentsOf(path30).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
+function encodePath(key, path31) {
+  const out = segmentsOf(path31).map((segment) => segment === ":id" ? segment : segmentId(key, segment.toLowerCase()));
   return `/${out.join("/")}`;
 }
 function evidenceTokens(key, evidence) {
@@ -1874,20 +1874,20 @@ var MAX_BLOB_BYTES = 8 * 1024 * 1024;
 var MAX_MEMBERS = 16e3;
 var PROTOCOL_VERSION = 2;
 function peepsTransport(peepsUrl, token) {
-  const send = async (path30, body, contentType, timeoutMs) => {
-    const response = await fetch(`${peepsUrl}${path30}`, {
+  const send = async (path31, body, contentType, timeoutMs) => {
+    const response = await fetch(`${peepsUrl}${path31}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${await token()}`, "Content-Type": contentType, Accept: "application/json", "User-Agent": "peeps-action/0.1" },
       body,
       signal: AbortSignal.timeout(timeoutMs)
     });
     const text4 = await response.text();
-    if (!response.ok) throw new Error(`Peeps ${path30.split("?")[0]} \u2192 ${response.status}`);
+    if (!response.ok) throw new Error(`Peeps ${path31.split("?")[0]} \u2192 ${response.status}`);
     return text4 ? JSON.parse(text4) : {};
   };
   return {
-    postBytes: (path30, bytes, timeoutMs) => send(path30, new Uint8Array(bytes), "application/octet-stream", timeoutMs),
-    postJson: (path30, body, timeoutMs) => send(path30, JSON.stringify(body), "application/json", timeoutMs)
+    postBytes: (path31, bytes, timeoutMs) => send(path31, new Uint8Array(bytes), "application/octet-stream", timeoutMs),
+    postJson: (path31, body, timeoutMs) => send(path31, JSON.stringify(body), "application/json", timeoutMs)
   };
 }
 var say = (message) => console.log(`[peeps] ${message}`);
@@ -2089,16 +2089,16 @@ async function prepareImpact(input2, log = say2) {
 }
 
 // src/evidence/server/static-path.ts
-function isBuildStatic(path30, basePath) {
+function isBuildStatic(path31, basePath) {
   const base = basePath && basePath !== "/" ? basePath.replace(/\/+$/, "") : "";
-  const bare = base && path30.startsWith(`${base}/`) ? path30.slice(base.length) : base ? null : path30;
+  const bare = base && path31.startsWith(`${base}/`) ? path31.slice(base.length) : base ? null : path31;
   return bare !== null && bare.startsWith("/_next/static/") && bare.length > "/_next/static/".length;
 }
 
 // src/reach/match.ts
-function surfaceMeetsPath(surface, path30) {
+function surfaceMeetsPath(surface, path31) {
   const want = segments(surface);
-  const have = segments(path30);
+  const have = segments(path31);
   if (want.includes(MANY)) return manyMeet(want, have);
   for (let i = 0; i < want.length; i++) {
     const segment = want[i];
@@ -2112,8 +2112,8 @@ function surfaceMeetsPath(surface, path30) {
   }
   return want.length === have.length;
 }
-function segments(path30) {
-  return path30.split("/").map((segment) => segment.split(";")[0]).filter((segment) => segment !== "");
+function segments(path31) {
+  return path31.split("/").map((segment) => segment.split(";")[0]).filter((segment) => segment !== "");
 }
 function readable(segment) {
   try {
@@ -2199,8 +2199,8 @@ function surfaceMeetsFetched(surface, fetched) {
 var ATTRIBUTION_BUDGET = 5e5;
 var NEXT_DATA = /^\/_next\/data\/([^/]+)\/(.*)\.json$/;
 var METADATA = /^\/(?:favicon\.ico|robots\.txt|sitemap(?:-\d+)?\.xml|manifest\.(?:json|webmanifest)|(?:apple-)?icon[^/]*\.(?:png|jpe?g|ico|svg)|(?:opengraph|twitter)-image[^/]*\.(?:png|jpe?g|gif))$/;
-function normalisePath(path30) {
-  const [bare, query] = path30.split("?", 2);
+function normalisePath(path31) {
+  const [bare, query] = path31.split("?", 2);
   const p = bare.length > 1 ? bare.replace(/\/+$/, "") : bare;
   if (p.endsWith("/_next/image") && query !== void 0) {
     const url = new URLSearchParams(query).get("url");
@@ -2223,22 +2223,22 @@ function attribute(input2) {
   const base = input2.basePath && input2.basePath !== "/" ? input2.basePath.replace(/\/+$/, "") : "";
   const knownRoute = (page) => input2.routes.find((r) => surfaceMeetsFetched(r, page));
   const pageOf = (raw) => {
-    let path30 = normalisePath(raw);
-    if (base && (path30 === base || path30.startsWith(`${base}/`))) path30 = path30.slice(base.length) || "/";
-    if (path30.startsWith("/_next/image?url=")) {
-      const inner = normalisePath(path30.slice("/_next/image?url=".length));
+    let path31 = normalisePath(raw);
+    if (base && (path31 === base || path31.startsWith(`${base}/`))) path31 = path31.slice(base.length) || "/";
+    if (path31.startsWith("/_next/image?url=")) {
+      const inner = normalisePath(path31.slice("/_next/image?url=".length));
       return inner.startsWith("/_next/image") ? null : pageOf(inner);
     }
-    if (path30 === "/_next/image" || isBuildStatic(path30) || input2.staticAssets.has(path30) || input2.publicFiles?.has(path30)) return "static";
-    if (METADATA.test(path30) && !knownRoute(path30)) return "static";
-    const data = NEXT_DATA.exec(path30);
+    if (path31 === "/_next/image" || isBuildStatic(path31) || input2.staticAssets.has(path31) || input2.publicFiles?.has(path31)) return "static";
+    if (METADATA.test(path31) && !knownRoute(path31)) return "static";
+    const data = NEXT_DATA.exec(path31);
     if (data) return data[1] === input2.buildId ? data[2] === "index" ? "/" : `/${data[2]}` : null;
-    if (path30 === "/_next" || path30.startsWith("/_next/")) return null;
-    return path30;
+    if (path31 === "/_next" || path31.startsWith("/_next/")) return null;
+    return path31;
   };
   const covers = (bound, page) => bound.state === "verified" ? bound.routes.some((route) => surfaceMeetsFetched(route, page)) : knownRoute(page) !== void 0;
   const landed = {};
-  const key = (method, path30) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path30)}`;
+  const key = (method, path31) => `${(method ?? "GET").toUpperCase()} ${normalisePath(path31)}`;
   const invocations = [];
   for (const invocation of input2.invocations) {
     if (stopped) break;
@@ -2326,7 +2326,7 @@ function attributionInputOf(gathered) {
   };
 }
 function attributionLines(result, routes = []) {
-  const shown = (path30) => routes.find((r) => surfaceMeetsFetched(r, path30)) ?? path30.split("/").map((seg) => /\d|^.{25,}$/.test(seg) ? ":id" : seg).join("/");
+  const shown = (path31) => routes.find((r) => surfaceMeetsFetched(r, path31)) ?? path31.split("/").map((seg) => /\d|^.{25,}$/.test(seg) ? ":id" : seg).join("/");
   const lines = result.invocations.map((invocation, i) => `invocation ${i + 1}: excess ${invocation.excess.length > 0 ? invocation.excess.join(", ") : "none"}, served unexplained: ${invocation.servedUnexplained ? "yes" : "no"}`);
   const { cause, run, route } = result.qualification;
   lines.push(cause === null ? "attribution: every request is in its test's bound" : `attribution refuses: ${cause}${run ? ` (run ${run})` : ""}${route ? ` at ${shown(route)}` : ""}`);
@@ -3429,8 +3429,8 @@ function windowsOf(records) {
   }
   return out;
 }
-function routeMeetsPath(route, path30) {
-  return surfaceMeetsPath(route.replace(/^route:/, ""), path30);
+function routeMeetsPath(route, path31) {
+  return surfaceMeetsPath(route.replace(/^route:/, ""), path31);
 }
 function resetIsTotal(states, resetPath) {
   if (!states || resetPath === null) return false;
@@ -3817,750 +3817,65 @@ async function negotiateTargetedRuns(env, peeps, log = addMask) {
   }
 }
 
-// src/report.ts
-var MAX_UPLOAD_BYTES = 128 * 1024 * 1024;
-var NARROWED_DEFAULT_RETRIES = 1;
-function plannedTestsOf(list2, rootDir) {
-  return listedTestsOf(list2, rootDir).map(({ path: path30, titlePath, pwProject }) => ({ path: path30, titlePath, pwProject }));
-}
-function listedTestsOf(list2, rootDir) {
-  const out = [];
-  const trimmed = rootDir.trim();
-  const root = trimmed === "" || trimmed === "." || trimmed === "./" ? "" : trimmed.replace(/^\.\//, "").replace(/\/+$/, "");
-  const walk3 = (suite, titles, isFile) => {
-    const next = isFile ? titles : [...titles, suite.title];
-    for (const spec of suite.specs ?? []) {
-      const file = spec.file.replace(/^\.\//, "");
-      const specPath = root === "" ? file : `${root}/${file}`;
-      const projects = (spec.tests ?? []).map(
-        (t) => t.projectName ?? ""
-      );
-      for (const pwProject of projects.length ? [...new Set(projects)] : [""]) {
-        const specTitles = [...next, spec.title];
-        const tags = (spec.tags ?? []).map((tag) => `@${tag}`);
-        out.push({ path: specPath, titlePath: specTitles.join(" \u203A "), pwProject, file, titles: specTitles, tags });
-      }
-    }
-    for (const child of suite.suites ?? []) walk3(child, next, false);
-  };
-  for (const suite of list2.suites) walk3(suite, [], true);
-  return out;
-}
-function singleWebServer(webServer) {
-  if (typeof webServer !== "object" || webServer === null || Array.isArray(webServer)) return null;
-  const { command, cwd } = webServer;
-  return typeof command === "string" && cwd === void 0 ? command : null;
-}
-function harnessJobOf(env, list2, rootDirAbs, specFiles) {
-  const abs = (file) => import_node_path18.default.resolve(rootDirAbs, file);
-  const projects = list2.config.projects ?? [];
-  const hooks = list2.config.globalSetups && list2.config.globalTeardowns ? [...list2.config.globalSetups, ...list2.config.globalTeardowns] : null;
-  return {
-    appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
-    webServer: singleWebServer(list2.config.webServer),
-    webServerDir: list2.config.configFile ? import_node_path18.default.dirname(abs(list2.config.configFile)) : null,
-    extraEnv: [],
-    env: { ...process.env, CI: "1" },
-    // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
-    suite: {
-      config: list2.config.configFile ? abs(list2.config.configFile) : null,
-      specs: specFiles.map((file) => import_node_path18.default.resolve(env.workspace, file)),
-      globalSetups: (hooks ?? [list2.config.globalSetup ?? [], list2.config.globalTeardown ?? []].flat()).map(abs)
-    },
-    hooksUnreadable: hooks === null,
-    projects: projects.length > 0 ? projects.map((p) => ({ name: p.name, dependencies: p.dependencies, use: p.use })) : void 0,
-    workers: list2.config.workers,
-    retries: projects.every((p) => typeof p.retries === "number") && projects.length > 0 ? projects.map((p) => ({ project: p.name, retries: p.retries })) : void 0,
-    matrix: { leg: process.env.GITHUB_JOB ?? "", values: null }
-  };
-}
-async function runReport(env, peeps, options) {
-  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
-  const list2 = await listTests(env);
-  const rootDirAbs = list2.config.rootDir ?? env.workingDirectory;
-  const rootDir = import_node_path18.default.relative(env.workspace, rootDirAbs).split(import_node_path18.default.sep).join("/") || ".";
-  const tests = plannedTestsOf(list2, rootDir);
-  console.log(`[peeps] report: ${tests.length} tests at ${env.sha.slice(0, 7)} (${env.ref ?? "?"})`);
-  const jobUrl = env.runUrl;
-  const files = await specFilePayload(env, list2);
-  const specFiles = specFilesOf(list2).map((file) => import_node_path18.default.relative(env.workspace, import_node_path18.default.join(rootDirAbs, file)).split(import_node_path18.default.sep).join("/"));
-  const started = Date.now();
-  const matrixLeg = options.matrixLeg;
-  const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
-  const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
-  if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
-  let codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
-  const sharded = filterOf(list2.config).length > 0;
-  const whole3 = codecVersion < 3 ? null : sharded ? await wholeList(env) : list2;
-  let setsFields = announceSetsOf({ codecVersion, list: list2, whole: whole3, rootDir, leg: null });
-  if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
-  let fingerprinted;
-  const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
-  const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list2, fingerprintRead) : void 0;
-  try {
-    let impact = negotiated.collect ? await (options.prepareImpact ?? prepareImpact)({
-      appDir: env.workingDirectory,
-      sha: env.sha,
-      eventName: env.eventName,
-      leg: process.env.GITHUB_JOB ?? "",
-      collect: negotiated.collect,
-      repository: await localRepository(env.workspace),
-      transport: peepsTransport(env.peepsUrl, () => peeps.token()),
-      harness: harnessJobOf(env, list2, rootDirAbs, specFiles),
-      legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list2.config.shard, ...matrixLeg.parts }
-    }) : null;
-    fingerprinted();
-    const leg = impact?.leg ?? null;
-    const named3 = namedLegCodec(codecVersion, leg);
-    if (named3.log) console.log(`[peeps] ${named3.log}`);
-    if (named3.codecVersion !== codecVersion) {
-      codecVersion = named3.codecVersion;
-      setsFields = announceSetsOf({ codecVersion, list: list2, whole: whole3, rootDir, leg: null });
-    }
-    const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
-    const announce = {
-      sha: env.sha,
-      jobUrl,
-      baseUrl: process.env.BASE_URL ?? null,
-      tests,
-      files,
-      ...announceFieldsOf(negotiated),
-      ...setsFields,
-      // The leg whenever there is one: the fingerprint went up under it, so the exact base finds it (Fable N11).
-      ...codecVersion >= 3 && leg ? { leg } : {},
-      // The tested tree, for S3b (review sol 15).
-      ...treeSha ? { treeSha } : {},
-      ...announceIdentity()
-    };
-    let reach = computed;
-    let saidTooLarge = false;
-    const sized = (body) => {
-      const fit = withinWireCap(body, [["inventory", "filter"]]);
-      if (fit.dropped.length > 0 && !saidTooLarge) console.log("[peeps] not sending the test inventory: the announce would be past what Peeps takes in one request");
-      saidTooLarge ||= fit.dropped.length > 0;
-      return fit.body;
-    };
-    let response;
-    try {
-      response = await announceRun(peeps, sized({ ...announce, ...reach ? { reach } : {}, ...impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {} }));
-    } catch (error) {
-      if (!reach && !impact || !(error instanceof PeepsHttpError) || error.status >= 500 || error.status === 401 || error.status === 403) throw error;
-      console.log(`[peeps] Peeps refused what this ${reach ? "pull request reaches" : "job recorded"} (${error.status}), so everything runs and nothing is recorded`);
-      reach = void 0;
-      impact = null;
-      response = await announceRun(peeps, sized(announce));
-    }
-    const recorded = impact?.projects.slice(0, MAX_RECEIPTS).map((project) => ({ project, batch: response.batches.find((b) => b.projectId === project.projectId) })).filter((p) => p.batch !== void 0).map(({ project, batch }) => ({ ...project, batchId: batch.batchId, runIds: batch.runs.map((run) => run.runId) }));
-    const conflict = recorded?.some((p) => p.collect.coverage) ? await coverageConflictIn([rootDirAbs, env.workingDirectory]) : null;
-    if (conflict) console.log(`[peeps] not recording browser coverage: ${conflict}`);
-    const planned = recorded && recorded.length > 0 ? serverPlanOf(env, recorded, rootDirAbs, testFilesOf(list2), list2.config.shard, shardHoldsWholeFiles(list2, whole3, rootDir)) : null;
-    const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
-    if (earlyAmbient && !server) await earlyAmbient;
-    const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
-    const [read, contracts] = await Promise.all([boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list2)), wantsV3 ? workspaceContracts(env.workspace, specFiles) : Promise.resolve(null)]);
-    const bounds = read ? Promise.resolve(read.bounds) : void 0;
-    const v3 = bounds ? { inventory: whole3 ? bounded(inventoryOf(whole3, rootDir)) : null, states: impact?.states ?? null, workers: list2.config.workers ?? null, contracts } : void 0;
-    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {}, ...v3 ? { v3 } : {} } } : {};
-    const runs = response.batches.flatMap((b) => b.runs);
-    const unmatched = response.batches.flatMap((b) => b.unmatched);
-    console.log(
-      `[peeps] planned ${runs.length} run(s) in ${response.batches.length} batch(es); ${unmatched.length} test(s) unknown to Peeps`
-    );
-    for (const u of unmatched.slice(0, 10)) console.log(`[peeps]   unknown: ${u.path} \u203A ${u.titlePath}`);
-    const batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
-    const sets = codecVersion >= 3 ? response.batches.map((b) => ({ batchId: b.batchId, tests: [...b.runs, ...b.unmatched] })) : void 0;
-    let footprints;
-    if (negotiated.protocol && response.batches.some((b) => b.collectFootprints === true)) {
-      const globalSetups = [list2.config.globalSetup ?? []].flat().map((file) => import_node_path18.default.relative(env.workspace, import_node_path18.default.resolve(rootDirAbs, file)).split(import_node_path18.default.sep).join("/"));
-      const sources = await workspaceTestSources(env.workspace, specFiles, globalSetups);
-      for (const { file, why } of sources.reasons.slice(0, 5)) console.log(`[peeps] not recording footprints: ${file}: ${why}`);
-      if (sources.reasons.length > 0) console.log("[peeps] so every test here reads unknown, and always runs");
-      footprints = { origins: response.batches.flatMap((b) => b.footprintOrigins ?? []), hiddenRequests: sources.hiddenRequests, record: sources.reasons.length === 0 };
-    }
-    const listed = listedTestsOf(list2, rootDir);
-    const reporterRuns = withReporterTitles(runs, listed);
-    if (!answeredNarrowed(response)) {
-      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
-      return;
-    }
-    if (!isNarrowed(response)) {
-      console.log("[peeps] not narrowing, running the full suite: Peeps did not narrow every project's batch");
-      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
-      return;
-    }
-    const selected = [...runs, ...unmatched];
-    if (selected.length === 0) {
-      console.log("[peeps] narrowed to 0 test(s) for this pull request");
-      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
-      return;
-    }
-    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded ? list2 : null);
-    if (grep === null) {
-      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
-      return;
-    }
-    console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
-    const workers = typeof list2.config.workers === "number" ? list2.config.workers : null;
-    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null, allTests: tests.length } });
-  } finally {
-    fingerprinted();
-    await earlyAmbient;
-  }
-}
-var named = (tests) => tests.slice(0, 10).map((test) => `${test.path} \u203A ${test.titlePath}`).join("; ");
-var instancesOf = (list2, rootDir) => inventoryOf(list2, rootDir).map((test) => ({ path: test.path, titlePath: test.titlePath.join(" \u203A "), pwProject: test.project }));
-async function verifiedGrep(env, selected, listed, rootDir, own = null) {
-  const fallBack = (why) => {
-    console.log(`[peeps] not narrowing, running the full suite: ${why}`);
-    return null;
-  };
-  const unlisted = selectionDifference(selected, listed).missing;
-  if (unlisted.length > 0) {
-    return fallBack(`${unlisted.length} selected test(s) not in Playwright's list: ${named(unlisted)}`);
-  }
-  const grep = exactGrepFor(selected, listed);
-  const bytes = Buffer.byteLength(grep);
-  if (bytes > MAX_GREP_BYTES) return fallBack(`its grep is ${bytes} bytes, over the limit of ${MAX_GREP_BYTES}`);
-  let foundList;
-  try {
-    foundList = await listTests(env, [...own ? [UNSHARD] : [], "--grep", grep, "--no-deps"]);
-  } catch (error) {
-    const why = error.stderr || String(error);
-    return fallBack(`Playwright could not list the grep's tests: ${why.slice(0, 500)}`);
-  }
-  const { missing, extra } = selectionDifference(selected, listedTestsOf(foundList, rootDir));
-  if (missing.length > 0) return fallBack(`${missing.length} test(s) not selected by its grep: ${named(missing)}`);
-  if (extra.length > 0) return fallBack(`${extra.length} other test(s) also selected by its grep: ${named(extra)}`);
-  const repeated = own ? unshardedRepeats(selected, instancesOf(own, rootDir), instancesOf(foundList, rootDir)) : [];
-  if (repeated.length > 0) return fallBack(`${repeated.length} selected test(s) repeat, and the config's shards may split their repeats: ${named(repeated)}`);
-  return grep;
-}
-async function completeBatches(peeps, batches, executed, sets) {
-  const closing = new Closing(peeps);
-  for (const b of batches) {
-    try {
-      await closing.complete(b.batchId, { reportUploaded: false, ...executed ? { executed } : {}, ...sets ? { effective: [], terminals: [] } : {} });
-    } catch (error) {
-      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
-    }
-  }
-}
-async function executeAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises11.mkdtemp)(import_node_path18.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
-  const planFile = import_node_path18.default.join(scratch, "plan.json");
-  const reportDir = import_node_path18.default.join(scratch, "report");
-  const undeliveredDir = import_node_path18.default.join(scratch, "undelivered");
-  const wantsIsolation = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
-  const notOwned = wantsIsolation !== null && !await ownable(env);
-  if (notOwned) console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-  const isolating = notOwned ? null : wantsIsolation;
-  const narrowed = input2.narrowed === true && !notOwned;
-  const plan = { peepsUrl: env.peepsUrl, rootDir: input2.rootDir, runs: input2.runs, undeliveredDir };
-  if (narrowed) plan.narrowed = true;
-  if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
-  const evidence = input2.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)()).catch(() => null) : null;
-  if (evidence) plan.evidence = { dir: evidence.dir, ...input2.impact?.bounds ? { physical: true } : {} };
-  const physical = plan.evidence?.physical === true;
-  const setsDir = input2.sets ? import_node_path18.default.join(scratch, "sets") : null;
-  if (setsDir) {
-    await (0, import_promises11.mkdir)(setsDir, { recursive: true, mode: 448 });
-    plan.sets = { dir: setsDir };
-  }
-  let isolationEntries = null;
-  let invocations = 1;
-  await (0, import_promises11.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
-  let exitCode;
-  let ranFullSuite = input2.ranFullSuite === true || notOwned;
-  let executed = notOwned && input2.executed && input2.isolation?.allTests !== void 0 ? { mode: "full", tests: input2.isolation.allTests } : input2.executed;
-  const fullRun = () => {
-    ranFullSuite = true;
-    if (executed && input2.isolation?.allTests !== void 0) executed = { mode: "full", tests: input2.isolation.allTests };
-  };
-  try {
-    const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path18.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
-    const plan2 = input2.impact?.server;
-    let server;
-    const ambient = plan2?.ambient ? await plan2.ambient : null;
-    const ambientFailed = plan2?.ambient !== void 0 && ambient === null;
-    if (evidence && plan2 && !input2.selection && coverage !== void 0 && !ambientFailed) {
-      const blobDir = import_node_path18.default.join(scratch, "blobs");
-      invocations = 0;
-      const recorded = await recordServer({
-        app: { ...plan2.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
-        specs: plan2.specs,
-        preload: realOr(import_node_path18.default.join(__dirname, "evidence-preload.js")),
-        coverageDir: import_node_path18.default.join(scratch, "server-coverage"),
-        scripts: input2.impact.fingerprint.scripts,
-        sources: new Set(input2.impact.fingerprint.files.values()),
-        tracked: plan2.tracked,
-        nextDir: plan2.nextDir,
-        ...ambient ? { ambient: Promise.resolve(ambient) } : {},
-        runTests: (files, index) => {
-          if (files !== null) invocations += 1;
-          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec", ...files === null ? {} : { PEEPS_INVOCATION_INDEX: String(index) } }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path18.default.join(blobDir, `report-${index}.zip`), ...plan2.unshard ? { unshard: true } : {} }, false, physical);
-        },
-        // Every attempt: an unplanned one is in its invocation's tests (attribution checks its requests as all-routes; its window bounds isolation), but holds no server footprint.
-        attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null, ...record.unplanned ? { unplanned: true } : {} }))
-      });
-      exitCode = recorded.exitCode;
-      server = recorded.server;
-      await mergeReports(env, blobDir, reportDir);
-    } else if (isolating && evidence) {
-      let run = null;
-      try {
-        run = await runInvocation(
-          { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
-          { dir: import_node_path18.default.join(scratch, "requests"), preload: realOr(import_node_path18.default.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
-          () => runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, true)
-        );
-      } catch (error) {
-        if (!(error instanceof AppNotOwned)) throw error;
-        console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
-        fullRun();
-      }
-      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, false, input2.footprints?.record === true, coverage);
-      else exitCode = run.exitCode;
-      const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
-      const requests = run && ownedCleanly(problems) ? run.coverage?.requests : void 0;
-      const facts = await workspaceFixtureFacts(env.workspace, isolating.specFiles);
-      const attempts = windowsOf(evidence.read("att-"));
-      const records = evidence.read("att-");
-      const isolation = requests ? attemptIsolation(attempts, requests, { resetPath: facts.resetPath, workers: isolating.workers, resetIsTotal: resetIsTotal(isolating.states, facts.resetPath), teardownProven: facts.teardownProven, confined: confinedBy(isolating.states) }) : [];
-      const identityOf = new Map(records.flatMap((r) => r.identity ? [[r.testId, r.identity]] : []));
-      isolationEntries = isolation.flatMap((a) => {
-        const identity2 = identityOf.get(a.testId);
-        return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
-      });
-      const whole3 = isolation.filter((a) => a.flags.length === 4).length;
-      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole3} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? resetIsTotal(isolating.states, facts.resetPath) ? "" : `, not proven a total reset: ${resetNotTotalWhy(isolating.states, facts.resetPath)}` : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
-    } else {
-      exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? void 0 : input2.selection, input2.extraEnv, narrowed, input2.footprints?.record === true, coverage, void 0, false, physical);
-    }
-    if (evidence && input2.impact) {
-      await recordEvidence(env, peeps, input2.impact, evidence, { coverage: coverage !== void 0, har: input2.footprints?.record === true }, server).catch((error) => {
-        console.log(`[peeps] not recording what this job's tests ran: ${String(error).slice(0, 300)}`);
-      });
-    }
-  } finally {
-    await evidence?.dispose().catch((error) => console.log(`[peeps] could not remove the evidence scratch directory: ${String(error).slice(0, 300)}`));
-  }
-  const read = input2.sets ? await readSets(setsDir, invocations).catch(() => ({ effective: null, terminals: null })) : null;
-  const completion = input2.sets ? completionFields(input2.sets, { ...read, isolation: isolationEntries && boundedIsolation(isolationEntries) }) : null;
-  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
-  let reportUploaded = false;
-  for (const b of input2.batches) {
-    try {
-      const uploaded = await uploadReport(peeps, b.batchId, reportDir);
-      reportUploaded = uploaded > 0;
-      console.log(`[peeps] uploaded ${uploaded} report file(s) for batch ${b.batchNumber}`);
-    } catch (error) {
-      console.log(`[peeps] report upload failed for batch ${b.batchId}: ${String(error)}`);
-    }
-    try {
-      const fit = withinWireCap(
-        {
-          reportUploaded,
-          ...ranFullSuite ? { ranFullSuite: true } : {},
-          ...executed ? { executed } : {},
-          ...completion?.get(b.batchId) ?? {}
-        },
-        [["isolation"], ["effective", "terminals"]]
-      );
-      if (fit.dropped.length > 0) console.log(`[peeps] not sending ${fit.dropped.join(", ")} for batch ${b.batchNumber}: past what Peeps takes in one request`);
-      await closing.complete(b.batchId, fit.body);
-    } catch (error) {
-      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
-    }
-  }
-  console.log(`[peeps] playwright exited with ${exitCode}`);
-  if (exitCode !== 0) process.exitCode = exitCode;
-}
-var MAX_RECEIPTS = 16;
-async function basePathOf(nextDir) {
-  try {
-    const manifest = JSON.parse(await (0, import_promises11.readFile)(import_node_path18.default.join(nextDir, "routes-manifest.json"), "utf8"));
-    return typeof manifest.basePath === "string" ? manifest.basePath : "";
-  } catch {
-    return "";
-  }
-}
-var BOUNDS_BUDGET_MS = 2e4;
-function unionBounds(results) {
-  const out = /* @__PURE__ */ new Map();
-  for (const r of results) {
-    const key = `${r.file}:${r.line}`;
-    const had = out.get(key);
-    const producers = [.../* @__PURE__ */ new Set([...had?.producers ?? [], ...r.producers ?? []])].sort();
-    if (!had) out.set(key, { bound: r.bound, producers });
-    else if (had.bound.state !== "verified") out.set(key, { bound: had.bound, producers });
-    else if (r.bound.state !== "verified") out.set(key, { bound: r.bound, producers });
-    else out.set(key, { bound: { state: "verified", routes: [.../* @__PURE__ */ new Set([...had.bound.routes, ...r.bound.routes])].sort() }, producers });
-  }
-  return out;
-}
-async function boundsBeforeTests(wanted, read) {
-  return wanted ? { bounds: await read() } : void 0;
-}
-function boundsRequestOf(env, specFiles, list2, files) {
-  const rel = (file) => import_node_path18.default.relative(env.workspace, file).split(import_node_path18.default.sep).join("/");
-  const appRoot = rel(env.workingDirectory);
-  const hooks = [...list2.config.globalSetups ?? [], ...list2.config.globalTeardowns ?? []];
-  const ownHosts = [...hostsOf([...env.app ? [env.app.readyUrl] : [], ...(list2.config.projects ?? []).flatMap((p) => p.use?.baseURL === void 0 ? [] : [p.use.baseURL])])];
-  return {
-    kind: "testBounds",
-    root: env.workspace,
-    specs: specFiles,
-    appRoots: [appRoot === "" || appRoot === "." ? "" : appRoot],
-    files,
-    globalSetups: hooks.map(rel),
-    // Hooks the --list couldn't list while the config names one: what they do is unknown.
-    ...list2.config.globalSetups === void 0 && (list2.config.globalSetup || list2.config.globalTeardown) ? { hooksUnread: true } : {},
-    ...list2.config.configFile ? { config: rel(list2.config.configFile) } : {},
-    // The app's own hosts (the ready URL, a project's baseURL): a literal URL on one is this app's edge (review Fable final, non-blocking 5).
-    ...ownHosts.length > 0 ? { ownHosts } : {}
-  };
-}
-async function boundsOf(env, specFiles, list2) {
-  const files = await localRepository(env.workspace).then((repo) => repo.git("ls-files", "-z")).then((out) => out.split("\0").filter(Boolean)).catch(() => null);
-  if (!files) return null;
-  const answer = await runBundled(import_node_path18.default.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list2, files), BOUNDS_BUDGET_MS).catch(() => null);
-  if (!answer || answer === "timeout") return null;
-  return { byLocation: unionBounds(answer.results), routes: answer.routes, publicFiles: answer.publicFiles ?? [] };
-}
-async function recordEvidence(env, peeps, impact, scratch, collected, server, writer) {
-  const records = scratch.read("att-");
-  const coverage = scratch.read("cov-");
-  const contexts = scratch.read("ctx-");
-  const taints = scratch.read("taint-");
-  let attributed = null;
-  if (server?.invocations && impact.bounds) {
-    const started = Date.now();
-    const got = await impact.bounds;
-    if (!got) console.log("[peeps] attribution: the tests' bounds couldn't be read in time, so these footprints stay at version 2");
-    else {
-      const staticAssets = new Set([...impact.fingerprint.scripts.keys(), ...impact.fingerprint.sheets.keys()].filter((f) => f.startsWith("static/")).map((f) => `/_next/${f}`));
-      let buildId = "";
-      try {
-        buildId = (await (0, import_promises11.readFile)(import_node_path18.default.join(env.workingDirectory, ".next", "BUILD_ID"), "utf8")).trim();
-      } catch {
-        buildId = "";
-      }
-      const basePath = await basePathOf(import_node_path18.default.join(env.workingDirectory, ".next"));
-      const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path18.default.relative(env.workspace, record.file).split(import_node_path18.default.sep).join("/")}:${record.line}`) : void 0;
-      const deadline = Date.now() + 5e3;
-      const result = attribute({
-        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath }),
-        shouldStop: () => Date.now() > deadline
-      });
-      for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
-      console.log(`[peeps] attribution took ${Date.now() - started} ms`);
-      attributed = { result, bounds: got, locate, basePath };
-    }
-  }
-  const contracts = attributed && impact.v3 ? impact.v3.contracts : null;
-  if (attributed && impact.v3 && (!contracts || contracts.contracts === null)) console.log("[peeps] the contract tests couldn't be read, so these footprints stay at version 2");
-  if (attributed && impact.v3 && contracts && contracts.direct === null) console.log("[peeps] what the tests' own code touches couldn't be read in time, so these footprints stay at version 2");
-  const transport = peepsTransport(env.peepsUrl, () => peeps.token());
-  const pgLog = process.env.PEEPS_PG_LOG;
-  const tables = pgLog && impact.projects.some((p) => p.collect.tables) ? await collectTables(import_node_path18.default.resolve(env.workspace, pgLog)) : void 0;
-  if (tables) console.log(tables.partial.length === 0 ? `[peeps] read ${tables.keys.length} table key(s) from the Postgres log${tables.errored ? ` (${tables.errored} statement(s) that errored left out)` : ""}` : `[peeps] not recording tables: the Postgres log doesn't prove them (${tables.reasons.join(", ")})`);
-  for (const project of impact.projects) {
-    const runs = new Set(project.runIds);
-    const own = records.filter((record) => runs.has(record.runId));
-    const tests = new Set(own.map((record) => record.testId));
-    let job;
-    try {
-      job = membersOf(
-        firstAttempts(own),
-        coverage.filter((file) => tests.has(file.testId)),
-        impact.fingerprint,
-        { coverage: collected.coverage && project.collect.coverage, har: collected.har, tables: project.collect.tables ? tables : void 0 },
-        contexts,
-        taints,
-        project.collect.coverage ? server : void 0
-      );
-    } catch (error) {
-      console.log(`[peeps] not recording what this job's tests ran: its evidence couldn't be read (${String(error).slice(0, 300)})`);
-      continue;
-    }
-    if (job.measured.length === 0) continue;
-    const ok = await uploadEvidence(transport, {
-      batchId: project.batchId,
-      key: project.collect.key,
-      layers: job.layers,
-      measured: job.measured,
-      loadedFiles: job.loadedFiles,
-      ambient: job.ambient,
-      browser: job.browser,
-      codecVersion: project.collect.codecVersion,
-      members: job.members,
-      ...writer !== void 0 ? { writer } : {},
-      // Version 3 (A12): A4's bounds, producers, invocations and verdict (refusal included,
-      // review sol 17), A7's inventory, A11's contracts and isolation, A9's effects. Any part
-      // missing or unproven, and the composer writes version 2.
-      ...attributed ? {
-        v3: composeV3Parts({
-          records: own,
-          // Every attempt that ran against the app bounds this project's isolation: other projects' and unplanned ones too.
-          jobRecords: records,
-          attributed,
-          inventory: impact.v3?.inventory ?? null,
-          contractFiles: contracts?.contracts ?? null,
-          invocations: server?.invocations ?? [],
-          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, resetBlind: contracts.resetBlind, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
-          states: impact.v3?.states ?? null,
-          routes: attributed.bounds.routes,
-          direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null
-        })
-      } : {}
-    });
-    if (ok) console.log(`[peeps] recorded what ${job.members.length} test(s) ran`);
-  }
-}
-var UNSHARD = "--shard=1/1";
-function selectionArgs(selection) {
-  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, ...selection.files.map(specFilter)];
-}
-function invocationArgs(invocation) {
-  if (invocation.files === null) return ["--grep", "(?!)", "--pass-with-no-tests"];
-  return [...invocation.unshard ? [UNSHARD] : [], ...invocation.files.map(specFilter)];
-}
-async function wholeList(env) {
-  try {
-    return await listTests(env, [UNSHARD]);
-  } catch (error) {
-    console.log(`[peeps] could not list the whole suite past the config's shard: ${String(error.stderr || error).slice(0, 300)}`);
-    return null;
-  }
-}
-var AppNotOwned = class extends Error {
-  constructor() {
-    super("the action couldn't take Playwright's webServer over");
-  }
-};
-async function ownable(env) {
-  try {
-    const capture = await prepareCaptureConfig(env, { ownsApp: true });
-    await capture.cleanup();
-    return true;
-  } catch (error) {
-    console.warn(`[peeps] the wrapper config that lifts Playwright's webServer couldn't be built: ${String(error).slice(0, 300)}`);
-    return false;
-  }
-}
-async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, ownsApp = false, physical = false) {
-  const reporterPath = import_node_path18.default.join(__dirname, "reporter.js");
-  const reporters = invocation ? invocation.files === null ? "list" : `${reporterPath},list${invocation.blobFile ? ",blob" : ""}` : `${reporterPath},list,html`;
-  const args = ["playwright", "test", `--reporter=${reporters}`];
-  let capture;
-  try {
-    capture = await prepareCaptureConfig(env, {
-      ...narrowed ? { defaultRetries: NARROWED_DEFAULT_RETRIES } : {},
-      ...collectFootprints ? { collectFootprints } : {},
-      ...physical ? { physical } : {},
-      ...coverage ? { coverage } : {},
-      ...invocation || ownsApp ? { ownsApp: true } : {}
-    });
-  } catch (error) {
-    console.warn(`[peeps] screenshot/video defaults could not be applied; using the original config: ${String(error)}`);
-  }
-  if (ownsApp && !capture) throw new AppNotOwned();
-  const configPath = capture?.configPath ?? env.configPath;
-  if (configPath) args.push("--config", configPath);
-  if (selection) args.push(...selectionArgs(selection));
-  if (invocation) args.push(...invocationArgs(invocation));
-  try {
-    return await new Promise((resolve) => {
-      const couldNotStart = (error) => {
-        console.error(`[peeps] could not start Playwright: ${String(error)}`);
-        resolve(1);
-      };
-      try {
-        const child = (0, import_node_child_process5.spawn)("npx", args, {
-          cwd: env.workingDirectory,
-          stdio: "inherit",
-          env: {
-            ...process.env,
-            ...extraEnv,
-            CI: "1",
-            PEEPS_PLAN_FILE: planFile,
-            PLAYWRIGHT_HTML_OUTPUT_DIR: reportDir,
-            PLAYWRIGHT_HTML_OPEN: "never",
-            ...invocation?.blobFile ? { PLAYWRIGHT_BLOB_OUTPUT_FILE: invocation.blobFile } : {}
-          }
-        });
-        child.on("error", couldNotStart);
-        child.on("close", (code) => resolve(code ?? 1));
-      } catch (error) {
-        couldNotStart(error);
-      }
-    });
-  } finally {
-    await capture?.cleanup().catch((error) => {
-      console.warn(`[peeps] could not remove temporary capture config: ${String(error)}`);
-    });
-  }
-}
-function realOr(file) {
-  try {
-    return (0, import_node_fs7.realpathSync)(file);
-  } catch {
-    return file;
-  }
-}
-function startEarlyAmbient(env, collect, list2, startAfter) {
-  if (!env.app || !collect.some((c) => c.coverage) || process.env.NODE_V8_COVERAGE || list2.config.shard) return void 0;
-  let nextDir;
-  try {
-    nextDir = (0, import_node_fs7.realpathSync)(import_node_path18.default.join(env.workingDirectory, ".next"));
-  } catch {
-    return void 0;
-  }
-  const app = env.app;
-  return (async () => {
-    const dir = await (0, import_promises11.mkdtemp)(import_node_path18.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-ambient-"));
-    return runAmbient({
-      app: { ...app, cwd: env.workingDirectory, env: { ...process.env, CI: "1" } },
-      preload: realOr(import_node_path18.default.join(__dirname, "evidence-preload.js")),
-      coverageDir: dir,
-      nextDir,
-      startAfter,
-      runTests: () => runPlaywright(env, "", "", void 0, { PEEPS_INVOCATION: "ambient" }, false, false, void 0, { files: null, blobFile: null })
-    });
-  })().catch((error) => {
-    console.log(`[peeps] not recording server evidence: the ambient run failed (${String(error).slice(0, 200)})`);
-    return null;
-  });
-}
-function trackedFiles(dir) {
-  try {
-    const root = (0, import_node_fs7.realpathSync)((0, import_node_child_process5.execFileSync)("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
-    const listed = (0, import_node_child_process5.execFileSync)("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-    return new Set(listed.split("\0").filter(Boolean).map((file) => import_node_path18.default.join(root, file).split(import_node_path18.default.sep).join("/")));
-  } catch {
-    return /* @__PURE__ */ new Set();
-  }
-}
-function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard, wholeFiles = false) {
-  if (!env.app || !recorded.some((project) => project.collect.coverage)) return null;
-  if (shard && !wholeFiles) {
-    console.log("[peeps] not recording server evidence: the config shards its suite, and this shard holds only part of a file");
-    return null;
-  }
-  if (process.env.NODE_V8_COVERAGE) {
-    console.log("[peeps] not recording server evidence: NODE_V8_COVERAGE is already set in this job");
-    return null;
-  }
-  let nextDir;
-  try {
-    nextDir = (0, import_node_fs7.realpathSync)(import_node_path18.default.join(env.workingDirectory, ".next"));
-  } catch {
-    console.log("[peeps] not recording server evidence: no Next build in the working directory");
-    return null;
-  }
-  const specs2 = [...new Set(specFiles.map((file) => realOr(import_node_path18.default.resolve(rootDirAbs, file))))].sort();
-  console.log(`[peeps] recording server evidence: ${specs2.length} test file(s) in runs of ${FILES_PER_RUN}, each run with the app to itself, after one ambient run`);
-  const tracked = trackedFiles(env.workingDirectory);
-  return { app: env.app, specs: specs2, nextDir, tracked: (file) => tracked.has(file), ...shard ? { unshard: true } : {} };
-}
-function shardHoldsWholeFiles(list2, whole3, rootDir) {
-  if (!whole3) return false;
-  const byFile = (identities) => {
-    const out = /* @__PURE__ */ new Map();
-    for (const identity2 of identities) out.set(identity2.path, [...out.get(identity2.path) ?? [], identityKey(identity2)]);
-    for (const keys of out.values()) keys.sort();
-    return out;
-  };
-  const mine = byFile(inventoryOf(list2, rootDir));
-  const all = byFile(inventoryOf(whole3, rootDir));
-  return [...mine].every(([file, keys]) => {
-    const every = all.get(file) ?? [];
-    return every.length === keys.length && every.every((key, i) => key === keys[i]);
-  });
-}
-async function readSets(dir, expected) {
-  const names = await (0, import_promises11.readdir)(dir).catch(() => []);
-  const read = async (set) => {
-    const files = names.flatMap((name) => {
-      const at = new RegExp(`^${set}-(\\d+)-(\\d+)\\.json$`).exec(name);
-      return at ? [{ name, pid: Number(at[1]), ms: Number(at[2]) }] : [];
-    }).sort((a, b) => a.ms - b.ms || a.pid - b.pid);
-    if (files.length !== expected) {
-      console.log(`[peeps] not sending the ${set} set: ${files.length} of ${expected} Playwright process(es) wrote it`);
-      return null;
-    }
-    const parts = await Promise.all(files.map(({ name }) => (0, import_promises11.readFile)(import_node_path18.default.join(dir, name), "utf8").then((text4) => JSON.parse(text4)).catch(() => void 0)));
-    return mergeSets(parts);
-  };
-  return { effective: await read("effective"), terminals: await read("terminals") };
-}
-async function mergeReports(env, blobDir, reportDir) {
-  if (!(0, import_node_fs7.existsSync)(blobDir)) return;
-  const code = await new Promise((resolve) => {
-    const child = (0, import_node_child_process5.spawn)("npx", ["playwright", "merge-reports", "--reporter=html", blobDir], {
-      cwd: env.workingDirectory,
-      stdio: "inherit",
-      env: { ...process.env, PLAYWRIGHT_HTML_OUTPUT_DIR: reportDir, PLAYWRIGHT_HTML_OPEN: "never" }
-    });
-    child.on("error", () => resolve(1));
-    child.on("close", (c) => resolve(c ?? 1));
-  });
-  if (code !== 0) console.log(`[peeps] could not merge the invocations' reports (${code}): the HTML report may be missing`);
-}
-async function* walk2(dir, rel = "") {
-  let entries;
-  try {
-    entries = await (0, import_promises11.readdir)(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const abs = import_node_path18.default.join(dir, entry.name);
-    const relPath = rel ? `${rel}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) yield* walk2(abs, relPath);
-    else if (entry.isFile()) yield { abs, rel: relPath };
-  }
-}
-async function uploadReport(peeps, batchId, reportDir) {
-  let uploaded = 0;
-  for await (const file of walk2(reportDir)) {
-    const info = await (0, import_promises11.stat)(file.abs);
-    if (info.size > MAX_UPLOAD_BYTES) {
-      console.log(`[peeps] skipping ${file.rel}: ${info.size} bytes exceeds the upload limit`);
-      continue;
-    }
-    const bytes = await (0, import_promises11.readFile)(file.abs);
-    try {
-      await peeps.postBytes(
-        `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(file.rel)}`,
-        bytes
-      );
-      uploaded += 1;
-    } catch (error) {
-      console.log(`[peeps] skipped ${file.rel}: ${String(error).slice(0, 200)}`);
-    }
-  }
-  return uploaded;
-}
+// src/mask-artifacts.ts
+var import_node_child_process8 = require("node:child_process");
+var import_node_crypto11 = require("node:crypto");
+var import_node_fs11 = require("node:fs");
+var import_promises15 = require("node:fs/promises");
+var import_node_os8 = require("node:os");
+var import_node_path23 = __toESM(require("node:path"));
 
-// src/run.ts
-var import_node_path19 = __toESM(require("node:path"));
+// src/tools.ts
+var import_node_child_process7 = require("node:child_process");
+var import_node_crypto10 = require("node:crypto");
+var import_node_fs10 = require("node:fs");
+var import_promises14 = require("node:fs/promises");
+var import_node_os7 = require("node:os");
+var import_node_path22 = __toESM(require("node:path"));
+var import_node_util3 = require("node:util");
 
-// src/plan.ts
-async function requestPlan(peeps, sessionId, body) {
-  let repeated = false;
+// src/appium.ts
+var import_node_child_process6 = require("node:child_process");
+var import_node_crypto9 = require("node:crypto");
+var import_node_fs9 = require("node:fs");
+var import_promises12 = require("node:fs/promises");
+var import_node_os5 = require("node:os");
+var import_node_path20 = __toESM(require("node:path"));
+var import_node_url3 = require("node:url");
+
+// src/appium-reporter.ts
+var import_node_fs7 = require("node:fs");
+var import_node_path18 = __toESM(require("node:path"));
+var TITLE_PATH_SEPARATOR = " \u203A ";
+function repoRelative(workspace, abs) {
+  const attempt = (root, file) => {
+    const rel = import_node_path18.default.relative(root, file).split(import_node_path18.default.sep).join("/");
+    return rel === "" || rel === ".." || rel.startsWith("../") || import_node_path18.default.isAbsolute(rel) ? null : rel;
+  };
+  const direct = attempt(workspace, abs);
+  if (direct !== null) return direct;
   try {
-    return await setupCall(peeps, `/api/v1/ci/batches/${sessionId}/plan`, body, { onRetry: () => repeated = true });
-  } catch (error) {
-    if (!repeated && error instanceof PeepsHttpError && error.status === 409 && error.code === "batch_closed") {
-      console.log(
-        "[peeps] Peeps closed this batch before the job started (it was cancelled, or Peeps stopped waiting for the job); nothing to run."
-      );
-      return null;
-    }
-    throw error;
+    return attempt((0, import_node_fs7.realpathSync)(workspace), (0, import_node_fs7.realpathSync)(abs));
+  } catch {
+    return null;
   }
 }
+function identityKey2(test) {
+  return `${test.path}
+${test.titlePath}`;
+}
+var MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+function pageSourceExtension(source, context) {
+  if (context && /^(WEBVIEW|CHROMIUM)/i.test(context)) return "html";
+  const head = source.trimStart().slice(0, 512);
+  if (/^<\?xml|^<hierarchy[\s>]|^<AppiumAUT[\s>]/i.test(head)) return "xml";
+  if (/^<!doctype html|<html[\s>]/i.test(head)) return "html";
+  return context && /^NATIVE/i.test(context) ? "xml" : "html";
+}
+var MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+var STOP_TIMEOUT_MS2 = 12e4;
+var FRAME_TIMEOUT_MS = 1e4;
+var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
 
 // src/environment.ts
 function nameForLog(name) {
@@ -4606,192 +3921,6 @@ function planEnvironmentVariables(planEnv, current) {
   return { vars, log: `[peeps] environment ${name}, BASE_URL ${url}` };
 }
 
-// src/run.ts
-function escapeRegex2(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-function grepFor(titlePaths) {
-  const alternatives = [...new Set(titlePaths)].map(
-    (t) => escapeRegex2(t.split(" \u203A ").join(" ")) + "(?: @[^ ]+)*$"
-  );
-  return `(?:^| )(?:${alternatives.join("|")})`;
-}
-async function runDispatched(env, peeps) {
-  if (!env.sessionId) throw new Error("`session-id` is required in run mode (Peeps passes it)");
-  const list2 = await listTests(env);
-  const rootDirAbs = list2.config.rootDir ?? env.workingDirectory;
-  const rootDir = import_node_path19.default.relative(env.workspace, rootDirAbs).split(import_node_path19.default.sep).join("/") || ".";
-  const plan = await requestPlan(peeps, env.sessionId, {
-    tests: plannedTestsOf(list2, rootDir).slice(0, 2e3)
-  });
-  if (!plan) return;
-  console.log(`[peeps] run: batch ${plan.batchNumber} holds ${plan.runs.length} run(s)`);
-  if (plan.runs.length === 0) {
-    await new Closing(peeps).complete(plan.batchId, { reportUploaded: false });
-    return;
-  }
-  const files = [...new Set(plan.runs.map((r) => import_node_path19.default.join(env.workspace, r.path)))];
-  const environment = planEnvironmentVariables(plan.environment, process.env);
-  if (environment.log) console.log(environment.log);
-  await executeAndReport(env, peeps, {
-    rootDir,
-    runs: plan.runs,
-    batches: [{ batchId: plan.batchId, batchNumber: plan.batchNumber }],
-    selection: { files, grep: grepFor(plan.runs.map((r) => r.titlePath)) },
-    extraEnv: environment.vars
-  });
-}
-
-// src/shared-variables.ts
-var KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-var VARIABLES_BUDGET_MS = 1e4;
-var RESERVED = /^(?:BASE_URL|PEEPS_.*|GITHUB_.*|RUNNER_.*|ACTIONS_.*|INPUT_.*|CI|PATH|HOME|SHELL|USER|TMPDIR|IFS|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS[0-4]|BASH_.*|PROMPT_COMMAND|ENV|EDITOR|VISUAL|PAGER|BROWSER|SSH_.*|NODE_.*|NPM_.*|YARN_.*|PNPM_.*|BUN_.*|DENO_.*|ELECTRON_.*|LD_.*|DYLD_.*|GCONV_PATH|LOCPATH|MALLOC_.*|PYTHON.*|PIP_.*|PYTEST_.*|UV_.*|VIRTUAL_ENV|CONDA_.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|JAVA_.*|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|MAVEN_.*|GRADLE_.*|DOTNET_.*|COMPLUS_.*|CORECLR_.*|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_.*|OPENSSL_.*|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|PLAYWRIGHT_.*|PW_.*|GIT_.*|XDG_.*)$/i;
-function escapeCommandData(value) {
-  return value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-}
-function maskCommands(value) {
-  const parts = new Set([value, ...value.split(/\r?\n/)].filter((p) => p.trim() !== ""));
-  return [...parts].map((p) => `::add-mask::${escapeCommandData(p)}`);
-}
-function exportSharedVariables(variables, options) {
-  const current = options.current ?? process.env;
-  const write = options.write ?? ((line) => console.log(line));
-  const set = [];
-  const kept = [];
-  const refused = [];
-  if (current.GITHUB_ACTIONS !== "true") {
-    if (variables.length > 0) {
-      write(
-        `[peeps] ${variables.length} variable(s) from Peeps not set: only GitHub Actions can mask them in the job log.`
-      );
-    }
-    return { set, kept, refused: variables.map((v) => v.key) };
-  }
-  const usable = variables.filter((v) => typeof v.key === "string" && typeof v.value === "string");
-  for (const v of usable) for (const line of maskCommands(v.value)) write(line);
-  for (const v of usable) {
-    if (!KEY.test(v.key) || RESERVED.test(v.key)) {
-      refused.push(v.key);
-    } else if (current[v.key] !== void 0 && current[v.key] !== "") {
-      kept.push(v.key);
-    } else {
-      current[v.key] = v.value;
-      set.push(v.key);
-    }
-  }
-  const names = (keys) => keys.map(nameForLog).join(", ");
-  if (set.length > 0) write(`[peeps] variables from ${options.source}, masked: ${names(set)}`);
-  if (kept.length > 0) write(`[peeps] the workflow's own value runs for ${names(kept)}`);
-  if (refused.length > 0) write(`[peeps] not set (reserved name): ${names(refused)}`);
-  return { set, kept, refused };
-}
-async function fetchAndExport(peeps, body, options) {
-  let answer;
-  try {
-    await peeps.token();
-    answer = await setupCall(peeps, "/api/v1/ci/environment-variables", body, {
-      budgetMs: VARIABLES_BUDGET_MS,
-      alone: true
-    });
-  } catch (error) {
-    if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
-      console.log("[peeps] no variables from Peeps for this run");
-      return [];
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    console.log(
-      `::warning::Could not get the variables of ${options.asked}; the tests run without them. ${nameForLog(message)}`
-    );
-    return [];
-  }
-  const variables = Array.isArray(answer.variables) ? answer.variables : [];
-  const where = `Peeps ${nameForLog(answer.project ?? "")} environment ${nameForLog(answer.environment ?? "")}`;
-  if (variables.length === 0) {
-    console.log(`[peeps] ${where} has no variables switched on for CI`);
-    return [];
-  }
-  const { set } = exportSharedVariables(variables, { source: where });
-  return variables.filter((v) => set.includes(v.key) && v.secret !== false).map((v) => v.value);
-}
-async function exportWorkflowVariables(env, peeps) {
-  const from = env.sharedVariablesFrom;
-  if (!from) return [];
-  if (env.platform !== "github") {
-    console.log("[peeps] peeps-environment is ignored outside GitHub Actions: GitLab cannot mask a value in the job log.");
-    return [];
-  }
-  return fetchAndExport(
-    peeps,
-    { environment: from.environment, project: from.project },
-    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhen: [] }
-  );
-}
-async function exportDispatchedVariables(env, peeps) {
-  if (env.platform !== "github" || !env.sessionId) return;
-  await fetchAndExport(
-    peeps,
-    { batchId: env.sessionId },
-    { asked: "this run's Peeps environment", quietWhen: [404] }
-  );
-}
-async function exportAgentVariables(env, peeps, options) {
-  if (!options.handed) return exportWorkflowVariables(env, peeps);
-  if (env.platform !== "github" || !env.sessionId) return [];
-  return fetchAndExport(
-    peeps,
-    { sessionId: env.sessionId },
-    { asked: "this session's Peeps environment", quietWhen: [400, 404] }
-  );
-}
-
-// src/agent.ts
-var import_node_child_process13 = require("node:child_process");
-var import_promises23 = require("node:fs/promises");
-var import_node_util7 = require("node:util");
-
-// src/appium.ts
-var import_node_child_process7 = require("node:child_process");
-var import_node_crypto9 = require("node:crypto");
-var import_node_fs10 = require("node:fs");
-var import_promises13 = require("node:fs/promises");
-var import_node_os6 = require("node:os");
-var import_node_path22 = __toESM(require("node:path"));
-var import_node_url3 = require("node:url");
-
-// src/appium-reporter.ts
-var import_node_fs8 = require("node:fs");
-var import_node_path20 = __toESM(require("node:path"));
-var TITLE_PATH_SEPARATOR = " \u203A ";
-function repoRelative(workspace, abs) {
-  const attempt = (root, file) => {
-    const rel = import_node_path20.default.relative(root, file).split(import_node_path20.default.sep).join("/");
-    return rel === "" || rel === ".." || rel.startsWith("../") || import_node_path20.default.isAbsolute(rel) ? null : rel;
-  };
-  const direct = attempt(workspace, abs);
-  if (direct !== null) return direct;
-  try {
-    return attempt((0, import_node_fs8.realpathSync)(workspace), (0, import_node_fs8.realpathSync)(abs));
-  } catch {
-    return null;
-  }
-}
-function identityKey2(test) {
-  return `${test.path}
-${test.titlePath}`;
-}
-var MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-function pageSourceExtension(source, context) {
-  if (context && /^(WEBVIEW|CHROMIUM)/i.test(context)) return "html";
-  const head = source.trimStart().slice(0, 512);
-  if (/^<\?xml|^<hierarchy[\s>]|^<AppiumAUT[\s>]/i.test(head)) return "xml";
-  if (/^<!doctype html|<html[\s>]/i.test(head)) return "html";
-  return context && /^NATIVE/i.test(context) ? "xml" : "html";
-}
-var MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-var STOP_TIMEOUT_MS2 = 12e4;
-var FRAME_TIMEOUT_MS = 1e4;
-var VIDEO_HOOK_BUDGET_MS = STOP_TIMEOUT_MS2 + 8 * FRAME_TIMEOUT_MS + 3e4;
-
 // src/json-fit.ts
 function jsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value));
@@ -4808,15 +3937,31 @@ function jsonFitLength(text4, offset, maxChars, maxBytes) {
   return lo > 0 && last >= 55296 && last <= 56319 ? lo - 1 : lo;
 }
 
+// src/plan.ts
+async function requestPlan(peeps, sessionId, body) {
+  let repeated = false;
+  try {
+    return await setupCall(peeps, `/api/v1/ci/batches/${sessionId}/plan`, body, { onRetry: () => repeated = true });
+  } catch (error) {
+    if (!repeated && error instanceof PeepsHttpError && error.status === 409 && error.code === "batch_closed") {
+      console.log(
+        "[peeps] Peeps closed this batch before the job started (it was cancelled, or Peeps stopped waiting for the job); nothing to run."
+      );
+      return null;
+    }
+    throw error;
+  }
+}
+
 // src/pytest.ts
-var import_node_child_process6 = require("node:child_process");
+var import_node_child_process5 = require("node:child_process");
 var import_node_crypto8 = require("node:crypto");
-var import_node_fs9 = require("node:fs");
-var import_promises12 = require("node:fs/promises");
-var import_node_os5 = require("node:os");
-var import_node_path21 = __toESM(require("node:path"));
+var import_node_fs8 = require("node:fs");
+var import_promises11 = require("node:fs/promises");
+var import_node_os4 = require("node:os");
+var import_node_path19 = __toESM(require("node:path"));
 var WDIO_CONFIG = /^wdio(\..+)?\.conf\.[cm]?[jt]s$/;
-var PLUGIN_DIR = import_node_path21.default.join(__dirname, "..", "python");
+var PLUGIN_DIR = import_node_path19.default.join(__dirname, "..", "python");
 var PLUGIN = "peeps_pytest_plugin";
 var PLAYWRIGHT_CONFIG = /^playwright(\..+)?\.config\.[cm]?[jt]s$/;
 function resolveFramework(env) {
@@ -4825,18 +3970,18 @@ function resolveFramework(env) {
   if (declared != null && declared !== "auto") {
     throw new Error(`unknown framework "${declared}": use playwright, pytest, appium or auto`);
   }
-  if (env.configPath) return WDIO_CONFIG.test(import_node_path21.default.basename(env.configPath)) ? "appium" : "playwright";
+  if (env.configPath) return WDIO_CONFIG.test(import_node_path19.default.basename(env.configPath)) ? "appium" : "playwright";
   let names;
   try {
-    names = (0, import_node_fs9.readdirSync)(env.workingDirectory);
+    names = (0, import_node_fs8.readdirSync)(env.workingDirectory);
   } catch {
     return "playwright";
   }
   if (names.some((name) => PLAYWRIGHT_CONFIG.test(name))) return "playwright";
   if (names.some((name) => WDIO_CONFIG.test(name))) return "appium";
   if (names.includes("pytest.ini") || names.includes("conftest.py")) return "pytest";
-  const pyproject = import_node_path21.default.join(env.workingDirectory, "pyproject.toml");
-  if ((0, import_node_fs9.existsSync)(pyproject) && /^\s*\[tool\.pytest(\.ini_options)?\]/m.test((0, import_node_fs9.readFileSync)(pyproject, "utf8"))) {
+  const pyproject = import_node_path19.default.join(env.workingDirectory, "pyproject.toml");
+  if ((0, import_node_fs8.existsSync)(pyproject) && /^\s*\[tool\.pytest(\.ini_options)?\]/m.test((0, import_node_fs8.readFileSync)(pyproject, "utf8"))) {
     return "pytest";
   }
   return "playwright";
@@ -4903,7 +4048,7 @@ function nodeIdsForRuns(planned, runs) {
 }
 function pytestEnv(extra) {
   const env = { ...process.env, CI: "1", ...extra };
-  env.PYTHONPATH = process.env.PYTHONPATH ? `${PLUGIN_DIR}${import_node_path21.default.delimiter}${process.env.PYTHONPATH}` : PLUGIN_DIR;
+  env.PYTHONPATH = process.env.PYTHONPATH ? `${PLUGIN_DIR}${import_node_path19.default.delimiter}${process.env.PYTHONPATH}` : PLUGIN_DIR;
   if (!("PEEPS_PLAN_FILE" in extra)) delete env.PEEPS_PLAN_FILE;
   if (!("PEEPS_COLLECT_OUT" in extra)) delete env.PEEPS_COLLECT_OUT;
   if (!("PEEPS_SELECT_ONLY" in extra)) delete env.PEEPS_SELECT_ONLY;
@@ -4914,7 +4059,7 @@ function pytestEnv(extra) {
 function spawnPytest(args, options) {
   const candidates = process.env.PEEPS_PYTHON ? [process.env.PEEPS_PYTHON] : ["python", "python3"];
   const attempt = (index) => new Promise((resolve, reject) => {
-    const child = (0, import_node_child_process6.spawn)(candidates[index], ["-m", "pytest", ...args], {
+    const child = (0, import_node_child_process5.spawn)(candidates[index], ["-m", "pytest", ...args], {
       cwd: options.cwd,
       env: options.env,
       stdio: options.capture ? ["ignore", "pipe", "pipe"] : "inherit"
@@ -4940,17 +4085,17 @@ function configArgs(env) {
   return env.configPath ? ["-c", env.configPath] : [];
 }
 async function collectPytest(env) {
-  const scratch = await (0, import_promises12.mkdtemp)(import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-collect-"));
-  const out = import_node_path21.default.join(scratch, "collection.json");
+  const scratch = await (0, import_promises11.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-collect-"));
+  const out = import_node_path19.default.join(scratch, "collection.json");
   const { code, output } = await spawnPytest(
     ["--collect-only", "-q", "-p", PLUGIN, ...configArgs(env)],
     { cwd: env.workingDirectory, env: pytestEnv({ PEEPS_COLLECT_OUT: out }), capture: true }
   );
-  if (![0, 2, 5].includes(code) || !(0, import_node_fs9.existsSync)(out)) {
+  if (![0, 2, 5].includes(code) || !(0, import_node_fs8.existsSync)(out)) {
     throw new Error(`pytest --collect-only exited with ${code}:
 ${output.slice(-4e3)}`);
   }
-  const collection = JSON.parse(await (0, import_promises12.readFile)(out, "utf8"));
+  const collection = JSON.parse(await (0, import_promises11.readFile)(out, "utf8"));
   for (const error of collection.errors) {
     console.log(`[peeps] collection error in ${error.nodeId}:
 ${error.message}`);
@@ -4960,11 +4105,11 @@ ${error.message}`);
 function repoRelative2(env, abs) {
   let workspace = env.workspace;
   try {
-    workspace = (0, import_node_fs9.realpathSync)(workspace);
+    workspace = (0, import_node_fs8.realpathSync)(workspace);
   } catch {
   }
-  const rel = import_node_path21.default.relative(workspace, abs).split(import_node_path21.default.sep).join("/");
-  if (rel === ".." || rel.startsWith("../") || import_node_path21.default.isAbsolute(rel)) {
+  const rel = import_node_path19.default.relative(workspace, abs).split(import_node_path19.default.sep).join("/");
+  if (rel === ".." || rel.startsWith("../") || import_node_path19.default.isAbsolute(rel)) {
     throw new Error(`${abs} is outside the repository (${env.workspace})`);
   }
   return rel;
@@ -4978,8 +4123,8 @@ async function moduleFilePayload(env, collection) {
   );
   const files = [];
   for (const file of [...modules].sort()) {
-    const abs = import_node_path21.default.join(collection.rootDir, file);
-    const bytes = await (0, import_promises12.readFile)(abs);
+    const abs = import_node_path19.default.join(collection.rootDir, file);
+    const bytes = await (0, import_promises11.readFile)(abs);
     files.push({
       path: repoRelative2(env, abs),
       blobSha: gitBlobSha(bytes),
@@ -5083,27 +4228,27 @@ function nodeIdArgument(nodeId, rootDirAbs, cwd) {
   const rest = separator === -1 ? "" : nodeId.slice(separator);
   let from = cwd;
   try {
-    from = (0, import_node_fs9.realpathSync)(cwd);
+    from = (0, import_node_fs8.realpathSync)(cwd);
   } catch {
   }
-  const relative = import_node_path21.default.relative(from, import_node_path21.default.join(rootDirAbs, file)).split(import_node_path21.default.sep).join("/");
+  const relative = import_node_path19.default.relative(from, import_node_path19.default.join(rootDirAbs, file)).split(import_node_path19.default.sep).join("/");
   return relative + rest;
 }
 async function executePytestAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises12.mkdtemp)(import_node_path21.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-"));
-  const planFile = import_node_path21.default.join(scratch, "plan.json");
-  const undeliveredDir = import_node_path21.default.join(scratch, "undelivered");
-  const resultsFile = import_node_path21.default.join(scratch, "results.json");
-  const outputDir = import_node_path21.default.join(scratch, "output");
-  const artifactsDir = import_node_path21.default.join(scratch, "evidence");
-  await (0, import_promises12.mkdir)(artifactsDir);
+  const scratch = await (0, import_promises11.mkdtemp)(import_node_path19.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os4.tmpdir)(), "peeps-"));
+  const planFile = import_node_path19.default.join(scratch, "plan.json");
+  const undeliveredDir = import_node_path19.default.join(scratch, "undelivered");
+  const resultsFile = import_node_path19.default.join(scratch, "results.json");
+  const outputDir = import_node_path19.default.join(scratch, "output");
+  const artifactsDir = import_node_path19.default.join(scratch, "evidence");
+  await (0, import_promises11.mkdir)(artifactsDir);
   const runs = Object.fromEntries(
     Object.entries(input2.byNodeId).map(([nodeId, run]) => [
       nodeId,
       { runId: run.runId, credential: run.credential }
     ])
   );
-  await (0, import_promises12.writeFile)(planFile, JSON.stringify({ peepsUrl: env.peepsUrl, runs, undeliveredDir }), { mode: 384 });
+  await (0, import_promises11.writeFile)(planFile, JSON.stringify({ peepsUrl: env.peepsUrl, runs, undeliveredDir }), { mode: 384 });
   const config = env.configPath ? configArgs(env) : input2.collection.iniPath ? ["-c", input2.collection.iniPath] : [];
   const args = ["-p", PLUGIN, "--rootdir", input2.collection.rootDir, ...config];
   if (input2.collection.playwright) args.push("--output", outputDir);
@@ -5135,10 +4280,11 @@ async function executePytestAndReport(env, peeps, input2) {
   );
   const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
   const runIdByOutputDir = await readOutputDirs(resultsFile, input2.byNodeId);
-  const evidence = await stagedEvidence(import_node_path21.default.join(artifactsDir, "upload"), input2.byNodeId);
+  const uploadDir = await maskedCopy(outputDir, env.sharedSecrets);
+  const evidence = await stagedEvidence(await maskedCopy(import_node_path19.default.join(artifactsDir, "upload"), env.sharedSecrets), input2.byNodeId);
   for (const b of input2.batches) {
     try {
-      const uploaded = await uploadOutput(peeps, b.batchId, outputDir, runIdByOutputDir);
+      const uploaded = await uploadOutput(peeps, b.batchId, uploadDir, runIdByOutputDir);
       console.log(`[peeps] uploaded ${uploaded} artifact file(s) for batch ${b.batchNumber}`);
     } catch (error) {
       console.log(`[peeps] artifact upload failed for batch ${b.batchId}: ${String(error)}`);
@@ -5162,33 +4308,33 @@ async function executePytestAndReport(env, peeps, input2) {
 async function readOutputDirs(resultsFile, byNodeId) {
   const map = /* @__PURE__ */ new Map();
   try {
-    const results = JSON.parse(await (0, import_promises12.readFile)(resultsFile, "utf8"));
+    const results = JSON.parse(await (0, import_promises11.readFile)(resultsFile, "utf8"));
     for (const [nodeId, dir] of Object.entries(results.outputDirs ?? {})) {
       const run = byNodeId[nodeId];
-      if (run) map.set(import_node_path21.default.basename(dir), run.runId);
+      if (run) map.set(import_node_path19.default.basename(dir), run.runId);
     }
   } catch {
   }
   return map;
 }
-var MAX_UPLOAD_BYTES2 = 128 * 1024 * 1024;
+var MAX_UPLOAD_BYTES = 128 * 1024 * 1024;
 function artifactName(rel, runIdByOutputDir) {
   const [dir, ...rest] = rel.split("/");
   const runId2 = rest.length > 0 ? runIdByOutputDir.get(dir) : void 0;
   const flat = (runId2 ? [runId2, ...rest] : [dir, ...rest]).join("-").replace(/[^A-Za-z0-9._-]/g, "_");
   if (flat.length <= 200) return `data/${flat}`;
-  const ext = import_node_path21.default.extname(flat);
+  const ext = import_node_path19.default.extname(flat);
   return `data/${(0, import_node_crypto8.createHash)("sha1").update(rel).digest("hex")}${ext}`;
 }
 async function* walkOutput(dir, rel = "") {
   let entries;
   try {
-    entries = await (0, import_promises12.readdir)(dir, { withFileTypes: true });
+    entries = await (0, import_promises11.readdir)(dir, { withFileTypes: true });
   } catch {
     return;
   }
   for (const entry of entries) {
-    const abs = import_node_path21.default.join(dir, entry.name);
+    const abs = import_node_path19.default.join(dir, entry.name);
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) yield* walkOutput(abs, relPath);
     else if (entry.isFile()) yield { abs, rel: relPath };
@@ -5197,13 +4343,13 @@ async function* walkOutput(dir, rel = "") {
 var MAX_EVIDENCE_BYTES = 25 * 1024 * 1024;
 async function stagedEvidence(uploadDir, byNodeId) {
   try {
-    if (!(await (0, import_promises12.lstat)(uploadDir)).isDirectory()) return [];
+    if (!(await (0, import_promises11.lstat)(uploadDir)).isDirectory()) return [];
   } catch {
     return [];
   }
   const runIds = Object.values(byNodeId).map((run) => run.runId);
   const staged = [];
-  for (const entry of await (0, import_promises12.readdir)(uploadDir, { withFileTypes: true })) {
+  for (const entry of await (0, import_promises11.readdir)(uploadDir, { withFileTypes: true })) {
     const name = entry.name;
     if (!entry.isFile() || !/^[A-Za-z0-9._-]{1,200}$/.test(name)) {
       console.log(`[peeps] not uploading ${JSON.stringify(name)}: not a staged attachment`);
@@ -5211,7 +4357,7 @@ async function stagedEvidence(uploadDir, byNodeId) {
     }
     const runId2 = runIds.find((id) => name.startsWith(`${id}-evidence-`));
     if (runId2 === void 0) continue;
-    staged.push({ abs: import_node_path21.default.join(uploadDir, name), name, runId: runId2 });
+    staged.push({ abs: import_node_path19.default.join(uploadDir, name), name, runId: runId2 });
   }
   return staged.sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -5219,7 +4365,7 @@ async function uploadEvidence2(peeps, batchId, files) {
   let uploaded = 0;
   for (const file of files) {
     try {
-      const info = await (0, import_promises12.lstat)(file.abs);
+      const info = await (0, import_promises11.lstat)(file.abs);
       const cap = /-evidence-video\.mp4$/.test(file.name) ? MAX_VIDEO_BYTES : MAX_EVIDENCE_BYTES;
       if (!info.isFile() || info.size > cap) {
         console.log(`[peeps] skipping attachment ${file.name}: not a file within ${cap} bytes`);
@@ -5227,7 +4373,7 @@ async function uploadEvidence2(peeps, batchId, files) {
       }
       await peeps.postBytes(
         `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(`data/${file.name}`)}`,
-        await (0, import_promises12.readFile)(file.abs)
+        await (0, import_promises11.readFile)(file.abs)
       );
       uploaded += 1;
     } catch (error) {
@@ -5239,8 +4385,8 @@ async function uploadEvidence2(peeps, batchId, files) {
 async function uploadOutput(peeps, batchId, outputDir, runIdByOutputDir) {
   let uploaded = 0;
   for await (const file of walkOutput(outputDir)) {
-    const info = await (0, import_promises12.stat)(file.abs);
-    if (info.size > MAX_UPLOAD_BYTES2) {
+    const info = await (0, import_promises11.stat)(file.abs);
+    if (info.size > MAX_UPLOAD_BYTES) {
       console.log(`[peeps] skipping ${file.rel}: ${info.size} bytes exceeds the upload limit`);
       continue;
     }
@@ -5248,7 +4394,7 @@ async function uploadOutput(peeps, batchId, outputDir, runIdByOutputDir) {
     try {
       await peeps.postBytes(
         `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(name)}`,
-        await (0, import_promises12.readFile)(file.abs)
+        await (0, import_promises11.readFile)(file.abs)
       );
       uploaded += 1;
     } catch (error) {
@@ -5259,8 +4405,8 @@ async function uploadOutput(peeps, batchId, outputDir, runIdByOutputDir) {
 }
 
 // src/appium.ts
-var COLLECTOR = import_node_path22.default.join(__dirname, "..", "dist", "appium-collect.mjs");
-var APPIUM_REPORTER = import_node_path22.default.join(__dirname, "..", "dist", "appium-reporter.js");
+var COLLECTOR = import_node_path20.default.join(__dirname, "..", "dist", "appium-collect.mjs");
+var APPIUM_REPORTER = import_node_path20.default.join(__dirname, "..", "dist", "appium-reporter.js");
 var DEFAULT_CONFIGS = ["ts", "mts", "js", "mjs", "cjs", "cts"].map((ext) => `wdio.conf.${ext}`);
 var COLLECT_TIMEOUT_MS = 10 * 60 * 1e3;
 async function readAppiumCapabilities(env, configPath = wdioConfigPath(env), extraEnv = {}) {
@@ -5268,28 +4414,28 @@ async function readAppiumCapabilities(env, configPath = wdioConfigPath(env), ext
   for (const note of read.notes) console.log(`[peeps] ${note}`);
   return read;
 }
-var MAX_UPLOAD_BYTES3 = 128 * 1024 * 1024;
+var MAX_UPLOAD_BYTES2 = 128 * 1024 * 1024;
 function wdioConfigPath(env) {
-  if (env.configPath) return import_node_path22.default.resolve(env.workingDirectory, env.configPath);
+  if (env.configPath) return import_node_path20.default.resolve(env.workingDirectory, env.configPath);
   for (const name of DEFAULT_CONFIGS) {
-    const candidate = import_node_path22.default.join(env.workingDirectory, name);
-    if ((0, import_node_fs10.existsSync)(candidate)) return candidate;
+    const candidate = import_node_path20.default.join(env.workingDirectory, name);
+    if ((0, import_node_fs9.existsSync)(candidate)) return candidate;
   }
   let names = [];
   try {
-    names = (0, import_node_fs10.readdirSync)(env.workingDirectory).filter((name) => WDIO_CONFIG.test(name)).sort();
+    names = (0, import_node_fs9.readdirSync)(env.workingDirectory).filter((name) => WDIO_CONFIG.test(name)).sort();
   } catch {
   }
-  if (names.length === 1) return import_node_path22.default.join(env.workingDirectory, names[0]);
+  if (names.length === 1) return import_node_path20.default.join(env.workingDirectory, names[0]);
   throw new Error(
     names.length > 1 ? `several WebdriverIO configs in ${env.workingDirectory} (${names.join(", ")}): set \`config\` to the one this job runs` : `no wdio.conf.ts (or .js, .mjs, .cjs) in ${env.workingDirectory}: set \`config\` to your WebdriverIO config`
   );
 }
 async function runCollector(env, args, what, extraEnv = {}) {
-  const scratch = await (0, import_promises13.mkdtemp)(import_node_path22.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-collect-"));
-  const out = import_node_path22.default.join(scratch, "collection.json");
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-collect-"));
+  const out = import_node_path20.default.join(scratch, "collection.json");
   const { code, output } = await new Promise((resolve, reject) => {
-    const child = (0, import_node_child_process7.spawn)(process.execPath, [COLLECTOR, ...args, out], {
+    const child = (0, import_node_child_process6.spawn)(process.execPath, [COLLECTOR, ...args, out], {
       cwd: env.workingDirectory,
       env: { ...process.env, CI: "1", ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"]
@@ -5314,11 +4460,11 @@ async function runCollector(env, args, what, extraEnv = {}) {
       resolve({ code: code2 ?? 1, output: output2 });
     });
   });
-  if (code !== 0 || !(0, import_node_fs10.existsSync)(out)) {
+  if (code !== 0 || !(0, import_node_fs9.existsSync)(out)) {
     throw new Error(`${what} failed (${code}):
 ${output.slice(-4e3)}`);
   }
-  return JSON.parse(await (0, import_promises13.readFile)(out, "utf8"));
+  return JSON.parse(await (0, import_promises12.readFile)(out, "utf8"));
 }
 async function collectAppium(env, configPath = wdioConfigPath(env)) {
   const collection = await runCollector(env, [configPath], "collecting the WebdriverIO suite");
@@ -5330,7 +4476,7 @@ ${error.message}`);
   return collection;
 }
 function repoPath2(env, abs) {
-  if (import_node_path22.default.resolve(abs) === import_node_path22.default.resolve(env.workspace)) return "";
+  if (import_node_path20.default.resolve(abs) === import_node_path20.default.resolve(env.workspace)) return "";
   const rel = repoRelative(env.workspace, abs);
   if (rel === null) throw new Error(`${abs} is outside the repository (${env.workspace})`);
   return rel;
@@ -5340,7 +4486,7 @@ function appiumRootDir(env, collection) {
   const files = collection.specs.map((file) => repoPath2(env, file));
   const holds = (file) => root === "" || file.startsWith(`${root}/`);
   while (!files.every(holds)) {
-    const parent = import_node_path22.default.posix.dirname(root);
+    const parent = import_node_path20.default.posix.dirname(root);
     root = parent === "." ? "" : parent;
   }
   return root || ".";
@@ -5376,7 +4522,7 @@ async function buildAppiumList(env, collection) {
     const file = relativeToRoot(test.file);
     let source = sources.get(test.file);
     if (source === void 0) {
-      const bytes = await (0, import_promises13.readFile)(test.file);
+      const bytes = await (0, import_promises12.readFile)(test.file);
       source = bytes.toString("utf8");
       sources.set(test.file, source);
       files.push({ path: prefix + file, blobSha: gitBlobSha(bytes), content: source });
@@ -5407,7 +4553,7 @@ async function buildAppiumList(env, collection) {
   return {
     rootDir,
     list: {
-      config: { rootDir: import_node_path22.default.join(env.workspace, rootDir === "." ? "" : rootDir), projects: [] },
+      config: { rootDir: import_node_path20.default.join(env.workspace, rootDir === "." ? "" : rootDir), projects: [] },
       suites: sorted.map((file) => fileSuites.get(file))
     },
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
@@ -5443,7 +4589,7 @@ function recordVideoRunIdsOf(batches) {
 }
 async function ffmpegAvailable(pathEnv = process.env.PATH ?? "") {
   const runs = (bin) => new Promise((resolve) => {
-    (0, import_node_child_process7.execFile)(bin, ["-version"], { timeout: 1e4, env: { ...process.env, PATH: pathEnv } }, (error) => resolve(!error));
+    (0, import_node_child_process6.execFile)(bin, ["-version"], { timeout: 1e4, env: { ...process.env, PATH: pathEnv } }, (error) => resolve(!error));
   });
   return await runs("ffmpeg") && await runs("ffprobe");
 }
@@ -5459,7 +4605,7 @@ function installFfmpeg() {
   const command = ffmpegInstallCommand();
   if (!command) return Promise.reject(new Error(`no installer for ${process.platform}`));
   return new Promise((resolve, reject) => {
-    (0, import_node_child_process7.execFile)(
+    (0, import_node_child_process6.execFile)(
       "bash",
       ["-c", command],
       { timeout: FFMPEG_INSTALL_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
@@ -5579,14 +4725,14 @@ ${run.titlePath}`);
     unmatched
   };
 }
-function escapeRegex3(value) {
+function escapeRegex2(value) {
   return value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
 function mochaGrepFor(titlePaths) {
   return fullTitleGrep(titlePaths.map((t) => t.split(TITLE_PATH_SEPARATOR).join(" ")));
 }
 function fullTitleGrep(fullTitles) {
-  return `^(?:${[...new Set(fullTitles)].map(escapeRegex3).join("|")})$`;
+  return `^(?:${[...new Set(fullTitles)].map(escapeRegex2).join("|")})$`;
 }
 function exactMochaGrepFor(env, collection, matched) {
   const wanted = new Set(matched.map(identityKey2));
@@ -5628,9 +4774,9 @@ async function runAppiumDispatched(env, peeps) {
   });
 }
 function hasPackage(name, from) {
-  for (let dir = from; ; dir = import_node_path22.default.dirname(dir)) {
-    if ((0, import_node_fs10.existsSync)(import_node_path22.default.join(dir, "node_modules", name, "package.json"))) return true;
-    if (import_node_path22.default.dirname(dir) === dir) return false;
+  for (let dir = from; ; dir = import_node_path20.default.dirname(dir)) {
+    if ((0, import_node_fs9.existsSync)(import_node_path20.default.join(dir, "node_modules", name, "package.json"))) return true;
+    if (import_node_path20.default.dirname(dir) === dir) return false;
   }
 }
 var liveWrappers = /* @__PURE__ */ new Set();
@@ -5657,7 +4803,7 @@ function killGroup(pid, signal) {
 async function stopAppiumRuns(graceMs = 3e3) {
   for (const file of [...liveWrappers]) {
     try {
-      (0, import_node_fs10.unlinkSync)(file);
+      (0, import_node_fs9.unlinkSync)(file);
     } catch {
     }
     liveWrappers.delete(file);
@@ -5687,7 +4833,7 @@ function stopOnSignal() {
 }
 async function writeWrapperConfig(configPath, options) {
   const ts = /\.[cm]?ts$/.test(configPath);
-  const wrapper = import_node_path22.default.join(import_node_path22.default.dirname(configPath), `.peeps-${(0, import_node_crypto9.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
+  const wrapper = import_node_path20.default.join(import_node_path20.default.dirname(configPath), `.peeps-${(0, import_node_crypto9.randomUUID)()}.wdio.conf.${ts ? "mts" : "mjs"}`);
   const source = [
     "// Written by peeps-action for this run and removed after it; never committed.",
     'import { createRequire } from "node:module";',
@@ -5698,13 +4844,13 @@ async function writeWrapperConfig(configPath, options) {
     `export const config = withPeeps(base, ${JSON.stringify(options)});`,
     ""
   ].join("\n");
-  await (0, import_promises13.writeFile)(wrapper, source, { flag: "wx", mode: 384 });
+  await (0, import_promises12.writeFile)(wrapper, source, { flag: "wx", mode: 384 });
   liveWrappers.add(wrapper);
   return {
     configPath: wrapper,
     cleanup: async () => {
       liveWrappers.delete(wrapper);
-      await (0, import_promises13.unlink)(wrapper).catch((error) => {
+      await (0, import_promises12.unlink)(wrapper).catch((error) => {
         if (error.code !== "ENOENT") throw error;
       });
     }
@@ -5712,7 +4858,7 @@ async function writeWrapperConfig(configPath, options) {
 }
 function runWdio(env, configPath, extraEnv) {
   return new Promise((resolve) => {
-    const child = (0, import_node_child_process7.spawn)("npx", ["wdio", "run", configPath], {
+    const child = (0, import_node_child_process6.spawn)("npx", ["wdio", "run", configPath], {
       cwd: env.workingDirectory,
       stdio: "inherit",
       env: { ...process.env, CI: "1", ...extraEnv },
@@ -5728,11 +4874,11 @@ function runWdio(env, configPath, extraEnv) {
   });
 }
 async function executeAppiumAndReport(env, peeps, input2) {
-  const scratch = await (0, import_promises13.mkdtemp)(import_node_path22.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-"));
-  const planFile = import_node_path22.default.join(scratch, "plan.json");
-  const artifactsDir = import_node_path22.default.join(scratch, "evidence");
-  await (0, import_promises13.mkdir)(artifactsDir);
-  const undeliveredDir = import_node_path22.default.join(scratch, "undelivered");
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-"));
+  const planFile = import_node_path20.default.join(scratch, "plan.json");
+  const artifactsDir = import_node_path20.default.join(scratch, "evidence");
+  await (0, import_promises12.mkdir)(artifactsDir);
+  const undeliveredDir = import_node_path20.default.join(scratch, "undelivered");
   const plan = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: input2.runs, undeliveredDir };
   if (input2.selection) plan.onlyPlanned = true;
   if (input2.selection?.alsoRun?.length) plan.alsoRun = input2.selection.alsoRun;
@@ -5743,8 +4889,8 @@ async function executeAppiumAndReport(env, peeps, input2) {
       `[peeps] Record video is on: recording ${input2.recordVideoRunIds.length} run(s)` + (plan.ffmpeg ? "" : "; ffmpeg is not on this runner, so iOS does not record, Android stops at 3 minutes and no frames are cut")
     );
   }
-  await (0, import_promises13.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
-  const junitDir = hasPackage("@wdio/junit-reporter", import_node_path22.default.dirname(input2.configPath)) ? import_node_path22.default.join(scratch, "junit") : null;
+  await (0, import_promises12.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
+  const junitDir = hasPackage("@wdio/junit-reporter", import_node_path20.default.dirname(input2.configPath)) ? import_node_path20.default.join(scratch, "junit") : null;
   const options = { junitDir };
   if (input2.selection) {
     options.specs = input2.selection.specs.map((file) => (0, import_node_url3.pathToFileURL)(file).href);
@@ -5771,7 +4917,7 @@ async function executeAppiumAndReport(env, peeps, input2) {
   }
   const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
   const byRunId = Object.fromEntries(input2.runs.map((run) => [run.runId, run]));
-  const evidence = await stagedEvidence(import_node_path22.default.join(artifactsDir, "upload"), byRunId);
+  const evidence = await stagedEvidence(await maskedCopy(import_node_path20.default.join(artifactsDir, "upload"), env.sharedSecrets), byRunId);
   if (junitDir && input2.batches.length > 1) {
     console.log(`[peeps] JUnit XML not uploaded: this run spans ${input2.batches.length} batches, and it holds every batch's tests`);
   }
@@ -5781,7 +4927,7 @@ async function executeAppiumAndReport(env, peeps, input2) {
       const uploaded = await uploadEvidence2(peeps, b.batchId, mine);
       console.log(`[peeps] uploaded ${uploaded} test attachment(s) for batch ${b.batchNumber}`);
     }
-    if (junitDir && input2.batches.length === 1) await uploadJunit(peeps, b.batchId, junitDir);
+    if (junitDir && input2.batches.length === 1) await uploadJunit(peeps, b.batchId, await maskedCopy(junitDir, env.sharedSecrets));
     try {
       await closing.complete(b.batchId, {
         reportUploaded: false,
@@ -5800,18 +4946,18 @@ function junitArtifactName(file) {
 async function uploadJunit(peeps, batchId, junitDir) {
   let names;
   try {
-    names = (await (0, import_promises13.readdir)(junitDir)).filter((name) => name.endsWith(".xml")).sort();
+    names = (await (0, import_promises12.readdir)(junitDir)).filter((name) => name.endsWith(".xml")).sort();
   } catch {
     return;
   }
   let uploaded = 0;
   for (const name of names) {
-    const file = import_node_path22.default.join(junitDir, name);
+    const file = import_node_path20.default.join(junitDir, name);
     try {
-      if ((await (0, import_promises13.stat)(file)).size > MAX_UPLOAD_BYTES3) continue;
+      if ((await (0, import_promises12.stat)(file)).size > MAX_UPLOAD_BYTES2) continue;
       await peeps.postBytes(
         `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(junitArtifactName(name))}`,
-        await (0, import_promises13.readFile)(file)
+        await (0, import_promises12.readFile)(file)
       );
       uploaded += 1;
     } catch (error) {
@@ -5830,7 +4976,7 @@ function mochaGrepFromRegex(grep) {
 }
 function runWdioCaptured(env, configPath, extraEnv) {
   return new Promise((resolve) => {
-    const child = (0, import_node_child_process7.spawn)("npx", ["wdio", "run", configPath], {
+    const child = (0, import_node_child_process6.spawn)("npx", ["wdio", "run", configPath], {
       cwd: env.workingDirectory,
       env: { ...process.env, CI: "1", ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"],
@@ -5865,13 +5011,13 @@ could not start WebdriverIO: ${error.message}` });
 async function readLocalResults(resultsDir) {
   let names;
   try {
-    names = (await (0, import_promises13.readdir)(resultsDir)).filter((name) => name.endsWith(".jsonl")).sort();
+    names = (await (0, import_promises12.readdir)(resultsDir)).filter((name) => name.endsWith(".jsonl")).sort();
   } catch {
     return [];
   }
   const byRunId = /* @__PURE__ */ new Map();
   for (const name of names) {
-    for (const raw of (await (0, import_promises13.readFile)(import_node_path22.default.join(resultsDir, name), "utf8")).split("\n")) {
+    for (const raw of (await (0, import_promises12.readFile)(import_node_path20.default.join(resultsDir, name), "utf8")).split("\n")) {
       if (!raw.trim()) continue;
       let line;
       try {
@@ -5889,13 +5035,13 @@ async function readLocalResults(resultsDir) {
 async function runAppiumTests(env, input2, options = {}) {
   const redact = options.redact ?? ((text4) => text4);
   const configPath = wdioConfigPath(env);
-  const scratch = await (0, import_promises13.mkdtemp)(import_node_path22.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os6.tmpdir)(), "peeps-agent-run-"));
-  const planFile = import_node_path22.default.join(scratch, "plan.json");
-  const artifactsDir = import_node_path22.default.join(scratch, "evidence");
-  const resultsDir = import_node_path22.default.join(scratch, "results");
-  await (0, import_promises13.mkdir)(artifactsDir);
+  const scratch = await (0, import_promises12.mkdtemp)(import_node_path20.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os5.tmpdir)(), "peeps-agent-run-"));
+  const planFile = import_node_path20.default.join(scratch, "plan.json");
+  const artifactsDir = import_node_path20.default.join(scratch, "evidence");
+  const resultsDir = import_node_path20.default.join(scratch, "results");
+  await (0, import_promises12.mkdir)(artifactsDir);
   const plan = { peepsUrl: env.peepsUrl, workspace: env.workspace, runs: [], resultsDir };
-  await (0, import_promises13.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
+  await (0, import_promises12.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
   const wdioOptions = {
     junitDir: null,
     // As a file URL: WebdriverIO globs a plain path, and `[id].spec.ts` is a glob.
@@ -5916,7 +5062,7 @@ async function runAppiumTests(env, input2, options = {}) {
   }
   const sources = /* @__PURE__ */ new Map();
   const sourceOf = async (rel) => {
-    if (!sources.has(rel)) sources.set(rel, await (0, import_promises13.readFile)(import_node_path22.default.join(env.workspace, rel), "utf8").catch(() => null));
+    if (!sources.has(rel)) sources.set(rel, await (0, import_promises12.readFile)(import_node_path20.default.join(env.workspace, rel), "utf8").catch(() => null));
     return sources.get(rel) ?? null;
   };
   const results = [];
@@ -5938,12 +5084,12 @@ async function runAppiumTests(env, input2, options = {}) {
     if (end.attachments?.length) {
       result.evidence = end.attachments.map((a) => ({
         name: a.name,
-        path: import_node_path22.default.join(artifactsDir, "upload", import_node_path22.default.basename(a.path)),
+        path: import_node_path20.default.join(artifactsDir, "upload", import_node_path20.default.basename(a.path)),
         size: a.size
       }));
       const pageSource = result.evidence.find((e) => e.name.startsWith("page-source"));
       if (pageSource && inlined < AGENT_PAGE_SOURCE_TESTS && inlineBytes < AGENT_PAGE_SOURCE_BYTES) {
-        const read = await (0, import_promises13.readFile)(pageSource.path, "utf8").catch(() => null);
+        const read = await (0, import_promises12.readFile)(pageSource.path, "utf8").catch(() => null);
         if (read !== null) {
           const text4 = redact(read);
           const length = jsonFitLength(text4, 0, AGENT_PAGE_SOURCE_CHARS, AGENT_PAGE_SOURCE_BYTES - inlineBytes);
@@ -5983,30 +5129,10 @@ function fitAnswer(outcome) {
   return outcome;
 }
 
-// src/campaign/edge-hash.ts
-var EDGE_HASH = "a494b5dbc07034e6ed84dc5d36bf37cab56b3d5dc2ffa293e2b8023bb1159442";
-
-// src/campaign/tools.ts
-var import_node_child_process11 = require("node:child_process");
-var import_node_crypto12 = require("node:crypto");
-var import_promises21 = require("node:fs/promises");
-var import_node_os10 = require("node:os");
-var import_node_path27 = __toESM(require("node:path"));
-var import_node_util6 = require("node:util");
-
-// src/tools.ts
-var import_node_child_process8 = require("node:child_process");
-var import_node_crypto10 = require("node:crypto");
-var import_node_fs11 = require("node:fs");
-var import_promises15 = require("node:fs/promises");
-var import_node_os8 = require("node:os");
-var import_node_path24 = __toESM(require("node:path"));
-var import_node_util3 = require("node:util");
-
 // src/pytest-run-tool.ts
-var import_promises14 = require("node:fs/promises");
-var import_node_os7 = require("node:os");
-var import_node_path23 = __toESM(require("node:path"));
+var import_promises13 = require("node:fs/promises");
+var import_node_os6 = require("node:os");
+var import_node_path21 = __toESM(require("node:path"));
 var RUN_TESTS_HOOK = ".peeps/run-tests";
 var RUN_TESTS_TIMEOUT_MS = 90 * 60 * 1e3;
 function redactHttpCalls(calls, redact) {
@@ -6062,7 +5188,7 @@ function junitTitlePath(classname, name, file, requestedFile = null) {
   let scopes;
   const dotted = file?.replace(/\.py$/, "").split(/[\\/]/).join(".");
   const parts = classname.split(".");
-  const stem2 = requestedFile ? import_node_path23.default.basename(requestedFile).replace(/\.py$/, "") : null;
+  const stem2 = requestedFile ? import_node_path21.default.basename(requestedFile).replace(/\.py$/, "") : null;
   if (dotted && (classname === dotted || classname.startsWith(`${dotted}.`))) {
     scopes = classname.slice(dotted.length).split(".").filter(Boolean);
   } else if (stem2 && parts.includes(stem2)) {
@@ -6096,9 +5222,9 @@ function parseJunitResults(xml, requestedFile = null) {
 var RUN_ENV = { CI: "1", PYTHONDONTWRITEBYTECODE: "1" };
 var defaultDeps = {
   run: async (cmd, args, cwd, timeoutMs, extraEnv) => {
-    const { spawn: spawn9 } = await import("node:child_process");
+    const { spawn: spawn10 } = await import("node:child_process");
     return new Promise((resolve) => {
-      const child = spawn9(cmd, args, { cwd, env: { ...process.env, ...RUN_ENV, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn10(cmd, args, { cwd, env: { ...process.env, ...RUN_ENV, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
       const keep = (chunk) => {
         output = (output + chunk.toString("utf8")).slice(-OUTPUT_TAIL_CHARS);
@@ -6121,7 +5247,7 @@ var defaultDeps = {
 function evidenceEnv(out) {
   const pythonPath = process.env.PYTHONPATH;
   return {
-    PYTHONPATH: pythonPath ? `${PLUGIN_DIR}${import_node_path23.default.delimiter}${pythonPath}` : PLUGIN_DIR,
+    PYTHONPATH: pythonPath ? `${PLUGIN_DIR}${import_node_path21.default.delimiter}${pythonPath}` : PLUGIN_DIR,
     PEEPS_EVIDENCE_OUT: out
   };
 }
@@ -6157,14 +5283,14 @@ function withHttpCalls(results, evidenceJson) {
   });
 }
 async function runPytestTool(env, input2, deps = defaultDeps) {
-  const rel = import_node_path23.default.relative(env.workingDirectory, input2.fileAbs).split(import_node_path23.default.sep).join("/");
-  const repoRel = import_node_path23.default.relative(env.workspace, input2.fileAbs).split(import_node_path23.default.sep).join("/");
+  const rel = import_node_path21.default.relative(env.workingDirectory, input2.fileAbs).split(import_node_path21.default.sep).join("/");
+  const repoRel = import_node_path21.default.relative(env.workspace, input2.fileAbs).split(import_node_path21.default.sep).join("/");
   const browser = input2.browser ?? null;
   const extraEnv = input2.extraEnv ?? {};
   const target = pytestNodeArgument(rel, input2.titlePath, browser);
-  const dir = await (0, import_promises14.mkdtemp)(import_node_path23.default.join((0, import_node_os7.tmpdir)(), "peeps-pytest-"));
-  const junit = import_node_path23.default.join(dir, "junit.xml");
-  const evidence = import_node_path23.default.join(dir, "http-calls.json");
+  const dir = await (0, import_promises13.mkdtemp)(import_node_path21.default.join((0, import_node_os6.tmpdir)(), "peeps-pytest-"));
+  const junit = import_node_path21.default.join(dir, "junit.xml");
+  const evidence = import_node_path21.default.join(dir, "http-calls.json");
   const started = Date.now();
   try {
     const plan = input2.hook ? await input2.hook(dir) : { kind: "none" };
@@ -6198,13 +5324,13 @@ async function runPytestTool(env, input2, deps = defaultDeps) {
     );
     let xml = null;
     try {
-      xml = await (0, import_promises14.readFile)(junit, "utf8");
+      xml = await (0, import_promises13.readFile)(junit, "utf8");
     } catch {
     }
     let calls = null;
     if (!hook) {
       try {
-        calls = await (0, import_promises14.readFile)(evidence, "utf8");
+        calls = await (0, import_promises13.readFile)(evidence, "utf8");
       } catch {
       }
     }
@@ -6221,12 +5347,12 @@ async function runPytestTool(env, input2, deps = defaultDeps) {
       outputTail: ran.output.slice(-8e3)
     };
   } finally {
-    await (0, import_promises14.rm)(dir, { recursive: true, force: true });
+    await (0, import_promises13.rm)(dir, { recursive: true, force: true });
   }
 }
 
 // src/tools.ts
-var execFileAsync3 = (0, import_node_util3.promisify)(import_node_child_process8.execFile);
+var execFileAsync3 = (0, import_node_util3.promisify)(import_node_child_process7.execFile);
 var MAX_FILE_BYTES = 512 * 1024;
 var MAX_LIST = 2e3;
 var MAX_GREP_MATCHES = 500;
@@ -6242,12 +5368,12 @@ function str(args, key, required = true) {
 }
 function jail(workspace, relative) {
   const cleaned = relative.replace(/\\/g, "/").replace(/^\/+/, "");
-  const abs = import_node_path24.default.resolve(workspace, cleaned);
-  const rel = import_node_path24.default.relative(workspace, abs);
-  if (rel.startsWith("..") || import_node_path24.default.isAbsolute(rel)) {
+  const abs = import_node_path22.default.resolve(workspace, cleaned);
+  const rel = import_node_path22.default.relative(workspace, abs);
+  if (rel.startsWith("..") || import_node_path22.default.isAbsolute(rel)) {
     throw new ToolError(`path escapes the workspace: ${relative}`);
   }
-  for (const seg of rel.split(import_node_path24.default.sep)) {
+  for (const seg of rel.split(import_node_path22.default.sep)) {
     if (DENY_SEGMENTS.has(seg)) throw new ToolError(`path is off limits: ${relative}`);
     if (/^\.env(\..*)?$/.test(seg)) throw new ToolError(`path is off limits: ${relative}`);
   }
@@ -6255,7 +5381,7 @@ function jail(workspace, relative) {
 }
 function jailForWrite(workspace, relative) {
   const abs = jail(workspace, relative);
-  const rel = import_node_path24.default.relative(workspace, abs).split(import_node_path24.default.sep).join("/");
+  const rel = import_node_path22.default.relative(workspace, abs).split(import_node_path22.default.sep).join("/");
   if (isCiConfiguration(rel)) {
     throw new ToolError(`workflow files are not writable by Peeps: ${relative}`);
   }
@@ -6283,24 +5409,24 @@ function maskUrlCredentials(text4) {
   return text4.replace(/https:\/\/[^@\s/]+@/g, "https://***@");
 }
 async function ensureParentDirInside(workspace, abs) {
-  const parent = import_node_path24.default.dirname(abs);
+  const parent = import_node_path22.default.dirname(abs);
   let existing = parent;
   for (; ; ) {
     try {
-      await (0, import_promises15.stat)(existing);
+      await (0, import_promises14.stat)(existing);
       break;
     } catch {
-      const up = import_node_path24.default.dirname(existing);
+      const up = import_node_path22.default.dirname(existing);
       if (up === existing) break;
       existing = up;
     }
   }
-  const [realWorkspace, realExisting] = await Promise.all([(0, import_promises15.realpath)(workspace), (0, import_promises15.realpath)(existing)]);
-  const rel = import_node_path24.default.relative(realWorkspace, realExisting);
-  if (rel.startsWith("..") || import_node_path24.default.isAbsolute(rel)) {
-    throw new ToolError(`path escapes the workspace: ${import_node_path24.default.relative(workspace, abs)}`);
+  const [realWorkspace, realExisting] = await Promise.all([(0, import_promises14.realpath)(workspace), (0, import_promises14.realpath)(existing)]);
+  const rel = import_node_path22.default.relative(realWorkspace, realExisting);
+  if (rel.startsWith("..") || import_node_path22.default.isAbsolute(rel)) {
+    throw new ToolError(`path escapes the workspace: ${import_node_path22.default.relative(workspace, abs)}`);
   }
-  if (existing !== parent) await (0, import_promises15.mkdir)(parent, { recursive: true });
+  if (existing !== parent) await (0, import_promises14.mkdir)(parent, { recursive: true });
 }
 var GREP_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|json|md|yml|yaml|py|pyi|toml|ini|cfg)$/;
 async function patchPaths(runGit, patchFile) {
@@ -6346,7 +5472,7 @@ async function changedFilesWithDigests(workspace, runGit, limits = {}) {
   const fields = stdout.split("\0");
   const files = [];
   let truncated = false;
-  const realWorkspace = await (0, import_promises15.realpath)(workspace);
+  const realWorkspace = await (0, import_promises14.realpath)(workspace);
   const hashing = {
     maxBytes: limits.maxHashBytes ?? MAX_HASH_BYTES,
     outOfTime: () => Date.now() - started >= (limits.budgetMs ?? DIGEST_BUDGET_MS)
@@ -6376,22 +5502,22 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   } catch {
     return { kind: "off_limits", sha256: null };
   }
-  const parent = import_node_path24.default.dirname(abs);
+  const parent = import_node_path22.default.dirname(abs);
   let realParent;
   try {
-    realParent = await (0, import_promises15.realpath)(parent);
+    realParent = await (0, import_promises14.realpath)(parent);
   } catch (error) {
     const code = errorCode(error);
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "deleted", sha256: null };
     return { kind: "other", sha256: null, reason: `parent unreadable: ${code}` };
   }
-  const resolved = import_node_path24.default.relative(realWorkspace, realParent);
-  if (resolved !== import_node_path24.default.relative(workspace, parent)) {
-    return resolved.startsWith("..") || import_node_path24.default.isAbsolute(resolved) ? { kind: "off_limits", sha256: null, reason: "under a symlinked directory that leads out of the workspace" } : { kind: "symlink", sha256: null, reason: "under a symlinked directory" };
+  const resolved = import_node_path22.default.relative(realWorkspace, realParent);
+  if (resolved !== import_node_path22.default.relative(workspace, parent)) {
+    return resolved.startsWith("..") || import_node_path22.default.isAbsolute(resolved) ? { kind: "off_limits", sha256: null, reason: "under a symlinked directory that leads out of the workspace" } : { kind: "symlink", sha256: null, reason: "under a symlinked directory" };
   }
   let info;
   try {
-    info = await (0, import_promises15.lstat)(abs);
+    info = await (0, import_promises14.lstat)(abs);
   } catch (error) {
     const code = errorCode(error);
     if (code === "ENOENT") return { kind: "deleted", sha256: null };
@@ -6405,7 +5531,7 @@ async function digestOf(workspace, realWorkspace, relative, hashing) {
   if (hashing.outOfTime()) return { kind: "file", sha256: null, reason: "time budget for digests spent" };
   try {
     const hash = (0, import_node_crypto10.createHash)("sha256");
-    for await (const chunk of (0, import_node_fs11.createReadStream)(abs)) hash.update(chunk);
+    for await (const chunk of (0, import_node_fs10.createReadStream)(abs)) hash.update(chunk);
     return { kind: "file", sha256: hash.digest("hex") };
   } catch (error) {
     return { kind: "file", sha256: null, reason: `unreadable: ${errorCode(error)}` };
@@ -6416,29 +5542,29 @@ async function commitPaths(workspace, value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_COMMIT_PATHS || !value.every((p) => typeof p === "string" && p.length > 0)) {
     throw new ToolError(`argument "paths" must be an array of 1 to ${MAX_COMMIT_PATHS} non-empty strings`);
   }
-  const realWorkspace = await (0, import_promises15.realpath)(workspace);
+  const realWorkspace = await (0, import_promises14.realpath)(workspace);
   const out = /* @__PURE__ */ new Set();
   for (const relative of value) {
-    if (import_node_path24.default.isAbsolute(relative) || /^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative)) {
+    if (import_node_path22.default.isAbsolute(relative) || /^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative)) {
       throw new ToolError(`path must be repo-relative, not absolute: ${relative}`);
     }
     const abs = jailForWrite(workspace, relative);
-    const info = await (0, import_promises15.lstat)(abs).catch(() => null);
+    const info = await (0, import_promises14.lstat)(abs).catch(() => null);
     if (info?.isSymbolicLink()) throw new ToolError(`path is a symlink: ${relative}`);
     if (info?.isDirectory()) throw new ToolError(`path is a directory, not a file: ${relative}`);
-    let existing = info ? abs : import_node_path24.default.dirname(abs);
+    let existing = info ? abs : import_node_path22.default.dirname(abs);
     for (; ; ) {
-      const found = await (0, import_promises15.lstat)(existing).then(() => true, () => false);
-      if (found || import_node_path24.default.dirname(existing) === existing) break;
-      existing = import_node_path24.default.dirname(existing);
+      const found = await (0, import_promises14.lstat)(existing).then(() => true, () => false);
+      if (found || import_node_path22.default.dirname(existing) === existing) break;
+      existing = import_node_path22.default.dirname(existing);
     }
-    const real = await (0, import_promises15.realpath)(existing).catch(() => null);
-    if (real === null || import_node_path24.default.relative(realWorkspace, real) !== import_node_path24.default.relative(workspace, existing)) {
+    const real = await (0, import_promises14.realpath)(existing).catch(() => null);
+    if (real === null || import_node_path22.default.relative(realWorkspace, real) !== import_node_path22.default.relative(workspace, existing)) {
       throw new ToolError(
         `path does not resolve to itself (it is under a symlinked directory, or differs in case): ${relative}`
       );
     }
-    out.add(import_node_path24.default.relative(workspace, abs).split(import_node_path24.default.sep).join("/"));
+    out.add(import_node_path22.default.relative(workspace, abs).split(import_node_path22.default.sep).join("/"));
   }
   return [...out];
 }
@@ -6505,7 +5631,7 @@ function createToolServer(env, deps = {}) {
     cwd: workspace,
     ...options
   });
-  const repoRel = (rel) => import_node_path24.default.relative(workspace, jail(workspace, rel)).split(import_node_path24.default.sep).join("/");
+  const repoRel = (rel) => import_node_path22.default.relative(workspace, jail(workspace, rel)).split(import_node_path22.default.sep).join("/");
   const redactorForFile = async (rel) => {
     try {
       await runGit(["check-ignore", "-q", "--", repoRel(rel)]);
@@ -6545,29 +5671,29 @@ function createToolServer(env, deps = {}) {
     } catch {
       return { kind: "changed" };
     }
-    const archive = import_node_path24.default.join(scratchDir, "peeps.tar");
-    const copy = import_node_path24.default.join(scratchDir, "hook");
-    await (0, import_promises15.mkdir)(copy);
+    const archive = import_node_path22.default.join(scratchDir, "peeps.tar");
+    const copy = import_node_path22.default.join(scratchDir, "hook");
+    await (0, import_promises14.mkdir)(copy);
     await runGit(["archive", "--format=tar", "-o", archive, sha, ".peeps"]);
     await execFileAsync3("tar", ["-xf", archive, "-C", copy]);
-    return { kind: "ready", path: import_node_path24.default.join(copy, hook) };
+    return { kind: "ready", path: import_node_path22.default.join(copy, hook) };
   };
   const handlers = {
     async read_file(args) {
       const requested = str(args, "path");
       if (readablePageSources.has(requested)) {
-        const info2 = await (0, import_promises15.stat)(requested);
+        const info2 = await (0, import_promises14.stat)(requested);
         if (!info2.isFile()) throw new ToolError("not a file");
         if (info2.size > MAX_ATTACHMENT_BYTES) throw new ToolError(`file is ${info2.size} bytes; limit ${MAX_ATTACHMENT_BYTES}`);
-        return pageSourcePart(requested, redact(await (0, import_promises15.readFile)(requested, "utf8")), offsetArg(args));
+        return pageSourcePart(requested, redact(await (0, import_promises14.readFile)(requested, "utf8")), offsetArg(args));
       }
       if (args.offset !== void 0) throw new ToolError("offset is only for a page-source evidence path");
       const abs = jail(workspace, requested);
-      const info = await (0, import_promises15.stat)(abs);
+      const info = await (0, import_promises14.stat)(abs);
       if (!info.isFile()) throw new ToolError("not a file");
       if (info.size > MAX_FILE_BYTES) throw new ToolError(`file is ${info.size} bytes; limit ${MAX_FILE_BYTES}`);
       const redactFor = await redactorForFile(str(args, "path"));
-      return { path: str(args, "path"), content: redactFor(await (0, import_promises15.readFile)(abs, "utf8")) };
+      return { path: str(args, "path"), content: redactFor(await (0, import_promises14.readFile)(abs, "utf8")) };
     },
     async list_files(args) {
       const dir = jail(workspace, str(args, "path", false) || ".");
@@ -6576,14 +5702,14 @@ function createToolServer(env, deps = {}) {
         if (out.length >= MAX_LIST || depth > 12) return;
         let entries;
         try {
-          entries = await (0, import_promises15.readdir)(d, { withFileTypes: true });
+          entries = await (0, import_promises14.readdir)(d, { withFileTypes: true });
         } catch {
           return;
         }
         for (const e of entries) {
           if (DENY_SEGMENTS.has(e.name) || e.name.startsWith(".env")) continue;
           const r = rel ? `${rel}/${e.name}` : e.name;
-          if (e.isDirectory()) await walk3(import_node_path24.default.join(d, e.name), r, depth + 1);
+          if (e.isDirectory()) await walk3(import_node_path22.default.join(d, e.name), r, depth + 1);
           else if (e.isFile()) {
             out.push(r);
             if (out.length >= MAX_LIST) return;
@@ -6612,7 +5738,7 @@ function createToolServer(env, deps = {}) {
         if (!GREP_FILE.test(rel)) continue;
         let text4;
         try {
-          text4 = await (0, import_promises15.readFile)(jail(workspace, rel), "utf8");
+          text4 = await (0, import_promises14.readFile)(jail(workspace, rel), "utf8");
         } catch {
           continue;
         }
@@ -6631,10 +5757,10 @@ function createToolServer(env, deps = {}) {
       const abs = jailForWrite(workspace, rel);
       const content = str(args, "content");
       if (content.length > MAX_FILE_BYTES) throw new ToolError("content too large");
-      const before = await (0, import_promises15.readFile)(abs, "utf8").catch(() => "");
+      const before = await (0, import_promises14.readFile)(abs, "utf8").catch(() => "");
       if (count(content, REDACTED) > count(before, REDACTED)) throw new ToolError(MASKED_WRITE);
       await ensureParentDirInside(workspace, abs);
-      await (0, import_promises15.writeFile)(abs, content, "utf8");
+      await (0, import_promises14.writeFile)(abs, content, "utf8");
       return { path: rel, bytes: Buffer.byteLength(content) };
     },
     async apply_patch(args) {
@@ -6642,9 +5768,9 @@ function createToolServer(env, deps = {}) {
       const lines = patch.split("\n");
       const markers = (sign, header) => lines.filter((l) => l.startsWith(sign) && !l.startsWith(header)).reduce((n, l) => n + count(l, REDACTED), 0);
       if (markers("+", "+++") > markers("-", "---")) throw new ToolError(MASKED_WRITE);
-      const dir = await (0, import_promises15.mkdtemp)(import_node_path24.default.join((0, import_node_os8.tmpdir)(), "peeps-patch-"));
-      const file = import_node_path24.default.join(dir, "change.patch");
-      await (0, import_promises15.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
+      const dir = await (0, import_promises14.mkdtemp)(import_node_path22.default.join((0, import_node_os7.tmpdir)(), "peeps-patch-"));
+      const file = import_node_path22.default.join(dir, "change.patch");
+      await (0, import_promises14.writeFile)(file, patch.endsWith("\n") ? patch : `${patch}
 `, "utf8");
       for (const touched of await patchPaths(runGit, file)) {
         jailForWrite(workspace, touched);
@@ -6706,7 +5832,7 @@ function createToolServer(env, deps = {}) {
         }
         return ran;
       }
-      const rel = import_node_path24.default.relative(env.workingDirectory, abs).split(import_node_path24.default.sep).join("/");
+      const rel = import_node_path22.default.relative(env.workingDirectory, abs).split(import_node_path22.default.sep).join("/");
       const project = typeof args.project === "string" && args.project ? args.project : null;
       let owners = [];
       if (project) {
@@ -6718,7 +5844,7 @@ function createToolServer(env, deps = {}) {
       if (owners.length === 0 && typeof args.grep === "string" && args.grep) cmd.push("--grep", args.grep);
       for (const p of owners.length > 0 ? owners : project ? [project] : []) cmd.push("--project", p);
       if (env.configPath) cmd.push("--config", env.configPath);
-      if (owners.length === 0) cmd.push(specFilter(import_node_path24.default.join(await (0, import_promises15.realpath)(env.workingDirectory), rel)));
+      if (owners.length === 0) cmd.push(specFilter(import_node_path22.default.join(await (0, import_promises14.realpath)(env.workingDirectory), rel)));
       const started = Date.now();
       const target = await jsonReportTarget();
       let run;
@@ -6789,7 +5915,7 @@ function createToolServer(env, deps = {}) {
             (await lit("ls-files", "-z", "--with-tree=HEAD", "--", ...paths)).stdout.split("\0").filter(Boolean)
           );
           const present = await Promise.all(
-            paths.map((p) => (0, import_promises15.lstat)(import_node_path24.default.join(workspace, p)).then(() => true, () => false))
+            paths.map((p) => (0, import_promises14.lstat)(import_node_path22.default.join(workspace, p)).then(() => true, () => false))
           );
           const indexed = new Set(
             (await lit("ls-files", "-z", "--", ...paths)).stdout.split("\0").filter(Boolean)
@@ -6906,7 +6032,7 @@ function createToolServer(env, deps = {}) {
       since ? ["diff", "--name-only", "--no-renames", "-z", since, "HEAD"] : ["diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--root", "HEAD"],
       { maxBuffer: 8 * 1024 * 1024 }
     );
-    return stdout.split("\0").filter(Boolean).map((p) => prefix ? import_node_path24.default.posix.relative(prefix, p) : p);
+    return stdout.split("\0").filter(Boolean).map((p) => prefix ? import_node_path22.default.posix.relative(prefix, p) : p);
   }
   const specs2 = [
     { name: "read_file", description: "Read a file in the repository (repo-relative path), up to 512 KB. Or the whole page source of a failed Appium test at the absolute evidence path run_tests named for it, in parts: when the answer has nextOffset, read again with that offset for the rest.", inputSchema: obj({ path: s("Repo-relative path, or a page-source evidence path from run_tests"), offset: { type: "integer", minimum: 0, description: "Page-source paths only: the character to start from (nextOffset from the previous part); default 0" } }, ["path"]) },
@@ -6965,19 +6091,19 @@ function pageSourcePart(file, text4, offset) {
   };
 }
 async function readErrorContext(file, redact, allowedRoots) {
-  if (import_node_path24.default.basename(file) !== "error-context.md") return null;
+  if (import_node_path22.default.basename(file) !== "error-context.md") return null;
   let handle;
   try {
-    if (!(await (0, import_promises15.lstat)(file)).isFile()) return null;
-    const real = await (0, import_promises15.realpath)(file);
-    const roots = await Promise.all(allowedRoots.map((r) => (0, import_promises15.realpath)(r).catch(() => null)));
+    if (!(await (0, import_promises14.lstat)(file)).isFile()) return null;
+    const real = await (0, import_promises14.realpath)(file);
+    const roots = await Promise.all(allowedRoots.map((r) => (0, import_promises14.realpath)(r).catch(() => null)));
     const inside = roots.some((root) => {
       if (root === null) return false;
-      const rel = import_node_path24.default.relative(root, real);
-      return rel !== "" && !rel.startsWith("..") && !import_node_path24.default.isAbsolute(rel);
+      const rel = import_node_path22.default.relative(root, real);
+      return rel !== "" && !rel.startsWith("..") && !import_node_path22.default.isAbsolute(rel);
     });
     if (!inside) return null;
-    handle = await (0, import_promises15.open)(file, import_node_fs11.constants.O_RDONLY | import_node_fs11.constants.O_NOFOLLOW);
+    handle = await (0, import_promises14.open)(file, import_node_fs10.constants.O_RDONLY | import_node_fs10.constants.O_NOFOLLOW);
     const info = await handle.stat();
     if (!info.isFile()) return null;
     if (info.size > ERROR_CONTEXT_MAX_READ_BYTES) return "too_large";
@@ -7007,15 +6133,15 @@ async function playwrightResults(report, env, redact) {
   const rootDir = config?.rootDir;
   const outputDirs = (config?.projects ?? []).flatMap((p) => typeof p.outputDir === "string" ? [p.outputDir] : []);
   const allowedRoots = [env.workspace, ...outputDirs];
-  const real = (p) => (0, import_promises15.realpath)(p).catch(() => p);
+  const real = (p) => (0, import_promises14.realpath)(p).catch(() => p);
   const workspace = await real(env.workspace);
   let budget = ERROR_CONTEXT_TOTAL_BYTES;
   const results = [];
   for (const { test, specFile, errorContextPath } of summaries) {
     let file = null;
     if (typeof rootDir === "string" && specFile !== "") {
-      const rel = import_node_path24.default.relative(workspace, await real(import_node_path24.default.resolve(rootDir, specFile)));
-      if (rel !== "" && !rel.startsWith("..") && !import_node_path24.default.isAbsolute(rel)) file = rel.split(import_node_path24.default.sep).join("/");
+      const rel = import_node_path22.default.relative(workspace, await real(import_node_path22.default.resolve(rootDir, specFile)));
+      if (rel !== "" && !rel.startsWith("..") && !import_node_path22.default.isAbsolute(rel)) file = rel.split(import_node_path22.default.sep).join("/");
     }
     let evidence = {};
     if (errorContextPath !== null) {
@@ -7113,9 +6239,9 @@ async function projectGraph(env, run = runCapture, extraEnv = {}, scrub = (text4
   let dir = null;
   const limitMs = 2 * 60 * 1e3;
   try {
-    dir = await (0, import_promises15.mkdtemp)(import_node_path24.default.join((0, import_node_os8.tmpdir)(), "peeps-graph-"));
-    const reporter = import_node_path24.default.join(dir, "graph-reporter.cjs");
-    await (0, import_promises15.writeFile)(reporter, PROJECT_GRAPH_REPORTER);
+    dir = await (0, import_promises14.mkdtemp)(import_node_path22.default.join((0, import_node_os7.tmpdir)(), "peeps-graph-"));
+    const reporter = import_node_path22.default.join(dir, "graph-reporter.cjs");
+    await (0, import_promises14.writeFile)(reporter, PROJECT_GRAPH_REPORTER);
     const cmd = ["playwright", "test", "--list", `--reporter=${reporter}`];
     if (env.configPath) cmd.push("--config", env.configPath);
     const started = Date.now();
@@ -7145,7 +6271,7 @@ async function projectGraph(env, run = runCapture, extraEnv = {}, scrub = (text4
   } catch (error) {
     return { unavailable: `the listing did not start: ${scrub(String(error.message ?? error)).slice(0, 500)}` };
   } finally {
-    if (dir) await (0, import_promises15.rm)(dir, { recursive: true, force: true }).catch(() => {
+    if (dir) await (0, import_promises14.rm)(dir, { recursive: true, force: true }).catch(() => {
     });
   }
 }
@@ -7166,7 +6292,7 @@ function teardownOwners(graph, project) {
 }
 function runCapture(cmd, args, cwd, timeoutMs, extraEnv = {}) {
   return new Promise((resolve) => {
-    const child = (0, import_node_child_process8.spawn)(cmd, args, { cwd, env: { ...process.env, CI: "1", ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = (0, import_node_child_process7.spawn)(cmd, args, { cwd, env: { ...process.env, CI: "1", ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
@@ -7178,6 +6304,937 @@ function runCapture(cmd, args, cwd, timeoutMs, extraEnv = {}) {
     });
   });
 }
+
+// src/mask-artifacts.ts
+var MASKER = import_node_path23.default.join(__dirname, "..", "vendor", "artifact-scrubber.mjs");
+var MASK_BUDGET_MS = 5 * 6e4;
+var SECRET_NAME = /TOKEN|SECRET|PASSW(OR)?D|API_?KEY|PRIVATE|CREDENTIAL|COOKIE|SESSION|_KEY$|^KEY$/i;
+var NOT_SECRET = /* @__PURE__ */ new Set(["PEEPS_SESSION_ID", "INPUT_SESSION-ID"]);
+var MIN_NAMED_LENGTH = 8;
+function jobSecrets(env, shared = []) {
+  return [
+    .../* @__PURE__ */ new Set([
+      ...Object.entries(env).flatMap(([name, value]) => value && value.length >= MIN_NAMED_LENGTH && SECRET_NAME.test(name) && !NOT_SECRET.has(name) ? [value] : []),
+      ...shared.filter((value) => value.length >= MIN_SECRET_LENGTH)
+    ])
+  ];
+}
+async function maskedCopy(dir, shared = [], budgetMs = MASK_BUDGET_MS) {
+  const secrets = jobSecrets(process.env, shared);
+  if (secrets.length === 0 || !(0, import_node_fs11.existsSync)(dir)) return dir;
+  const scratch = import_node_path23.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os8.tmpdir)(), `peeps-masked-${(0, import_node_crypto11.randomUUID)()}`);
+  const spec = import_node_path23.default.join(scratch, "secrets.json");
+  const masked = import_node_path23.default.join(scratch, "files");
+  let code = null;
+  let child;
+  let deadline;
+  process.once("exit", () => {
+    child?.kill("SIGKILL");
+    try {
+      (0, import_node_fs11.rmSync)(scratch, { recursive: true, force: true });
+    } catch {
+    }
+  });
+  try {
+    await (0, import_promises15.mkdir)(scratch, { mode: 448 });
+    await (0, import_promises15.writeFile)(spec, JSON.stringify({ headers: [], baseUrls: [], secrets }), { mode: 384 });
+    code = await new Promise((resolve) => {
+      const env = { ...process.env, NODE_OPTIONS: "" };
+      child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env });
+      deadline = setTimeout(() => child?.kill("SIGKILL"), budgetMs);
+      child.on("error", () => resolve(null));
+      child.on("close", resolve);
+    });
+  } catch {
+  }
+  clearTimeout(deadline);
+  await (0, import_promises15.rm)(spec, { force: true }).catch(() => {
+  });
+  if (code !== 0) console.log("::warning::Peeps could not mask the job's secrets in all of the run's files, so some of them are not uploaded.");
+  return masked;
+}
+
+// src/report.ts
+var MAX_UPLOAD_BYTES3 = 128 * 1024 * 1024;
+var NARROWED_DEFAULT_RETRIES = 1;
+function plannedTestsOf(list2, rootDir) {
+  return listedTestsOf(list2, rootDir).map(({ path: path31, titlePath, pwProject }) => ({ path: path31, titlePath, pwProject }));
+}
+function listedTestsOf(list2, rootDir) {
+  const out = [];
+  const trimmed = rootDir.trim();
+  const root = trimmed === "" || trimmed === "." || trimmed === "./" ? "" : trimmed.replace(/^\.\//, "").replace(/\/+$/, "");
+  const walk3 = (suite, titles, isFile) => {
+    const next = isFile ? titles : [...titles, suite.title];
+    for (const spec of suite.specs ?? []) {
+      const file = spec.file.replace(/^\.\//, "");
+      const specPath = root === "" ? file : `${root}/${file}`;
+      const projects = (spec.tests ?? []).map(
+        (t) => t.projectName ?? ""
+      );
+      for (const pwProject of projects.length ? [...new Set(projects)] : [""]) {
+        const specTitles = [...next, spec.title];
+        const tags = (spec.tags ?? []).map((tag) => `@${tag}`);
+        out.push({ path: specPath, titlePath: specTitles.join(" \u203A "), pwProject, file, titles: specTitles, tags });
+      }
+    }
+    for (const child of suite.suites ?? []) walk3(child, next, false);
+  };
+  for (const suite of list2.suites) walk3(suite, [], true);
+  return out;
+}
+function singleWebServer(webServer) {
+  if (typeof webServer !== "object" || webServer === null || Array.isArray(webServer)) return null;
+  const { command, cwd } = webServer;
+  return typeof command === "string" && cwd === void 0 ? command : null;
+}
+function harnessJobOf(env, list2, rootDirAbs, specFiles) {
+  const abs = (file) => import_node_path24.default.resolve(rootDirAbs, file);
+  const projects = list2.config.projects ?? [];
+  const hooks = list2.config.globalSetups && list2.config.globalTeardowns ? [...list2.config.globalSetups, ...list2.config.globalTeardowns] : null;
+  return {
+    appStart: env.app ? { start: env.app.start, readyUrl: env.app.readyUrl } : null,
+    webServer: singleWebServer(list2.config.webServer),
+    webServerDir: list2.config.configFile ? import_node_path24.default.dirname(abs(list2.config.configFile)) : null,
+    extraEnv: [],
+    env: { ...process.env, CI: "1" },
+    // Absolute: the job makes them relative to the repository's root, wherever the workspace sits (review opus #6).
+    suite: {
+      config: list2.config.configFile ? abs(list2.config.configFile) : null,
+      specs: specFiles.map((file) => import_node_path24.default.resolve(env.workspace, file)),
+      globalSetups: (hooks ?? [list2.config.globalSetup ?? [], list2.config.globalTeardown ?? []].flat()).map(abs)
+    },
+    hooksUnreadable: hooks === null,
+    projects: projects.length > 0 ? projects.map((p) => ({ name: p.name, dependencies: p.dependencies, use: p.use })) : void 0,
+    workers: list2.config.workers,
+    retries: projects.every((p) => typeof p.retries === "number") && projects.length > 0 ? projects.map((p) => ({ project: p.name, retries: p.retries })) : void 0,
+    matrix: { leg: process.env.GITHUB_JOB ?? "", values: null }
+  };
+}
+async function runReport(env, peeps, options) {
+  if (!env.sha) throw new Error("The commit sha is not set (GITHUB_SHA / CI_COMMIT_SHA, or PEEPS_SHA on Peeps runners)");
+  const list2 = await listTests(env);
+  const rootDirAbs = list2.config.rootDir ?? env.workingDirectory;
+  const rootDir = import_node_path24.default.relative(env.workspace, rootDirAbs).split(import_node_path24.default.sep).join("/") || ".";
+  const tests = plannedTestsOf(list2, rootDir);
+  console.log(`[peeps] report: ${tests.length} tests at ${env.sha.slice(0, 7)} (${env.ref ?? "?"})`);
+  const jobUrl = env.runUrl;
+  const files = await specFilePayload(env, list2);
+  const specFiles = specFilesOf(list2).map((file) => import_node_path24.default.relative(env.workspace, import_node_path24.default.join(rootDirAbs, file)).split(import_node_path24.default.sep).join("/"));
+  const started = Date.now();
+  const matrixLeg = options.matrixLeg;
+  const negotiated = legGate(await (options.negotiate ?? negotiateTargetedRuns)(env, peeps), matrixLeg.ambiguous, (line) => console.log(`[peeps] ${line}`));
+  const computed = negotiated.scan ? await computeReach(env, { specFiles }) : void 0;
+  if (computed) console.log(`[peeps] reach in ${Date.now() - started} ms: ${computed.global ? `everything (${computed.why})` : `${computed.surfaces.length} surface(s)`}`);
+  let codecVersion = Math.max(0, ...(negotiated.collect ?? []).map((c) => c.codecVersion));
+  const sharded = filterOf(list2.config).length > 0;
+  const whole3 = codecVersion < 3 ? null : sharded ? await wholeList(env) : list2;
+  let setsFields = announceSetsOf({ codecVersion, list: list2, whole: whole3, rootDir, leg: null });
+  if (codecVersion >= 3 && !setsFields.inventory) console.log("[peeps] not sending the test inventory: it couldn't be listed whole, or it is past what Peeps reads");
+  let fingerprinted;
+  const fingerprintRead = new Promise((resolve) => fingerprinted = resolve);
+  const earlyAmbient = negotiated.collect ? startEarlyAmbient(env, negotiated.collect, list2, fingerprintRead) : void 0;
+  try {
+    let impact = negotiated.collect ? await (options.prepareImpact ?? prepareImpact)({
+      appDir: env.workingDirectory,
+      sha: env.sha,
+      eventName: env.eventName,
+      leg: process.env.GITHUB_JOB ?? "",
+      collect: negotiated.collect,
+      repository: await localRepository(env.workspace),
+      transport: peepsTransport(env.peepsUrl, () => peeps.token()),
+      harness: harnessJobOf(env, list2, rootDirAbs, specFiles),
+      legParts: { job: process.env.GITHUB_JOB ?? "", platform: process.platform, arch: process.arch, node: process.versions.node, shard: list2.config.shard, ...matrixLeg.parts }
+    }) : null;
+    fingerprinted();
+    const leg = impact?.leg ?? null;
+    const named3 = namedLegCodec(codecVersion, leg);
+    if (named3.log) console.log(`[peeps] ${named3.log}`);
+    if (named3.codecVersion !== codecVersion) {
+      codecVersion = named3.codecVersion;
+      setsFields = announceSetsOf({ codecVersion, list: list2, whole: whole3, rootDir, leg: null });
+    }
+    const treeSha = codecVersion >= 3 ? await testedTreeSha((await localRepository(env.workspace)).git, env.sha) : null;
+    const announce = {
+      sha: env.sha,
+      jobUrl,
+      baseUrl: process.env.BASE_URL ?? null,
+      tests,
+      files,
+      ...announceFieldsOf(negotiated),
+      ...setsFields,
+      // The leg whenever there is one: the fingerprint went up under it, so the exact base finds it (Fable N11).
+      ...codecVersion >= 3 && leg ? { leg } : {},
+      // The tested tree, for S3b (review sol 15).
+      ...treeSha ? { treeSha } : {},
+      ...announceIdentity()
+    };
+    let reach = computed;
+    let saidTooLarge = false;
+    const sized = (body) => {
+      const fit = withinWireCap(body, [["inventory", "filter"]]);
+      if (fit.dropped.length > 0 && !saidTooLarge) console.log("[peeps] not sending the test inventory: the announce would be past what Peeps takes in one request");
+      saidTooLarge ||= fit.dropped.length > 0;
+      return fit.body;
+    };
+    let response;
+    try {
+      response = await announceRun(peeps, sized({ ...announce, ...reach ? { reach } : {}, ...impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {} }));
+    } catch (error) {
+      if (!reach && !impact || !(error instanceof PeepsHttpError) || error.status >= 500 || error.status === 401 || error.status === 403) throw error;
+      console.log(`[peeps] Peeps refused what this ${reach ? "pull request reaches" : "job recorded"} (${error.status}), so everything runs and nothing is recorded`);
+      reach = void 0;
+      impact = null;
+      response = await announceRun(peeps, sized(announce));
+    }
+    const recorded = impact?.projects.slice(0, MAX_RECEIPTS).map((project) => ({ project, batch: response.batches.find((b) => b.projectId === project.projectId) })).filter((p) => p.batch !== void 0).map(({ project, batch }) => ({ ...project, batchId: batch.batchId, runIds: batch.runs.map((run) => run.runId) }));
+    const conflict = recorded?.some((p) => p.collect.coverage) ? await coverageConflictIn([rootDirAbs, env.workingDirectory]) : null;
+    if (conflict) console.log(`[peeps] not recording browser coverage: ${conflict}`);
+    const planned = recorded && recorded.length > 0 ? serverPlanOf(env, recorded, rootDirAbs, testFilesOf(list2), list2.config.shard, shardHoldsWholeFiles(list2, whole3, rootDir)) : null;
+    const server = planned && earlyAmbient ? { ...planned, ambient: earlyAmbient } : planned;
+    if (earlyAmbient && !server) await earlyAmbient;
+    const wantsV3 = (recorded ?? []).some((p) => Math.min(p.collect.codecVersion, RECORDING_CODEC_VERSION) >= 3);
+    const [read, contracts] = await Promise.all([boundsBeforeTests(wantsV3, () => boundsOf(env, specFiles, list2)), wantsV3 ? workspaceContracts(env.workspace, specFiles) : Promise.resolve(null)]);
+    const bounds = read ? Promise.resolve(read.bounds) : void 0;
+    const v3 = bounds ? { inventory: whole3 ? bounded(inventoryOf(whole3, rootDir)) : null, states: impact?.states ?? null, workers: list2.config.workers ?? null, contracts } : void 0;
+    const recording = impact && recorded && recorded.length > 0 ? { impact: { fingerprint: impact.fingerprint, projects: recorded, coverage: conflict === null, ...server ? { server } : {}, ...bounds ? { bounds } : {}, ...v3 ? { v3 } : {} } } : {};
+    const runs = response.batches.flatMap((b) => b.runs);
+    const unmatched = response.batches.flatMap((b) => b.unmatched);
+    console.log(
+      `[peeps] planned ${runs.length} run(s) in ${response.batches.length} batch(es); ${unmatched.length} test(s) unknown to Peeps`
+    );
+    for (const u of unmatched.slice(0, 10)) console.log(`[peeps]   unknown: ${u.path} \u203A ${u.titlePath}`);
+    const batches = response.batches.map((b) => ({ batchId: b.batchId, batchNumber: b.batchNumber }));
+    const sets = codecVersion >= 3 ? response.batches.map((b) => ({ batchId: b.batchId, tests: [...b.runs, ...b.unmatched] })) : void 0;
+    let footprints;
+    if (negotiated.protocol && response.batches.some((b) => b.collectFootprints === true)) {
+      const globalSetups = [list2.config.globalSetup ?? []].flat().map((file) => import_node_path24.default.relative(env.workspace, import_node_path24.default.resolve(rootDirAbs, file)).split(import_node_path24.default.sep).join("/"));
+      const sources = await workspaceTestSources(env.workspace, specFiles, globalSetups);
+      for (const { file, why } of sources.reasons.slice(0, 5)) console.log(`[peeps] not recording footprints: ${file}: ${why}`);
+      if (sources.reasons.length > 0) console.log("[peeps] so every test here reads unknown, and always runs");
+      footprints = { origins: response.batches.flatMap((b) => b.footprintOrigins ?? []), hiddenRequests: sources.hiddenRequests, record: sources.reasons.length === 0 };
+    }
+    const listed = listedTestsOf(list2, rootDir);
+    const reporterRuns = withReporterTitles(runs, listed);
+    if (!answeredNarrowed(response)) {
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, footprints, executed: reach && { mode: "full", tests: tests.length } });
+      return;
+    }
+    if (!isNarrowed(response)) {
+      console.log("[peeps] not narrowing, running the full suite: Peeps did not narrow every project's batch");
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      return;
+    }
+    const selected = [...runs, ...unmatched];
+    if (selected.length === 0) {
+      console.log("[peeps] narrowed to 0 test(s) for this pull request");
+      await completeBatches(peeps, batches, reach && { mode: "targeted", tests: 0 }, sets);
+      return;
+    }
+    const grep = await verifiedGrep(env, selected, listed, rootDir, sharded ? list2 : null);
+    if (grep === null) {
+      await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, ranFullSuite: true, executed: reach && { mode: "full", tests: tests.length } });
+      return;
+    }
+    console.log(`[peeps] narrowed to ${selected.length} test(s) for this pull request`);
+    const workers = typeof list2.config.workers === "number" ? list2.config.workers : null;
+    await executeAndReport(env, peeps, { ...recording, sets, rootDir, runs: reporterRuns, batches, selection: { files: [], grep, ...sharded ? { unshard: true } : {} }, narrowed: true, executed: reach && { mode: "targeted", tests: selected.length }, isolation: { codecVersion, workers, specFiles, states: impact?.states ?? null, allTests: tests.length } });
+  } finally {
+    fingerprinted();
+    await earlyAmbient;
+  }
+}
+var named = (tests) => tests.slice(0, 10).map((test) => `${test.path} \u203A ${test.titlePath}`).join("; ");
+var instancesOf = (list2, rootDir) => inventoryOf(list2, rootDir).map((test) => ({ path: test.path, titlePath: test.titlePath.join(" \u203A "), pwProject: test.project }));
+async function verifiedGrep(env, selected, listed, rootDir, own = null) {
+  const fallBack = (why) => {
+    console.log(`[peeps] not narrowing, running the full suite: ${why}`);
+    return null;
+  };
+  const unlisted = selectionDifference(selected, listed).missing;
+  if (unlisted.length > 0) {
+    return fallBack(`${unlisted.length} selected test(s) not in Playwright's list: ${named(unlisted)}`);
+  }
+  const grep = exactGrepFor(selected, listed);
+  const bytes = Buffer.byteLength(grep);
+  if (bytes > MAX_GREP_BYTES) return fallBack(`its grep is ${bytes} bytes, over the limit of ${MAX_GREP_BYTES}`);
+  let foundList;
+  try {
+    foundList = await listTests(env, [...own ? [UNSHARD] : [], "--grep", grep, "--no-deps"]);
+  } catch (error) {
+    const why = error.stderr || String(error);
+    return fallBack(`Playwright could not list the grep's tests: ${why.slice(0, 500)}`);
+  }
+  const { missing, extra } = selectionDifference(selected, listedTestsOf(foundList, rootDir));
+  if (missing.length > 0) return fallBack(`${missing.length} test(s) not selected by its grep: ${named(missing)}`);
+  if (extra.length > 0) return fallBack(`${extra.length} other test(s) also selected by its grep: ${named(extra)}`);
+  const repeated = own ? unshardedRepeats(selected, instancesOf(own, rootDir), instancesOf(foundList, rootDir)) : [];
+  if (repeated.length > 0) return fallBack(`${repeated.length} selected test(s) repeat, and the config's shards may split their repeats: ${named(repeated)}`);
+  return grep;
+}
+async function completeBatches(peeps, batches, executed, sets) {
+  const closing = new Closing(peeps);
+  for (const b of batches) {
+    try {
+      await closing.complete(b.batchId, { reportUploaded: false, ...executed ? { executed } : {}, ...sets ? { effective: [], terminals: [] } : {} });
+    } catch (error) {
+      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
+    }
+  }
+}
+async function executeAndReport(env, peeps, input2) {
+  const scratch = await (0, import_promises16.mkdtemp)(import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)(), "peeps-"));
+  const planFile = import_node_path24.default.join(scratch, "plan.json");
+  const reportDir = import_node_path24.default.join(scratch, "report");
+  const undeliveredDir = import_node_path24.default.join(scratch, "undelivered");
+  const wantsIsolation = env.app && input2.isolation && isolationNeeded({ codecVersion: input2.isolation.codecVersion, appGiven: true, targeted: input2.selection !== void 0 && input2.narrowed === true, ranFullSuite: input2.ranFullSuite === true }) ? { app: env.app, ...input2.isolation } : null;
+  const notOwned = wantsIsolation !== null && !await ownable(env);
+  if (notOwned) console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+  const isolating = notOwned ? null : wantsIsolation;
+  const narrowed = input2.narrowed === true && !notOwned;
+  const plan = { peepsUrl: env.peepsUrl, rootDir: input2.rootDir, runs: input2.runs, undeliveredDir };
+  if (narrowed) plan.narrowed = true;
+  if (input2.footprints) plan.footprints = { origins: input2.footprints.origins, hiddenRequests: input2.footprints.hiddenRequests };
+  const evidence = input2.impact || isolating ? await openScratch(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)()).catch(() => null) : null;
+  if (evidence) plan.evidence = { dir: evidence.dir, ...input2.impact?.bounds ? { physical: true } : {} };
+  const physical = plan.evidence?.physical === true;
+  const setsDir = input2.sets ? import_node_path24.default.join(scratch, "sets") : null;
+  if (setsDir) {
+    await (0, import_promises16.mkdir)(setsDir, { recursive: true, mode: 448 });
+    plan.sets = { dir: setsDir };
+  }
+  let isolationEntries = null;
+  let invocations = 1;
+  await (0, import_promises16.writeFile)(planFile, JSON.stringify(plan), { mode: 384 });
+  let exitCode;
+  let ranFullSuite = input2.ranFullSuite === true || notOwned;
+  let executed = notOwned && input2.executed && input2.isolation?.allTests !== void 0 ? { mode: "full", tests: input2.isolation.allTests } : input2.executed;
+  const fullRun = () => {
+    ranFullSuite = true;
+    if (executed && input2.isolation?.allTests !== void 0) executed = { mode: "full", tests: input2.isolation.allTests };
+  };
+  try {
+    const coverage = evidence && input2.impact?.coverage && input2.impact.projects.some((p) => p.collect.coverage) ? { worker: import_node_path24.default.join(__dirname, "evidence-worker.js"), dir: evidence.dir } : void 0;
+    const plan2 = input2.impact?.server;
+    let server;
+    const ambient = plan2?.ambient ? await plan2.ambient : null;
+    const ambientFailed = plan2?.ambient !== void 0 && ambient === null;
+    if (evidence && plan2 && !input2.selection && coverage !== void 0 && !ambientFailed) {
+      const blobDir = import_node_path24.default.join(scratch, "blobs");
+      invocations = 0;
+      const recorded = await recordServer({
+        app: { ...plan2.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
+        specs: plan2.specs,
+        preload: realOr(import_node_path24.default.join(__dirname, "evidence-preload.js")),
+        coverageDir: import_node_path24.default.join(scratch, "server-coverage"),
+        scripts: input2.impact.fingerprint.scripts,
+        sources: new Set(input2.impact.fingerprint.files.values()),
+        tracked: plan2.tracked,
+        nextDir: plan2.nextDir,
+        ...ambient ? { ambient: Promise.resolve(ambient) } : {},
+        runTests: (files, index) => {
+          if (files !== null) invocations += 1;
+          return runPlaywright(env, planFile, reportDir, void 0, { ...input2.extraEnv, PEEPS_INVOCATION: files === null ? "ambient" : "spec", ...files === null ? {} : { PEEPS_INVOCATION_INDEX: String(index) } }, input2.narrowed, input2.footprints?.record === true, coverage, { files, blobFile: files === null ? null : import_node_path24.default.join(blobDir, `report-${index}.zip`), ...plan2.unshard ? { unshard: true } : {} }, false, physical);
+        },
+        // Every attempt: an unplanned one is in its invocation's tests (attribution checks its requests as all-routes; its window bounds isolation), but holds no server footprint.
+        attempts: () => evidence.read("att-").map((record) => ({ testId: record.testId, file: typeof record.file === "string" ? realOr(record.file) : null, ...record.unplanned ? { unplanned: true } : {} }))
+      });
+      exitCode = recorded.exitCode;
+      server = recorded.server;
+      await mergeReports(env, blobDir, reportDir);
+    } else if (isolating && evidence) {
+      let run = null;
+      try {
+        run = await runInvocation(
+          { ...isolating.app, cwd: env.workingDirectory, env: { ...process.env, ...input2.extraEnv, CI: "1" } },
+          { dir: import_node_path24.default.join(scratch, "requests"), preload: realOr(import_node_path24.default.join(__dirname, "evidence-preload.js")), kind: "targeted", coverage: false, probe: true },
+          () => runPlaywright(env, planFile, reportDir, input2.selection, input2.extraEnv, input2.narrowed, input2.footprints?.record === true, coverage, void 0, true)
+        );
+      } catch (error) {
+        if (!(error instanceof AppNotOwned)) throw error;
+        console.log("[peeps] running every test: the action couldn't take Playwright's webServer over, so the selection can't be checked");
+        fullRun();
+      }
+      if (!run) exitCode = await runPlaywright(env, planFile, reportDir, void 0, input2.extraEnv, false, input2.footprints?.record === true, coverage);
+      else exitCode = run.exitCode;
+      const problems = run ? run.coverage?.problems ?? ["unread"] : ["not_owned"];
+      const requests = run && ownedCleanly(problems) ? run.coverage?.requests : void 0;
+      const facts = await workspaceFixtureFacts(env.workspace, isolating.specFiles);
+      const attempts = windowsOf(evidence.read("att-"));
+      const records = evidence.read("att-");
+      const isolation = requests ? attemptIsolation(attempts, requests, { resetPath: facts.resetPath, workers: isolating.workers, resetIsTotal: resetIsTotal(isolating.states, facts.resetPath), teardownProven: facts.teardownProven, confined: confinedBy(isolating.states) }) : [];
+      const identityOf = new Map(records.flatMap((r) => r.identity ? [[r.testId, r.identity]] : []));
+      isolationEntries = isolation.flatMap((a) => {
+        const identity2 = identityOf.get(a.testId);
+        return identity2 ? [{ ...identity2, retry: a.retry, flags: [...a.flags] }] : [];
+      });
+      const whole3 = isolation.filter((a) => a.flags.length === 4).length;
+      console.log(`[peeps] isolation: ${isolation.length} attempt(s), ${whole3} with every bit${facts.resetPath ? ` (reset ${facts.resetPath}${isolating.states ? resetIsTotal(isolating.states, facts.resetPath) ? "" : `, not proven a total reset: ${resetNotTotalWhy(isolating.states, facts.resetPath)}` : ", no route states to prove it a total reset, so no bits"})` : ", no reset route found"}${facts.teardownProven ? "" : "; the fixture's teardown isn't proven"}${isolating.workers === 1 ? "" : "; more than one worker, so no bits"}${requests && requests.state !== "ok" ? `; request log ${requests.state}` : ""}${ownedCleanly(problems) ? "" : `; the app wasn't the action's alone (${problems.join(", ")}), so no bits`}`);
+    } else {
+      exitCode = await runPlaywright(env, planFile, reportDir, notOwned ? void 0 : input2.selection, input2.extraEnv, narrowed, input2.footprints?.record === true, coverage, void 0, false, physical);
+    }
+    if (evidence && input2.impact) {
+      await recordEvidence(env, peeps, input2.impact, evidence, { coverage: coverage !== void 0, har: input2.footprints?.record === true }, server).catch((error) => {
+        console.log(`[peeps] not recording what this job's tests ran: ${String(error).slice(0, 300)}`);
+      });
+    }
+  } finally {
+    await evidence?.dispose().catch((error) => console.log(`[peeps] could not remove the evidence scratch directory: ${String(error).slice(0, 300)}`));
+  }
+  const read = input2.sets ? await readSets(setsDir, invocations).catch(() => ({ effective: null, terminals: null })) : null;
+  const completion = input2.sets ? completionFields(input2.sets, { ...read, isolation: isolationEntries && boundedIsolation(isolationEntries) }) : null;
+  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
+  const uploadDir = await maskedCopy(reportDir, env.sharedSecrets);
+  let reportUploaded = false;
+  for (const b of input2.batches) {
+    try {
+      const uploaded = await uploadReport(peeps, b.batchId, uploadDir);
+      reportUploaded = uploaded > 0;
+      console.log(`[peeps] uploaded ${uploaded} report file(s) for batch ${b.batchNumber}`);
+    } catch (error) {
+      console.log(`[peeps] report upload failed for batch ${b.batchId}: ${String(error)}`);
+    }
+    try {
+      const fit = withinWireCap(
+        {
+          reportUploaded,
+          ...ranFullSuite ? { ranFullSuite: true } : {},
+          ...executed ? { executed } : {},
+          ...completion?.get(b.batchId) ?? {}
+        },
+        [["isolation"], ["effective", "terminals"]]
+      );
+      if (fit.dropped.length > 0) console.log(`[peeps] not sending ${fit.dropped.join(", ")} for batch ${b.batchNumber}: past what Peeps takes in one request`);
+      await closing.complete(b.batchId, fit.body);
+    } catch (error) {
+      console.log(`[peeps] could not complete batch ${b.batchId}: ${describeError(error)}`);
+    }
+  }
+  console.log(`[peeps] playwright exited with ${exitCode}`);
+  if (exitCode !== 0) process.exitCode = exitCode;
+}
+var MAX_RECEIPTS = 16;
+async function basePathOf(nextDir) {
+  try {
+    const manifest = JSON.parse(await (0, import_promises16.readFile)(import_node_path24.default.join(nextDir, "routes-manifest.json"), "utf8"));
+    return typeof manifest.basePath === "string" ? manifest.basePath : "";
+  } catch {
+    return "";
+  }
+}
+var BOUNDS_BUDGET_MS = 2e4;
+function unionBounds(results) {
+  const out = /* @__PURE__ */ new Map();
+  for (const r of results) {
+    const key = `${r.file}:${r.line}`;
+    const had = out.get(key);
+    const producers = [.../* @__PURE__ */ new Set([...had?.producers ?? [], ...r.producers ?? []])].sort();
+    if (!had) out.set(key, { bound: r.bound, producers });
+    else if (had.bound.state !== "verified") out.set(key, { bound: had.bound, producers });
+    else if (r.bound.state !== "verified") out.set(key, { bound: r.bound, producers });
+    else out.set(key, { bound: { state: "verified", routes: [.../* @__PURE__ */ new Set([...had.bound.routes, ...r.bound.routes])].sort() }, producers });
+  }
+  return out;
+}
+async function boundsBeforeTests(wanted, read) {
+  return wanted ? { bounds: await read() } : void 0;
+}
+function boundsRequestOf(env, specFiles, list2, files) {
+  const rel = (file) => import_node_path24.default.relative(env.workspace, file).split(import_node_path24.default.sep).join("/");
+  const appRoot = rel(env.workingDirectory);
+  const hooks = [...list2.config.globalSetups ?? [], ...list2.config.globalTeardowns ?? []];
+  const ownHosts = [...hostsOf([...env.app ? [env.app.readyUrl] : [], ...(list2.config.projects ?? []).flatMap((p) => p.use?.baseURL === void 0 ? [] : [p.use.baseURL])])];
+  return {
+    kind: "testBounds",
+    root: env.workspace,
+    specs: specFiles,
+    appRoots: [appRoot === "" || appRoot === "." ? "" : appRoot],
+    files,
+    globalSetups: hooks.map(rel),
+    // Hooks the --list couldn't list while the config names one: what they do is unknown.
+    ...list2.config.globalSetups === void 0 && (list2.config.globalSetup || list2.config.globalTeardown) ? { hooksUnread: true } : {},
+    ...list2.config.configFile ? { config: rel(list2.config.configFile) } : {},
+    // The app's own hosts (the ready URL, a project's baseURL): a literal URL on one is this app's edge (review Fable final, non-blocking 5).
+    ...ownHosts.length > 0 ? { ownHosts } : {}
+  };
+}
+async function boundsOf(env, specFiles, list2) {
+  const files = await localRepository(env.workspace).then((repo) => repo.git("ls-files", "-z")).then((out) => out.split("\0").filter(Boolean)).catch(() => null);
+  if (!files) return null;
+  const answer = await runBundled(import_node_path24.default.join(__dirname, "reach.js"), boundsRequestOf(env, specFiles, list2, files), BOUNDS_BUDGET_MS).catch(() => null);
+  if (!answer || answer === "timeout") return null;
+  return { byLocation: unionBounds(answer.results), routes: answer.routes, publicFiles: answer.publicFiles ?? [] };
+}
+async function recordEvidence(env, peeps, impact, scratch, collected, server, writer) {
+  const records = scratch.read("att-");
+  const coverage = scratch.read("cov-");
+  const contexts = scratch.read("ctx-");
+  const taints = scratch.read("taint-");
+  let attributed = null;
+  if (server?.invocations && impact.bounds) {
+    const started = Date.now();
+    const got = await impact.bounds;
+    if (!got) console.log("[peeps] attribution: the tests' bounds couldn't be read in time, so these footprints stay at version 2");
+    else {
+      const staticAssets = new Set([...impact.fingerprint.scripts.keys(), ...impact.fingerprint.sheets.keys()].filter((f) => f.startsWith("static/")).map((f) => `/_next/${f}`));
+      let buildId = "";
+      try {
+        buildId = (await (0, import_promises16.readFile)(import_node_path24.default.join(env.workingDirectory, ".next", "BUILD_ID"), "utf8")).trim();
+      } catch {
+        buildId = "";
+      }
+      const basePath = await basePathOf(import_node_path24.default.join(env.workingDirectory, ".next"));
+      const locate = (record) => record.file && record.line ? got.byLocation.get(`${import_node_path24.default.relative(env.workspace, record.file).split(import_node_path24.default.sep).join("/")}:${record.line}`) : void 0;
+      const deadline = Date.now() + 5e3;
+      const result = attribute({
+        ...attributionInputOf({ invocations: server.invocations, records, boundFor: (record) => locate(record)?.bound, routes: got.routes, staticAssets, buildId, publicFiles: new Set(got.publicFiles ?? []), basePath }),
+        shouldStop: () => Date.now() > deadline
+      });
+      for (const line of attributionLines(result, got.routes)) console.log(`[peeps] ${line}`);
+      console.log(`[peeps] attribution took ${Date.now() - started} ms`);
+      attributed = { result, bounds: got, locate, basePath };
+    }
+  }
+  const contracts = attributed && impact.v3 ? impact.v3.contracts : null;
+  if (attributed && impact.v3 && (!contracts || contracts.contracts === null)) console.log("[peeps] the contract tests couldn't be read, so these footprints stay at version 2");
+  if (attributed && impact.v3 && contracts && contracts.direct === null) console.log("[peeps] what the tests' own code touches couldn't be read in time, so these footprints stay at version 2");
+  const transport = peepsTransport(env.peepsUrl, () => peeps.token());
+  const pgLog = process.env.PEEPS_PG_LOG;
+  const tables = pgLog && impact.projects.some((p) => p.collect.tables) ? await collectTables(import_node_path24.default.resolve(env.workspace, pgLog)) : void 0;
+  if (tables) console.log(tables.partial.length === 0 ? `[peeps] read ${tables.keys.length} table key(s) from the Postgres log${tables.errored ? ` (${tables.errored} statement(s) that errored left out)` : ""}` : `[peeps] not recording tables: the Postgres log doesn't prove them (${tables.reasons.join(", ")})`);
+  for (const project of impact.projects) {
+    const runs = new Set(project.runIds);
+    const own = records.filter((record) => runs.has(record.runId));
+    const tests = new Set(own.map((record) => record.testId));
+    let job;
+    try {
+      job = membersOf(
+        firstAttempts(own),
+        coverage.filter((file) => tests.has(file.testId)),
+        impact.fingerprint,
+        { coverage: collected.coverage && project.collect.coverage, har: collected.har, tables: project.collect.tables ? tables : void 0 },
+        contexts,
+        taints,
+        project.collect.coverage ? server : void 0
+      );
+    } catch (error) {
+      console.log(`[peeps] not recording what this job's tests ran: its evidence couldn't be read (${String(error).slice(0, 300)})`);
+      continue;
+    }
+    if (job.measured.length === 0) continue;
+    const ok = await uploadEvidence(transport, {
+      batchId: project.batchId,
+      key: project.collect.key,
+      layers: job.layers,
+      measured: job.measured,
+      loadedFiles: job.loadedFiles,
+      ambient: job.ambient,
+      browser: job.browser,
+      codecVersion: project.collect.codecVersion,
+      members: job.members,
+      ...writer !== void 0 ? { writer } : {},
+      // Version 3 (A12): A4's bounds, producers, invocations and verdict (refusal included,
+      // review sol 17), A7's inventory, A11's contracts and isolation, A9's effects. Any part
+      // missing or unproven, and the composer writes version 2.
+      ...attributed ? {
+        v3: composeV3Parts({
+          records: own,
+          // Every attempt that ran against the app bounds this project's isolation: other projects' and unplanned ones too.
+          jobRecords: records,
+          attributed,
+          inventory: impact.v3?.inventory ?? null,
+          contractFiles: contracts?.contracts ?? null,
+          invocations: server?.invocations ?? [],
+          isolation: contracts ? { resetPath: contracts.resetPath, teardownProven: contracts.teardownProven, resetBlind: contracts.resetBlind, workers: impact.v3?.workers ?? null, basePath: attributed.basePath } : null,
+          states: impact.v3?.states ?? null,
+          routes: attributed.bounds.routes,
+          direct: contracts?.direct ? new Map(Object.entries(contracts.direct)) : null
+        })
+      } : {}
+    });
+    if (ok) console.log(`[peeps] recorded what ${job.members.length} test(s) ran`);
+  }
+}
+var UNSHARD = "--shard=1/1";
+function selectionArgs(selection) {
+  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, ...selection.files.map(specFilter)];
+}
+function invocationArgs(invocation) {
+  if (invocation.files === null) return ["--grep", "(?!)", "--pass-with-no-tests"];
+  return [...invocation.unshard ? [UNSHARD] : [], ...invocation.files.map(specFilter)];
+}
+async function wholeList(env) {
+  try {
+    return await listTests(env, [UNSHARD]);
+  } catch (error) {
+    console.log(`[peeps] could not list the whole suite past the config's shard: ${String(error.stderr || error).slice(0, 300)}`);
+    return null;
+  }
+}
+var AppNotOwned = class extends Error {
+  constructor() {
+    super("the action couldn't take Playwright's webServer over");
+  }
+};
+async function ownable(env) {
+  try {
+    const capture = await prepareCaptureConfig(env, { ownsApp: true });
+    await capture.cleanup();
+    return true;
+  } catch (error) {
+    console.warn(`[peeps] the wrapper config that lifts Playwright's webServer couldn't be built: ${String(error).slice(0, 300)}`);
+    return false;
+  }
+}
+async function runPlaywright(env, planFile, reportDir, selection, extraEnv = {}, narrowed = false, collectFootprints = false, coverage, invocation, ownsApp = false, physical = false) {
+  const reporterPath = import_node_path24.default.join(__dirname, "reporter.js");
+  const reporters = invocation ? invocation.files === null ? "list" : `${reporterPath},list${invocation.blobFile ? ",blob" : ""}` : `${reporterPath},list,html`;
+  const args = ["playwright", "test", `--reporter=${reporters}`];
+  let capture;
+  try {
+    capture = await prepareCaptureConfig(env, {
+      ...narrowed ? { defaultRetries: NARROWED_DEFAULT_RETRIES } : {},
+      ...collectFootprints ? { collectFootprints } : {},
+      ...physical ? { physical } : {},
+      ...coverage ? { coverage } : {},
+      ...invocation || ownsApp ? { ownsApp: true } : {}
+    });
+  } catch (error) {
+    console.warn(`[peeps] screenshot/video defaults could not be applied; using the original config: ${String(error)}`);
+  }
+  if (ownsApp && !capture) throw new AppNotOwned();
+  const configPath = capture?.configPath ?? env.configPath;
+  if (configPath) args.push("--config", configPath);
+  if (selection) args.push(...selectionArgs(selection));
+  if (invocation) args.push(...invocationArgs(invocation));
+  try {
+    return await new Promise((resolve) => {
+      const couldNotStart = (error) => {
+        console.error(`[peeps] could not start Playwright: ${String(error)}`);
+        resolve(1);
+      };
+      try {
+        const child = (0, import_node_child_process9.spawn)("npx", args, {
+          cwd: env.workingDirectory,
+          stdio: "inherit",
+          env: {
+            ...process.env,
+            ...extraEnv,
+            CI: "1",
+            PEEPS_PLAN_FILE: planFile,
+            PLAYWRIGHT_HTML_OUTPUT_DIR: reportDir,
+            PLAYWRIGHT_HTML_OPEN: "never",
+            ...invocation?.blobFile ? { PLAYWRIGHT_BLOB_OUTPUT_FILE: invocation.blobFile } : {}
+          }
+        });
+        child.on("error", couldNotStart);
+        child.on("close", (code) => resolve(code ?? 1));
+      } catch (error) {
+        couldNotStart(error);
+      }
+    });
+  } finally {
+    await capture?.cleanup().catch((error) => {
+      console.warn(`[peeps] could not remove temporary capture config: ${String(error)}`);
+    });
+  }
+}
+function realOr(file) {
+  try {
+    return (0, import_node_fs12.realpathSync)(file);
+  } catch {
+    return file;
+  }
+}
+function startEarlyAmbient(env, collect, list2, startAfter) {
+  if (!env.app || !collect.some((c) => c.coverage) || process.env.NODE_V8_COVERAGE || list2.config.shard) return void 0;
+  let nextDir;
+  try {
+    nextDir = (0, import_node_fs12.realpathSync)(import_node_path24.default.join(env.workingDirectory, ".next"));
+  } catch {
+    return void 0;
+  }
+  const app = env.app;
+  return (async () => {
+    const dir = await (0, import_promises16.mkdtemp)(import_node_path24.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os9.tmpdir)(), "peeps-ambient-"));
+    return runAmbient({
+      app: { ...app, cwd: env.workingDirectory, env: { ...process.env, CI: "1" } },
+      preload: realOr(import_node_path24.default.join(__dirname, "evidence-preload.js")),
+      coverageDir: dir,
+      nextDir,
+      startAfter,
+      runTests: () => runPlaywright(env, "", "", void 0, { PEEPS_INVOCATION: "ambient" }, false, false, void 0, { files: null, blobFile: null })
+    });
+  })().catch((error) => {
+    console.log(`[peeps] not recording server evidence: the ambient run failed (${String(error).slice(0, 200)})`);
+    return null;
+  });
+}
+function trackedFiles(dir) {
+  try {
+    const root = (0, import_node_fs12.realpathSync)((0, import_node_child_process9.execFileSync)("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+    const listed = (0, import_node_child_process9.execFileSync)("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    return new Set(listed.split("\0").filter(Boolean).map((file) => import_node_path24.default.join(root, file).split(import_node_path24.default.sep).join("/")));
+  } catch {
+    return /* @__PURE__ */ new Set();
+  }
+}
+function serverPlanOf(env, recorded, rootDirAbs, specFiles, shard, wholeFiles = false) {
+  if (!env.app || !recorded.some((project) => project.collect.coverage)) return null;
+  if (shard && !wholeFiles) {
+    console.log("[peeps] not recording server evidence: the config shards its suite, and this shard holds only part of a file");
+    return null;
+  }
+  if (process.env.NODE_V8_COVERAGE) {
+    console.log("[peeps] not recording server evidence: NODE_V8_COVERAGE is already set in this job");
+    return null;
+  }
+  let nextDir;
+  try {
+    nextDir = (0, import_node_fs12.realpathSync)(import_node_path24.default.join(env.workingDirectory, ".next"));
+  } catch {
+    console.log("[peeps] not recording server evidence: no Next build in the working directory");
+    return null;
+  }
+  const specs2 = [...new Set(specFiles.map((file) => realOr(import_node_path24.default.resolve(rootDirAbs, file))))].sort();
+  console.log(`[peeps] recording server evidence: ${specs2.length} test file(s) in runs of ${FILES_PER_RUN}, each run with the app to itself, after one ambient run`);
+  const tracked = trackedFiles(env.workingDirectory);
+  return { app: env.app, specs: specs2, nextDir, tracked: (file) => tracked.has(file), ...shard ? { unshard: true } : {} };
+}
+function shardHoldsWholeFiles(list2, whole3, rootDir) {
+  if (!whole3) return false;
+  const byFile = (identities) => {
+    const out = /* @__PURE__ */ new Map();
+    for (const identity2 of identities) out.set(identity2.path, [...out.get(identity2.path) ?? [], identityKey(identity2)]);
+    for (const keys of out.values()) keys.sort();
+    return out;
+  };
+  const mine = byFile(inventoryOf(list2, rootDir));
+  const all = byFile(inventoryOf(whole3, rootDir));
+  return [...mine].every(([file, keys]) => {
+    const every = all.get(file) ?? [];
+    return every.length === keys.length && every.every((key, i) => key === keys[i]);
+  });
+}
+async function readSets(dir, expected) {
+  const names = await (0, import_promises16.readdir)(dir).catch(() => []);
+  const read = async (set) => {
+    const files = names.flatMap((name) => {
+      const at = new RegExp(`^${set}-(\\d+)-(\\d+)\\.json$`).exec(name);
+      return at ? [{ name, pid: Number(at[1]), ms: Number(at[2]) }] : [];
+    }).sort((a, b) => a.ms - b.ms || a.pid - b.pid);
+    if (files.length !== expected) {
+      console.log(`[peeps] not sending the ${set} set: ${files.length} of ${expected} Playwright process(es) wrote it`);
+      return null;
+    }
+    const parts = await Promise.all(files.map(({ name }) => (0, import_promises16.readFile)(import_node_path24.default.join(dir, name), "utf8").then((text4) => JSON.parse(text4)).catch(() => void 0)));
+    return mergeSets(parts);
+  };
+  return { effective: await read("effective"), terminals: await read("terminals") };
+}
+async function mergeReports(env, blobDir, reportDir) {
+  if (!(0, import_node_fs12.existsSync)(blobDir)) return;
+  const code = await new Promise((resolve) => {
+    const child = (0, import_node_child_process9.spawn)("npx", ["playwright", "merge-reports", "--reporter=html", blobDir], {
+      cwd: env.workingDirectory,
+      stdio: "inherit",
+      env: { ...process.env, PLAYWRIGHT_HTML_OUTPUT_DIR: reportDir, PLAYWRIGHT_HTML_OPEN: "never" }
+    });
+    child.on("error", () => resolve(1));
+    child.on("close", (c) => resolve(c ?? 1));
+  });
+  if (code !== 0) console.log(`[peeps] could not merge the invocations' reports (${code}): the HTML report may be missing`);
+}
+async function* walk2(dir, rel = "") {
+  let entries;
+  try {
+    entries = await (0, import_promises16.readdir)(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const abs = import_node_path24.default.join(dir, entry.name);
+    const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) yield* walk2(abs, relPath);
+    else if (entry.isFile()) yield { abs, rel: relPath };
+  }
+}
+async function uploadReport(peeps, batchId, reportDir) {
+  let uploaded = 0;
+  for await (const file of walk2(reportDir)) {
+    const info = await (0, import_promises16.stat)(file.abs);
+    if (info.size > MAX_UPLOAD_BYTES3) {
+      console.log(`[peeps] skipping ${file.rel}: ${info.size} bytes exceeds the upload limit`);
+      continue;
+    }
+    const bytes = await (0, import_promises16.readFile)(file.abs);
+    try {
+      await peeps.postBytes(
+        `/api/v1/ci/batches/${batchId}/artifacts?path=${encodeURIComponent(file.rel)}`,
+        bytes
+      );
+      uploaded += 1;
+    } catch (error) {
+      console.log(`[peeps] skipped ${file.rel}: ${String(error).slice(0, 200)}`);
+    }
+  }
+  return uploaded;
+}
+
+// src/run.ts
+var import_node_path25 = __toESM(require("node:path"));
+function escapeRegex3(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function grepFor(titlePaths) {
+  const alternatives = [...new Set(titlePaths)].map(
+    (t) => escapeRegex3(t.split(" \u203A ").join(" ")) + "(?: @[^ ]+)*$"
+  );
+  return `(?:^| )(?:${alternatives.join("|")})`;
+}
+async function runDispatched(env, peeps) {
+  if (!env.sessionId) throw new Error("`session-id` is required in run mode (Peeps passes it)");
+  const list2 = await listTests(env);
+  const rootDirAbs = list2.config.rootDir ?? env.workingDirectory;
+  const rootDir = import_node_path25.default.relative(env.workspace, rootDirAbs).split(import_node_path25.default.sep).join("/") || ".";
+  const plan = await requestPlan(peeps, env.sessionId, {
+    tests: plannedTestsOf(list2, rootDir).slice(0, 2e3)
+  });
+  if (!plan) return;
+  console.log(`[peeps] run: batch ${plan.batchNumber} holds ${plan.runs.length} run(s)`);
+  if (plan.runs.length === 0) {
+    await new Closing(peeps).complete(plan.batchId, { reportUploaded: false });
+    return;
+  }
+  const files = [...new Set(plan.runs.map((r) => import_node_path25.default.join(env.workspace, r.path)))];
+  const environment = planEnvironmentVariables(plan.environment, process.env);
+  if (environment.log) console.log(environment.log);
+  await executeAndReport(env, peeps, {
+    rootDir,
+    runs: plan.runs,
+    batches: [{ batchId: plan.batchId, batchNumber: plan.batchNumber }],
+    selection: { files, grep: grepFor(plan.runs.map((r) => r.titlePath)) },
+    extraEnv: environment.vars
+  });
+}
+
+// src/shared-variables.ts
+var KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var VARIABLES_BUDGET_MS = 1e4;
+var RESERVED = /^(?:BASE_URL|PEEPS_.*|GITHUB_.*|RUNNER_.*|ACTIONS_.*|INPUT_.*|CI|PATH|HOME|SHELL|USER|TMPDIR|IFS|CDPATH|GLOBIGNORE|SHELLOPTS|BASHOPTS|PS[0-4]|BASH_.*|PROMPT_COMMAND|ENV|EDITOR|VISUAL|PAGER|BROWSER|SSH_.*|NODE_.*|NPM_.*|YARN_.*|PNPM_.*|BUN_.*|DENO_.*|ELECTRON_.*|LD_.*|DYLD_.*|GCONV_PATH|LOCPATH|MALLOC_.*|PYTHON.*|PIP_.*|PYTEST_.*|UV_.*|VIRTUAL_ENV|CONDA_.*|PERL.*|RUBY.*|GEM_.*|BUNDLE_.*|JAVA_.*|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|MAVEN_.*|GRADLE_.*|DOTNET_.*|COMPLUS_.*|CORECLR_.*|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_.*|OPENSSL_.*|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|PLAYWRIGHT_.*|PW_.*|GIT_.*|XDG_.*)$/i;
+function escapeCommandData(value) {
+  return value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+function maskCommands(value) {
+  const parts = new Set([value, ...value.split(/\r?\n/)].filter((p) => p.trim() !== ""));
+  return [...parts].map((p) => `::add-mask::${escapeCommandData(p)}`);
+}
+function exportSharedVariables(variables, options) {
+  const current = options.current ?? process.env;
+  const write = options.write ?? ((line) => console.log(line));
+  const set = [];
+  const kept = [];
+  const refused = [];
+  if (current.GITHUB_ACTIONS !== "true") {
+    if (variables.length > 0) {
+      write(
+        `[peeps] ${variables.length} variable(s) from Peeps not set: only GitHub Actions can mask them in the job log.`
+      );
+    }
+    return { set, kept, refused: variables.map((v) => v.key) };
+  }
+  const usable = variables.filter((v) => typeof v.key === "string" && typeof v.value === "string");
+  for (const v of usable) for (const line of maskCommands(v.value)) write(line);
+  for (const v of usable) {
+    if (!KEY.test(v.key) || RESERVED.test(v.key)) {
+      refused.push(v.key);
+    } else if (current[v.key] !== void 0 && current[v.key] !== "") {
+      kept.push(v.key);
+    } else {
+      current[v.key] = v.value;
+      set.push(v.key);
+    }
+  }
+  const names = (keys) => keys.map(nameForLog).join(", ");
+  if (set.length > 0) write(`[peeps] variables from ${options.source}, masked: ${names(set)}`);
+  if (kept.length > 0) write(`[peeps] the workflow's own value runs for ${names(kept)}`);
+  if (refused.length > 0) write(`[peeps] not set (reserved name): ${names(refused)}`);
+  return { set, kept, refused };
+}
+async function fetchAndExport(peeps, body, options) {
+  let answer;
+  try {
+    await peeps.token();
+    answer = await setupCall(peeps, "/api/v1/ci/environment-variables", body, {
+      budgetMs: VARIABLES_BUDGET_MS,
+      alone: true
+    });
+  } catch (error) {
+    if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
+      console.log("[peeps] no variables from Peeps for this run");
+      return [];
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    console.log(
+      `::warning::Could not get the variables of ${options.asked}; the tests run without them. ${nameForLog(message)}`
+    );
+    return [];
+  }
+  const variables = Array.isArray(answer.variables) ? answer.variables : [];
+  const where = `Peeps ${nameForLog(answer.project ?? "")} environment ${nameForLog(answer.environment ?? "")}`;
+  if (variables.length === 0) {
+    console.log(`[peeps] ${where} has no variables switched on for CI`);
+    return [];
+  }
+  const { set } = exportSharedVariables(variables, { source: where });
+  return variables.filter((v) => set.includes(v.key) && v.secret !== false).map((v) => v.value);
+}
+async function exportWorkflowVariables(env, peeps) {
+  const from = env.sharedVariablesFrom;
+  if (!from) return [];
+  if (env.platform !== "github") {
+    console.log("[peeps] peeps-environment is ignored outside GitHub Actions: GitLab cannot mask a value in the job log.");
+    return [];
+  }
+  return fetchAndExport(
+    peeps,
+    { environment: from.environment, project: from.project },
+    { asked: `Peeps environment ${nameForLog(from.environment)}`, quietWhen: [] }
+  );
+}
+async function exportDispatchedVariables(env, peeps) {
+  if (env.platform !== "github" || !env.sessionId) return [];
+  return fetchAndExport(
+    peeps,
+    { batchId: env.sessionId },
+    { asked: "this run's Peeps environment", quietWhen: [404] }
+  );
+}
+async function exportAgentVariables(env, peeps, options) {
+  if (!options.handed) return exportWorkflowVariables(env, peeps);
+  if (env.platform !== "github" || !env.sessionId) return [];
+  return fetchAndExport(
+    peeps,
+    { sessionId: env.sessionId },
+    { asked: "this session's Peeps environment", quietWhen: [400, 404] }
+  );
+}
+
+// src/agent.ts
+var import_node_child_process14 = require("node:child_process");
+var import_promises24 = require("node:fs/promises");
+var import_node_util7 = require("node:util");
+
+// src/campaign/edge-hash.ts
+var EDGE_HASH = "a494b5dbc07034e6ed84dc5d36bf37cab56b3d5dc2ffa293e2b8023bb1159442";
+
+// src/campaign/tools.ts
+var import_node_child_process12 = require("node:child_process");
+var import_node_crypto13 = require("node:crypto");
+var import_promises22 = require("node:fs/promises");
+var import_node_os11 = require("node:os");
+var import_node_path28 = __toESM(require("node:path"));
+var import_node_util6 = require("node:util");
 
 // src/campaign/call.ts
 var MAX_RUN_MS = 14 * 6e4;
@@ -7327,15 +7384,15 @@ function campaignSignInsCall(args) {
 }
 
 // src/campaign/edge/breaking-proxy.ts
-var import_node_child_process9 = require("node:child_process");
-var import_promises16 = __toESM(require("node:fs/promises"));
+var import_node_child_process10 = require("node:child_process");
+var import_promises17 = __toESM(require("node:fs/promises"));
 var import_node_http = __toESM(require("node:http"));
 var import_node_https = __toESM(require("node:https"));
 var import_node_net2 = __toESM(require("node:net"));
-var import_node_os9 = __toESM(require("node:os"));
-var import_node_path25 = __toESM(require("node:path"));
+var import_node_os10 = __toESM(require("node:os"));
+var import_node_path26 = __toESM(require("node:path"));
 var import_node_stream = require("node:stream");
-var import_promises17 = require("node:stream/promises");
+var import_promises18 = require("node:stream/promises");
 var tls = __toESM(require("node:tls"));
 var import_node_util4 = require("node:util");
 
@@ -7397,7 +7454,7 @@ function decoded(text4) {
     );
   return text4;
 }
-var underPath = (path30, base) => path30 === base || path30.startsWith(`${base}/`);
+var underPath = (path31, base) => path31 === base || path31.startsWith(`${base}/`);
 var PAST_TENSE = /(delet|remov|archiv|revok|purg|deactivat)ed/gi;
 var asksForAnotherMethod = (request) => Object.keys(request.headers ?? {}).some(
   (h) => /^x-(http-)?method(-override)?$/i.test(h)
@@ -7408,9 +7465,9 @@ function requestRefusal(settings, request, now) {
   if (host) return host;
   const method = request.method.toUpperCase();
   const url = new URL(request.url);
-  const path30 = decoded(url.pathname);
-  const address = path30 + decoded(url.search);
-  if (path30.split(/[\\/]/).includes(".."))
+  const path31 = decoded(url.pathname);
+  const address = path31 + decoded(url.search);
+  if (path31.split(/[\\/]/).includes(".."))
     return { rule: "action", why: "its address climbs out of its own path" };
   if (method === "DELETE")
     return { rule: "delete", why: "it is a delete, and nothing is deleted" };
@@ -7419,17 +7476,17 @@ function requestRefusal(settings, request, now) {
   const read = isReadMethod(method);
   if (!read && !settings.allowWrites)
     return { rule: "write", why: "this check may only read" };
-  if (read && !streams(request) && settings.trpcPath && underPath(path30, settings.trpcPath))
+  if (read && !streams(request) && settings.trpcPath && underPath(path31, settings.trpcPath))
     return null;
   const destroys = (text4) => destroysBy(text4, read);
   if (destroys(read ? address.replace(PAST_TENSE, "") : address))
     return { rule: "delete", why: "its address names a destructive action" };
-  if (PAYS_OR_WRITES_TO_PEOPLE.test(address) && (!read || underPath(path30, "/api")))
+  if (PAYS_OR_WRITES_TO_PEOPLE.test(address) && (!read || underPath(path31, "/api")))
     return {
       rule: "action",
       why: "its address names billing, an invitation or a message to a person"
     };
-  if (read && actsWhenOpened(path30))
+  if (read && actsWhenOpened(path31))
     return {
       rule: "action",
       why: "its address names something done just by opening it"
@@ -7453,13 +7510,13 @@ var SESSIONS = named2("sessions?");
 function sharedAppRefusal({ neverDo }, request, notWrites = []) {
   const method = request.method.toUpperCase();
   const url = new URL(request.url);
-  const path30 = decoded(url.pathname);
+  const path31 = decoded(url.pathname);
   const said = (at, why) => `${method} ${at}: ${why}`;
   if (asksForAnotherMethod(request))
-    return said(path30, "it asks the server to run another method");
+    return said(path31, "it asks the server to run another method");
   const read = isReadMethod(method);
-  const trpc = /^(.*\/trpc\/)(.+)$/.exec(path30);
-  const actions = trpc ? trpc[2].split(",").map((name) => trpc[1] + name) : [path30];
+  const trpc = /^(.*\/trpc\/)(.+)$/.exec(path31);
+  const actions = trpc ? trpc[2].split(",").map((name) => trpc[1] + name) : [path31];
   const query = trpc ? "" : inWords(decoded(url.search));
   for (const at of actions) {
     const name = inWords(at);
@@ -7478,7 +7535,7 @@ function sharedAppRefusal({ neverDo }, request, notWrites = []) {
         return said(at, "it changes who is a member or what they may do");
       if (PAYS_OR_WRITES_TO_PEOPLE.test(text4))
         return said(at, "it pays, invites or writes to a person");
-    } else if (!underPath(path30, "/api")) continue;
+    } else if (!underPath(path31, "/api")) continue;
     const what = name.split("/").concat(method === "DELETE" ? "delete" : []).slice(-3).join("/") + query;
     if (OWNERS.test(what) && destroysBy(what, read) || SESSIONS.test(what) && DESTROYS.test(what))
       return said(at, "it ends an organization, an account or a session");
@@ -7509,11 +7566,11 @@ var SENT_BY_ITSELF = /\/auth\/(get-session|session|refresh|csrf|_log)\b|\/(telem
 var pathOf = (url) => new URL(url).pathname;
 var isId = (part) => /^\d+$/.test(part) || /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(part) || /^(?=.*\d)[A-Za-z0-9_-]{20,}$/.test(part);
 function requestKeys(r) {
-  const path30 = pathOf(r.url);
-  const trpc = /^(.*\/trpc)\/([\w.,-]+)$/.exec(path30);
+  const path31 = pathOf(r.url);
+  const trpc = /^(.*\/trpc)\/([\w.,-]+)$/.exec(path31);
   if (trpc)
     return trpc[2].split(",").map((p) => `${r.method} ${trpc[1]}/${p}`);
-  const plain2 = path30.split("/").map((part) => isId(part) ? ":id" : part).join("/");
+  const plain2 = path31.split("/").map((part) => isId(part) ? ":id" : part).join("/");
   const action = r.requestHeaders["next-action"];
   if (action) return [`${r.method} ${plain2} action ${action}`];
   const operation = graphqlOperation(r.requestBody);
@@ -7550,9 +7607,9 @@ var hasCookies = (header, signIn) => {
 };
 function isWrite(r, notWrites) {
   if (!WRITE_METHODS.has(r.method)) return false;
-  const path30 = pathOf(r.url);
-  if (SENT_BY_ITSELF.test(path30)) return false;
-  if (notWrites.some((p) => p.test(path30))) return false;
+  const path31 = pathOf(r.url);
+  if (SENT_BY_ITSELF.test(path31)) return false;
+  if (notWrites.some((p) => p.test(path31))) return false;
   return !requestKeys(r).some((k) => / query( |$)/.test(k));
 }
 var isScript = (e) => String(e.responseHeaders["content-type"]).includes("javascript");
@@ -7738,18 +7795,18 @@ var TunnelAgent = class extends import_node_https.default.Agent {
   }
 };
 async function makeCertificate(host) {
-  const dir = await import_promises16.default.mkdtemp(import_node_path25.default.join(import_node_os9.default.tmpdir(), "breaking-proxy-"));
-  const [key, cert] = [import_node_path25.default.join(dir, "key.pem"), import_node_path25.default.join(dir, "cert.pem")];
+  const dir = await import_promises17.default.mkdtemp(import_node_path26.default.join(import_node_os10.default.tmpdir(), "breaking-proxy-"));
+  const [key, cert] = [import_node_path26.default.join(dir, "key.pem"), import_node_path26.default.join(dir, "cert.pem")];
   try {
-    await (0, import_node_util4.promisify)(import_node_child_process9.execFile)("openssl", [
+    await (0, import_node_util4.promisify)(import_node_child_process10.execFile)("openssl", [
       ..."req -x509 -nodes -days 2 -subj /CN=breaking-proxy".split(" "),
       ..."-newkey ec -pkeyopt ec_paramgen_curve:prime256v1".split(" "),
       ...["-addext", `subjectAltName=${import_node_net2.default.isIP(host) ? "IP" : "DNS"}:${host}`],
       ...["-keyout", key, "-out", cert]
     ]);
-    return { key: await import_promises16.default.readFile(key), cert: await import_promises16.default.readFile(cert) };
+    return { key: await import_promises17.default.readFile(key), cert: await import_promises17.default.readFile(cert) };
   } finally {
-    await import_promises16.default.rm(dir, { recursive: true, force: true });
+    await import_promises17.default.rm(dir, { recursive: true, force: true });
   }
 }
 var SIGN_OUT = /(sign|log)[-_]?out|revoke[-_]?(other[-_]?)?sessions?/i;
@@ -8002,7 +8059,7 @@ async function startBreakingProxy({
       return;
     }
     res.writeHead(exchange.status, exchange.responseHeaders);
-    await (0, import_promises17.pipeline)(
+    await (0, import_promises18.pipeline)(
       arriving,
       async function* (parts) {
         const kept = [];
@@ -8119,14 +8176,14 @@ async function startBreakingProxy({
 }
 
 // src/campaign/playwright.ts
-var import_promises20 = require("node:fs/promises");
-var import_node_path26 = __toESM(require("node:path"));
+var import_promises21 = require("node:fs/promises");
+var import_node_path27 = __toESM(require("node:path"));
 
 // src/campaign/processes.ts
-var import_node_crypto11 = require("node:crypto");
-var import_node_child_process10 = require("node:child_process");
-var import_promises18 = require("node:fs/promises");
-var import_promises19 = require("node:timers/promises");
+var import_node_crypto12 = require("node:crypto");
+var import_node_child_process11 = require("node:child_process");
+var import_promises19 = require("node:fs/promises");
+var import_promises20 = require("node:timers/promises");
 var import_node_util5 = require("node:util");
 var GRACE_MS = 3e3;
 var signalGroup = (group, signal) => {
@@ -8137,7 +8194,7 @@ var signalGroup = (group, signal) => {
   }
 };
 async function groupsUnder(groups) {
-  const { stdout } = await (0, import_node_util5.promisify)(import_node_child_process10.execFile)("ps", ["-A", "-o", "pid=,ppid=,pgid="], { maxBuffer: 8 * 1024 * 1024 }).catch(() => ({ stdout: "" }));
+  const { stdout } = await (0, import_node_util5.promisify)(import_node_child_process11.execFile)("ps", ["-A", "-o", "pid=,ppid=,pgid="], { maxBuffer: 8 * 1024 * 1024 }).catch(() => ({ stdout: "" }));
   const all = stdout.split("\n").map((line) => line.trim().split(/\s+/).map(Number));
   const groupOf = new Map(all.map(([pid, , group]) => [pid, group]));
   const found = new Set(groups);
@@ -8148,8 +8205,8 @@ async function groupsUnder(groups) {
   return found;
 }
 async function marked(mark) {
-  const pids = (await (0, import_promises18.readdir)("/proc").catch(() => [])).filter((name) => /^\d+$/.test(name));
-  const has = await Promise.all(pids.map((pid) => (0, import_promises18.readFile)(`/proc/${pid}/environ`, "latin1").then((env) => env.split("\0").includes(mark), () => false)));
+  const pids = (await (0, import_promises19.readdir)("/proc").catch(() => [])).filter((name) => /^\d+$/.test(name));
+  const has = await Promise.all(pids.map((pid) => (0, import_promises19.readFile)(`/proc/${pid}/environ`, "latin1").then((env) => env.split("\0").includes(mark), () => false)));
   return pids.filter((_, i) => has[i]).map(Number);
 }
 async function endAll(leader, mark, graceMs) {
@@ -8157,7 +8214,7 @@ async function endAll(leader, mark, graceMs) {
   if (graceMs > 0) {
     groups = await groupsUnder(groups);
     signalGroup(leader, "SIGTERM");
-    for (const until = Date.now() + graceMs; Date.now() < until && signalGroup(leader, 0); ) await (0, import_promises19.setTimeout)(50);
+    for (const until = Date.now() + graceMs; Date.now() < until && signalGroup(leader, 0); ) await (0, import_promises20.setTimeout)(50);
   }
   for (const group of await groupsUnder(groups)) signalGroup(group, "SIGKILL");
   for (const pid of await marked(mark)) {
@@ -8170,9 +8227,9 @@ async function endAll(leader, mark, graceMs) {
 async function runToTheEnd(command, args, options) {
   const { cwd, env, signal } = options;
   signal.throwIfAborted();
-  const log = await (0, import_promises18.open)(options.log, "wx", 384);
-  const id = (0, import_node_crypto11.randomUUID)();
-  const child = (0, import_node_child_process10.spawn)(command, args, { cwd, env: { ...env, PEEPS_CAMPAIGN_RUN: id }, stdio: ["ignore", log.fd, log.fd], detached: true });
+  const log = await (0, import_promises19.open)(options.log, "wx", 384);
+  const id = (0, import_node_crypto12.randomUUID)();
+  const child = (0, import_node_child_process11.spawn)(command, args, { cwd, env: { ...env, PEEPS_CAMPAIGN_RUN: id }, stdio: ["ignore", log.fd, log.fd], detached: true });
   const exited = new Promise((resolve) => {
     child.once("exit", resolve);
     child.once("error", () => resolve(null));
@@ -8194,7 +8251,7 @@ async function runToTheEnd(command, args, options) {
   return { code: await exited, ended };
 }
 async function tailOf(log) {
-  const text4 = await (0, import_promises18.readFile)(log, "utf8").catch(() => "");
+  const text4 = await (0, import_promises19.readFile)(log, "utf8").catch(() => "");
   const end = text4.length <= 4e3 ? text4 : text4.slice(-4e3).replace(/^.*\n?/, "");
   return end.replace(/\u001b\[[0-9;]*m/g, "").trim();
 }
@@ -8246,8 +8303,8 @@ module.exports = class {
 `;
 var plain = (text4) => text4.replace(/\u001b\[[0-9;]*m/g, "");
 async function runPlaywright2(env, input2) {
-  const at = (name) => import_node_path26.default.join(input2.dir, name);
-  await (0, import_promises20.writeFile)(at("reporter.cjs"), REPORTER(at("results.jsonl")), { mode: 384 });
+  const at = (name) => import_node_path27.default.join(input2.dir, name);
+  await (0, import_promises21.writeFile)(at("reporter.cjs"), REPORTER(at("results.jsonl")), { mode: 384 });
   const config = await prepareCaptureConfig(env, { last: overConfig(input2.proxy, at("test-results"), at("reporter.cjs")) });
   const started = Date.now();
   let ended;
@@ -8266,7 +8323,7 @@ async function runPlaywright2(env, input2) {
   const results = [];
   const errors = [];
   let finished = false;
-  for (const line of (await (0, import_promises20.readFile)(at("results.jsonl"), "utf8").catch(() => "")).split("\n")) {
+  for (const line of (await (0, import_promises21.readFile)(at("results.jsonl"), "utf8").catch(() => "")).split("\n")) {
     let said;
     try {
       said = JSON.parse(line);
@@ -8350,16 +8407,16 @@ function createCampaignTools(env, deps) {
   const stopping = new AbortController();
   const running = /* @__PURE__ */ new Set();
   let home = null;
-  const privateFolder = () => home ??= (0, import_promises21.mkdtemp)(import_node_path27.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os10.tmpdir)(), "peeps-campaign-")).then((dir) => (0, import_promises21.realpath)(dir));
-  const keep = (file, text4) => (0, import_promises21.writeFile)(file, text4, { mode: 384 });
-  const exchangesOf = async (runId2) => import_node_path27.default.join(await privateFolder(), "runs", runId2, "exchanges.json");
-  const stateOf = async (role2) => import_node_path27.default.join(await privateFolder(), "states", `${role2}.json`);
+  const privateFolder = () => home ??= (0, import_promises22.mkdtemp)(import_node_path28.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os11.tmpdir)(), "peeps-campaign-")).then((dir) => (0, import_promises22.realpath)(dir));
+  const keep = (file, text4) => (0, import_promises22.writeFile)(file, text4, { mode: 384 });
+  const exchangesOf = async (runId2) => import_node_path28.default.join(await privateFolder(), "runs", runId2, "exchanges.json");
+  const stateOf = async (role2) => import_node_path28.default.join(await privateFolder(), "states", `${role2}.json`);
   async function recorded(places) {
     const runs = /* @__PURE__ */ new Map();
     const found = [];
     for (const { runId: runId2, index } of places) {
       if (!runs.has(runId2)) {
-        const text4 = await (0, import_promises21.readFile)(await exchangesOf(runId2), "utf8").catch(() => null);
+        const text4 = await (0, import_promises22.readFile)(await exchangesOf(runId2), "utf8").catch(() => null);
         if (text4 === null) throw new ToolError(`this job has no run "${runId2}" to take a recorded answer from`);
         runs.set(runId2, JSON.parse(text4));
       }
@@ -8370,7 +8427,7 @@ function createCampaignTools(env, deps) {
     return found;
   }
   async function cookiesOf2(role2, origin2) {
-    const text4 = await (0, import_promises21.readFile)(await stateOf(role2), "utf8").catch(() => null);
+    const text4 = await (0, import_promises22.readFile)(await stateOf(role2), "utf8").catch(() => null);
     if (text4 === null) throw new ToolError(`this job has no sign-in for the role "${role2}": ask campaign_sign_ins for it first`);
     const header = cookieHeader(JSON.parse(text4), origin2);
     if (header === "") throw new ToolError(`the sign-in for the role "${role2}" holds no cookie for ${origin2}`);
@@ -8391,20 +8448,20 @@ function createCampaignTools(env, deps) {
       console.log(`[peeps] the campaign run's report was not sent: ${why}`);
       return null;
     };
-    const report = await (0, import_promises21.readFile)(import_node_path27.default.join(dir, "report.json"), "utf8").catch(() => null);
-    if (report !== null) await keep(import_node_path27.default.join(dir, "report.json"), report.replaceAll(JSON.stringify(`${dir}/`).slice(1, -1), ""));
-    const traces = (await (0, import_promises21.readdir)(import_node_path27.default.join(dir, "test-results"), { recursive: true }).catch(() => [])).filter((file) => import_node_path27.default.basename(file) === "trace.zip").map((file) => import_node_path27.default.join("test-results", file));
-    const archive = import_node_path27.default.join(dir, "report.tar.gz");
+    const report = await (0, import_promises22.readFile)(import_node_path28.default.join(dir, "report.json"), "utf8").catch(() => null);
+    if (report !== null) await keep(import_node_path28.default.join(dir, "report.json"), report.replaceAll(JSON.stringify(`${dir}/`).slice(1, -1), ""));
+    const traces = (await (0, import_promises22.readdir)(import_node_path28.default.join(dir, "test-results"), { recursive: true }).catch(() => [])).filter((file) => import_node_path28.default.basename(file) === "trace.zip").map((file) => import_node_path28.default.join("test-results", file));
+    const archive = import_node_path28.default.join(dir, "report.tar.gz");
     const names = [...report === null ? [] : ["report.json"], "exchanges.json", "waits.json", ...traces];
     try {
-      await (0, import_node_util6.promisify)(import_node_child_process11.execFile)("tar", ["-czf", archive, "-C", dir, "--", ...names], { timeout: UPLOAD_MS, signal: stopping.signal });
+      await (0, import_node_util6.promisify)(import_node_child_process12.execFile)("tar", ["-czf", archive, "-C", dir, "--", ...names], { timeout: UPLOAD_MS, signal: stopping.signal });
     } catch {
       return notSent("it could not be packed");
     }
-    const { size } = await (0, import_promises21.stat)(archive);
+    const { size } = await (0, import_promises22.stat)(archive);
     const most = deps.reportMaxBytes ?? REPORT_MAX_BYTES;
     if (size > most) return notSent(`it is ${size} bytes, and ${most} is the most`);
-    const bytes = await (0, import_promises21.readFile)(archive);
+    const bytes = await (0, import_promises22.readFile)(archive);
     try {
       const answer = await (deps.fetch ?? fetch)(address, {
         method: "PUT",
@@ -8417,24 +8474,24 @@ function createCampaignTools(env, deps) {
     } catch {
       return notSent("the storage could not be reached, or did not take it in time");
     }
-    return { bytes: size, sha256: (0, import_node_crypto12.createHash)("sha256").update(bytes).digest("hex") };
+    return { bytes: size, sha256: (0, import_node_crypto13.createHash)("sha256").update(bytes).digest("hex") };
   }
   async function campaignRun(args) {
     const call = campaignRunCall(args);
     const { app, overlay } = call;
-    const root = await (0, import_promises21.realpath)(env.workspace);
+    const root = await (0, import_promises22.realpath)(env.workspace);
     const files = await commitPaths(env.workspace, call.files);
-    const placed = overlay && import_node_path27.default.join(root, (await commitPaths(env.workspace, [overlay.file]))[0]);
+    const placed = overlay && import_node_path28.default.join(root, (await commitPaths(env.workspace, [overlay.file]))[0]);
     if (overlay?.text.includes(REDACTED)) throw new ToolError(MASKED_WRITE);
     const edge = await edgeOf(call);
-    const dir = import_node_path27.default.dirname(await exchangesOf(call.runId));
-    await (0, import_promises21.mkdir)(import_node_path27.default.dirname(dir), { recursive: true, mode: 448 });
-    await (0, import_promises21.mkdir)(dir, { mode: 448 }).catch((error) => {
+    const dir = import_node_path28.default.dirname(await exchangesOf(call.runId));
+    await (0, import_promises22.mkdir)(import_node_path28.default.dirname(dir), { recursive: true, mode: 448 });
+    await (0, import_promises22.mkdir)(dir, { mode: 448 }).catch((error) => {
       throw error.code === "EEXIST" ? new ToolError(`this job already has a run "${call.runId}"`) : error;
     });
     const behindProxy = async () => {
       for (const file of files) {
-        const info = await (0, import_promises21.lstat)(import_node_path27.default.join(root, file)).catch(() => null);
+        const info = await (0, import_promises22.lstat)(import_node_path28.default.join(root, file)).catch(() => null);
         if (!info?.isFile()) throw new ToolError(`no such file: ${file}`);
       }
       const proxy = await startBreakingProxy({
@@ -8451,15 +8508,15 @@ function createCampaignTools(env, deps) {
       try {
         const run = await runPlaywright2(env, {
           dir,
-          files: files.map((file) => import_node_path27.default.join(root, file)),
+          files: files.map((file) => import_node_path28.default.join(root, file)),
           proxy: proxy.url,
           vars: deps.testEnv(),
           timeoutMs: call.timeoutMs,
           signal: stopping.signal
         });
         const waits = proxy.waits();
-        await keep(import_node_path27.default.join(dir, "exchanges.json"), JSON.stringify(proxy.exchanges));
-        await keep(import_node_path27.default.join(dir, "waits.json"), JSON.stringify(waits));
+        await keep(import_node_path28.default.join(dir, "exchanges.json"), JSON.stringify(proxy.exchanges));
+        await keep(import_node_path28.default.join(dir, "waits.json"), JSON.stringify(waits));
         return {
           run,
           waits,
@@ -8476,15 +8533,15 @@ function createCampaignTools(env, deps) {
     try {
       let seen;
       if (placed) {
-        await (0, import_promises21.writeFile)(placed, overlay.text, { flag: "wx" }).catch(async (error) => {
-          if (error.code !== "EEXIST") await (0, import_promises21.rm)(placed, { force: true });
+        await (0, import_promises22.writeFile)(placed, overlay.text, { flag: "wx" }).catch(async (error) => {
+          if (error.code !== "EEXIST") await (0, import_promises22.rm)(placed, { force: true });
           throw new ToolError(`the overlay could not be written (${error.code ?? "unknown"}): ${overlay.file}`);
         });
       }
       try {
         seen = await behindProxy();
       } finally {
-        if (placed) await (0, import_promises21.rm)(placed, { force: true });
+        if (placed) await (0, import_promises22.rm)(placed, { force: true });
       }
       const { run, waits } = seen;
       if (run.ended === "stopped") throw new ToolError("the job is stopping, so the run was stopped too");
@@ -8493,7 +8550,7 @@ function createCampaignTools(env, deps) {
         runId: call.runId,
         results: run.results.map((result) => ({
           ...result,
-          file: deps.redactSource(import_node_path27.default.relative(root, result.file).split(import_node_path27.default.sep).join("/")),
+          file: deps.redactSource(import_node_path28.default.relative(root, result.file).split(import_node_path28.default.sep).join("/")),
           title: deps.redactSource(result.title),
           project: deps.redactSource(result.project),
           failure: masked(result.failure)
@@ -8509,19 +8566,19 @@ function createCampaignTools(env, deps) {
         report: call.token === void 0 ? null : await sendReport(dir, call.token)
       });
     } finally {
-      for (const name of await (0, import_promises21.readdir)(dir)) if (name !== "exchanges.json") await (0, import_promises21.rm)(import_node_path27.default.join(dir, name), { recursive: true, force: true });
+      for (const name of await (0, import_promises22.readdir)(dir)) if (name !== "exchanges.json") await (0, import_promises22.rm)(import_node_path28.default.join(dir, name), { recursive: true, force: true });
     }
   }
   async function campaignSignIns(args) {
     const { app, roles } = campaignSignInsCall(args);
-    const dir = await (0, import_promises21.mkdtemp)(import_node_path27.default.join(await privateFolder(), "sign-in-"));
+    const dir = await (0, import_promises22.mkdtemp)(import_node_path28.default.join(await privateFolder(), "sign-in-"));
     try {
       const hook = await deps.hookAt(SIGN_IN_HOOK, dir);
       if (hook.kind === "none") throw new ToolError(`the commit under test has no executable ${SIGN_IN_HOOK}`);
       if (hook.kind === "changed") throw new ToolError(`.peeps/ differs from the commit under test, so ${SIGN_IN_HOOK} was not run`);
-      const out = import_node_path27.default.join(dir, "out");
-      await (0, import_promises21.mkdir)(out, { mode: 448 });
-      const log = import_node_path27.default.join(dir, "log");
+      const out = import_node_path28.default.join(dir, "out");
+      await (0, import_promises22.mkdir)(out, { mode: 448 });
+      const log = import_node_path28.default.join(dir, "log");
       const { code, ended } = await runToTheEnd(hook.path, [out, app.origin, ...roles], {
         cwd: env.workingDirectory,
         env: { ...process.env, CI: "1", ...deps.testEnv() },
@@ -8532,9 +8589,9 @@ function createCampaignTools(env, deps) {
       if (ended === "stopped") throw new ToolError("the job is stopping, so the sign-in was stopped too");
       const made = [];
       for (const role2 of roles) {
-        const file = import_node_path27.default.join(out, `${role2}.json`);
-        const info = await (0, import_promises21.lstat)(file).catch(() => null);
-        const state = info?.isFile() && info.size <= MAX_STATE_BYTES ? parseStorageState(await (0, import_promises21.readFile)(file, "utf8")) : null;
+        const file = import_node_path28.default.join(out, `${role2}.json`);
+        const info = await (0, import_promises22.lstat)(file).catch(() => null);
+        const state = info?.isFile() && info.size <= MAX_STATE_BYTES ? parseStorageState(await (0, import_promises22.readFile)(file, "utf8")) : null;
         if (state) deps.addSecrets(secretsOf(state));
         made.push({ role: role2, state: state && JSON.stringify(state), why: info ? `it wrote no Playwright storageState for this role, or one over ${MAX_STATE_BYTES / 1024} KB` : "it wrote no file for this role" });
       }
@@ -8542,10 +8599,10 @@ function createCampaignTools(env, deps) {
       const said = deps.redact(await tailOf(log));
       const problem = (why) => `${SIGN_IN_HOOK}: ${why}; ${ending}. ${said}`.trim().slice(0, 1e3);
       const answer = { signIns: [] };
-      const states = import_node_path27.default.dirname(await stateOf("any"));
-      await (0, import_promises21.mkdir)(states, { recursive: true, mode: 448 });
+      const states = import_node_path28.default.dirname(await stateOf("any"));
+      await (0, import_promises22.mkdir)(states, { recursive: true, mode: 448 });
       for (const { role: role2, state, why } of made) {
-        if (state !== null) await keep(import_node_path27.default.join(states, `${role2}.json`), state);
+        if (state !== null) await keep(import_node_path28.default.join(states, `${role2}.json`), state);
         const whole3 = { role: role2, storageState: state, problem: state === null ? problem(why) : null };
         answer.signIns.push(whole3);
         if (jsonBytes(answer) > ANSWER_MAX_BYTES)
@@ -8553,7 +8610,7 @@ function createCampaignTools(env, deps) {
       }
       return answer;
     } finally {
-      await (0, import_promises21.rm)(dir, { recursive: true, force: true });
+      await (0, import_promises22.rm)(dir, { recursive: true, force: true });
     }
   }
   const tracked = (tool2) => async (args) => {
@@ -8572,7 +8629,7 @@ function createCampaignTools(env, deps) {
     async close() {
       stopping.abort(new ToolError("the job is stopping"));
       await Promise.allSettled(running);
-      if (home) await (0, import_promises21.rm)(await home, { recursive: true, force: true });
+      if (home) await (0, import_promises22.rm)(await home, { recursive: true, force: true });
     }
   };
 }
@@ -8634,12 +8691,12 @@ var specs = [
 ];
 
 // src/device-tools.ts
-var import_node_child_process12 = require("node:child_process");
-var import_node_fs12 = require("node:fs");
-var import_promises22 = require("node:fs/promises");
+var import_node_child_process13 = require("node:child_process");
+var import_node_fs13 = require("node:fs");
+var import_promises23 = require("node:fs/promises");
 var import_node_net3 = require("node:net");
-var import_node_os11 = require("node:os");
-var import_node_path28 = __toESM(require("node:path"));
+var import_node_os12 = require("node:os");
+var import_node_path29 = __toESM(require("node:path"));
 var DEFAULT_DEVICE_LIMITS = {
   readyWaitMs: 6e4,
   callMs: 5e4,
@@ -9006,11 +9063,11 @@ ${masked.slice(0, maxChars)}`
       const data = String(await wd("GET", "/screenshot") ?? "");
       const bytes = Buffer.from(data, "base64");
       const size = pngSize(bytes);
-      const dir = import_node_path28.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os11.tmpdir)(), "peeps-device");
-      await (0, import_promises22.mkdir)(dir, { recursive: true });
+      const dir = import_node_path29.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os12.tmpdir)(), "peeps-device");
+      await (0, import_promises23.mkdir)(dir, { recursive: true });
       screenshots += 1;
-      const file = import_node_path28.default.join(dir, `screenshot-${screenshots}.png`);
-      await (0, import_promises22.writeFile)(file, bytes);
+      const file = import_node_path29.default.join(dir, `screenshot-${screenshots}.png`);
+      await (0, import_promises23.writeFile)(file, bytes);
       const inline = data.length <= SCREENSHOT_INLINE_BASE64;
       const info = {
         width: size?.width ?? null,
@@ -9175,15 +9232,15 @@ async function defaultReadCapabilities(env, extraEnv) {
   return (await readAppiumCapabilities(env, wdioConfigPath(env), extraEnv)).capabilities;
 }
 function resolveAppiumBinary(from, pathEnv = process.env.PATH ?? "") {
-  for (let dir = import_node_path28.default.resolve(from); ; dir = import_node_path28.default.dirname(dir)) {
-    const candidate = import_node_path28.default.join(dir, "node_modules", ".bin", "appium");
-    if ((0, import_node_fs12.existsSync)(candidate)) return candidate;
-    if (import_node_path28.default.dirname(dir) === dir) break;
+  for (let dir = import_node_path29.default.resolve(from); ; dir = import_node_path29.default.dirname(dir)) {
+    const candidate = import_node_path29.default.join(dir, "node_modules", ".bin", "appium");
+    if ((0, import_node_fs13.existsSync)(candidate)) return candidate;
+    if (import_node_path29.default.dirname(dir) === dir) break;
   }
-  for (const dir of pathEnv.split(import_node_path28.default.delimiter)) {
+  for (const dir of pathEnv.split(import_node_path29.default.delimiter)) {
     if (!dir) continue;
-    const candidate = import_node_path28.default.join(dir, "appium");
-    if ((0, import_node_fs12.existsSync)(candidate)) return candidate;
+    const candidate = import_node_path29.default.join(dir, "appium");
+    if ((0, import_node_fs13.existsSync)(candidate)) return candidate;
   }
   return null;
 }
@@ -9207,8 +9264,8 @@ async function startAppiumServer(env, signal, startMs = APPIUM_START_MS) {
     );
   }
   const port = await freePort();
-  const logFile = import_node_path28.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os11.tmpdir)(), `peeps-appium-${port}.log`);
-  const child = (0, import_node_child_process12.spawn)(
+  const logFile = import_node_path29.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os12.tmpdir)(), `peeps-appium-${port}.log`);
+  const child = (0, import_node_child_process13.spawn)(
     bin,
     // `warn`: at its default (debug) and at info Appium logs every request
     // body, so the text device_type types would land in this file.
@@ -9295,7 +9352,7 @@ ${output.slice(-2e3)}`);
 }
 
 // src/agent.ts
-var execFileAsync4 = (0, import_node_util7.promisify)(import_node_child_process13.execFile);
+var execFileAsync4 = (0, import_node_util7.promisify)(import_node_child_process14.execFile);
 function frameworkOf(env) {
   try {
     return resolveFramework(env);
@@ -9472,7 +9529,7 @@ async function runnerInfoFor(env) {
       { cwd: env.workspace }
     );
     const [toplevel = "", sha = ""] = stdout.trim().split("\n");
-    const [realTop, realWorkspace] = await Promise.all([(0, import_promises23.realpath)(toplevel), (0, import_promises23.realpath)(env.workspace)]);
+    const [realTop, realWorkspace] = await Promise.all([(0, import_promises24.realpath)(toplevel), (0, import_promises24.realpath)(env.workspace)]);
     if (realTop === realWorkspace && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) info.checkoutSha = sha;
   } catch {
   }
@@ -9499,10 +9556,10 @@ function playwrightJob(env) {
 }
 
 // src/attach.ts
-var import_node_crypto13 = require("node:crypto");
-var import_promises24 = require("node:fs/promises");
-var import_node_os12 = require("node:os");
-var import_node_path29 = __toESM(require("node:path"));
+var import_node_crypto14 = require("node:crypto");
+var import_promises25 = require("node:fs/promises");
+var import_node_os13 = require("node:os");
+var import_node_path30 = __toESM(require("node:path"));
 var import_node_url4 = require("node:url");
 var ATTACH_STATE_FILE = "state.json";
 var CONFIG_RECORD = "config-path";
@@ -9514,7 +9571,7 @@ async function exportVariables(vars) {
 ${lines}`);
     return;
   }
-  await (0, import_promises24.appendFile)(file, lines);
+  await (0, import_promises25.appendFile)(file, lines);
 }
 function attachConfigSource(input2) {
   const load = !input2.original ? "const loaded = {};" : input2.esm ? `import * as loaded from ${JSON.stringify((0, import_node_url4.pathToFileURL)(input2.original).href)};` : `const loaded = await require(${JSON.stringify(input2.original)});`;
@@ -9544,23 +9601,23 @@ return { default: withPeeps };
 `;
 }
 async function runAttachStart(env) {
-  const stateDir = import_node_path29.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os12.tmpdir)(), `peeps-attach-${(0, import_node_crypto13.randomUUID)()}`);
-  await (0, import_promises24.mkdir)(stateDir, { recursive: true, mode: 448 });
+  const stateDir = import_node_path30.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os13.tmpdir)(), `peeps-attach-${(0, import_node_crypto14.randomUUID)()}`);
+  await (0, import_promises25.mkdir)(stateDir, { recursive: true, mode: 448 });
   const { dir, file } = await configLocation(env);
   const esm = file ? await isModule(file) : false;
-  const configPath = import_node_path29.default.join(dir, `.peeps-attach-${(0, import_node_crypto13.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
-  const reporterPath = import_node_path29.default.join(__dirname, "reporter.js");
+  const configPath = import_node_path30.default.join(dir, `.peeps-attach-${(0, import_node_crypto14.randomUUID)()}.config.${esm ? "mjs" : "cjs"}`);
+  const reporterPath = import_node_path30.default.join(__dirname, "reporter.js");
   try {
-    await (0, import_promises24.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {
+    await (0, import_promises25.writeFile)(configPath, attachConfigSource({ original: file, esm, reporterPath, stateDir }), {
       flag: "wx",
       mode: 384
     });
   } catch (error) {
-    if (error.code !== "EEXIST") await (0, import_promises24.unlink)(configPath).catch(() => {
+    if (error.code !== "EEXIST") await (0, import_promises25.unlink)(configPath).catch(() => {
     });
     throw error;
   }
-  await (0, import_promises24.writeFile)(import_node_path29.default.join(stateDir, CONFIG_RECORD), configPath, { mode: 384 });
+  await (0, import_promises25.writeFile)(import_node_path30.default.join(stateDir, CONFIG_RECORD), configPath, { mode: 384 });
   await exportVariables({
     PEEPS_ATTACH_CONFIG: configPath,
     PEEPS_ATTACH_DIR: stateDir,
@@ -9574,21 +9631,22 @@ async function runAttachFinish(env, peeps) {
     console.log("[peeps] attach: no PEEPS_ATTACH_DIR (attach-start did not run); nothing to finish");
     return;
   }
-  const configPath = await (0, import_promises24.readFile)(import_node_path29.default.join(stateDir, CONFIG_RECORD), "utf8").catch(() => null);
-  if (configPath) await (0, import_promises24.unlink)(configPath).catch(() => {
+  const configPath = await (0, import_promises25.readFile)(import_node_path30.default.join(stateDir, CONFIG_RECORD), "utf8").catch(() => null);
+  if (configPath) await (0, import_promises25.unlink)(configPath).catch(() => {
   });
-  const raw = await (0, import_promises24.readFile)(import_node_path29.default.join(stateDir, ATTACH_STATE_FILE), "utf8").catch(() => null);
+  const raw = await (0, import_promises25.readFile)(import_node_path30.default.join(stateDir, ATTACH_STATE_FILE), "utf8").catch(() => null);
   if (!raw) {
     console.log("[peeps] attach: the run planned nothing with Peeps (no tests ran, or Peeps was unreachable)");
     return;
   }
   const state = JSON.parse(raw);
-  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: import_node_path29.default.join(stateDir, UNDELIVERED_DIR) });
+  const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: import_node_path30.default.join(stateDir, UNDELIVERED_DIR) });
+  const uploadDir = state.reportDir && await maskedCopy(state.reportDir);
   for (const b of state.batches) {
     let reportUploaded = false;
-    if (state.reportDir) {
+    if (uploadDir) {
       try {
-        const uploaded = await uploadReport(peeps, b.batchId, state.reportDir);
+        const uploaded = await uploadReport(peeps, b.batchId, uploadDir);
         reportUploaded = uploaded > 0;
         console.log(`[peeps] uploaded ${uploaded} report file(s) for batch ${b.batchNumber}`);
       } catch (error) {
@@ -9620,10 +9678,10 @@ async function runAttachStep(step, deadlineMs) {
 }
 
 // src/browser-check.ts
-var import_node_child_process14 = require("node:child_process");
-var import_node_fs13 = require("node:fs");
+var import_node_child_process15 = require("node:child_process");
+var import_node_fs14 = require("node:fs");
 var import_node_util8 = require("node:util");
-var execFileAsync5 = (0, import_node_util8.promisify)(import_node_child_process14.execFile);
+var execFileAsync5 = (0, import_node_util8.promisify)(import_node_child_process15.execFile);
 var PROBE = `
 const { createRequire } = require("node:module");
 const path = require("node:path");
@@ -9666,7 +9724,7 @@ function installOf(executablePath) {
 }
 function listDir(dir) {
   try {
-    return (0, import_node_fs13.readdirSync)(dir);
+    return (0, import_node_fs14.readdirSync)(dir);
   } catch {
     return [];
   }
@@ -9691,14 +9749,14 @@ function missingBrowsersMessage(probe, fs2) {
 async function warnIfBrowsersMissing(workingDirectory, platform) {
   const probe = await probePlaywright(workingDirectory);
   if (!probe) return;
-  const message = missingBrowsersMessage(probe, { exists: import_node_fs13.existsSync });
+  const message = missingBrowsersMessage(probe, { exists: import_node_fs14.existsSync });
   if (!message) return;
   console.log(platform === "github" ? `::warning title=Playwright browsers missing::${message}` : `[peeps] warning: ${message}`);
 }
 
 // src/preview.ts
-var import_node_child_process15 = require("node:child_process");
-var import_node_fs14 = require("node:fs");
+var import_node_child_process16 = require("node:child_process");
+var import_node_fs15 = require("node:fs");
 var GITHUB_TOKEN_INPUT = "INPUT_GITHUB-TOKEN";
 function takeGithubToken(env) {
   const token = env[GITHUB_TOKEN_INPUT]?.trim() || null;
@@ -9739,7 +9797,7 @@ function readPreviewRequest(env, githubToken) {
 function pullRequestHead(eventPath) {
   if (!eventPath) return null;
   try {
-    const payload = JSON.parse((0, import_node_fs14.readFileSync)(eventPath, "utf8"));
+    const payload = JSON.parse((0, import_node_fs15.readFileSync)(eventPath, "utf8"));
     const head = payload.pull_request?.head;
     const sha = head?.sha;
     if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) return null;
@@ -9792,8 +9850,8 @@ async function waitForVercelPreview(request, deps = {}) {
   const now = deps.now ?? Date.now;
   const pollMs = deps.pollMs ?? 1e4;
   const short = request.sha.slice(0, 7);
-  const github = async (path30) => {
-    const res = await doFetch(`${request.apiUrl}/repos/${request.repository}${path30}`, {
+  const github = async (path31) => {
+    const res = await doFetch(`${request.apiUrl}/repos/${request.repository}${path31}`, {
       headers: {
         authorization: `Bearer ${request.token}`,
         accept: "application/vnd.github+json",
@@ -9805,10 +9863,10 @@ async function waitForVercelPreview(request, deps = {}) {
     }
     if (res.status === 403 || res.status === 404) {
       throw new Error(
-        `GitHub refused ${path30} (${res.status}). Give the job \`deployments: read\` and \`statuses: read\` in its permissions.`
+        `GitHub refused ${path31} (${res.status}). Give the job \`deployments: read\` and \`statuses: read\` in its permissions.`
       );
     }
-    if (!res.ok) throw new Error(`GitHub ${path30}: ${res.status} ${nameForLog((await res.text()).slice(0, 300))}`);
+    if (!res.ok) throw new Error(`GitHub ${path31}: ${res.status} ${nameForLog((await res.text()).slice(0, 300))}`);
     return await res.json();
   };
   const deadline = now() + request.timeoutMs;
@@ -9919,7 +9977,7 @@ async function dispatchedPreviewUrl(mode, env, githubToken, checkedOutSha, deps 
 }
 function headSha(cwd) {
   try {
-    return (0, import_node_child_process15.execFileSync)("git", ["-c", `safe.directory=${cwd}`, "rev-parse", "HEAD"], {
+    return (0, import_node_child_process16.execFileSync)("git", ["-c", `safe.directory=${cwd}`, "rev-parse", "HEAD"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"]
@@ -9958,8 +10016,8 @@ async function main() {
   console.log(
     `[peeps] mode=${mode} repo=${env.repository ?? "?"} sha=${env.sha?.slice(0, 7) ?? "?"} ref=${env.ref ?? "?"} peeps=${env.peepsUrl}`
   );
-  if (mode === "run") await exportDispatchedVariables(env, peeps);
-  if (mode === "report") await exportWorkflowVariables(env, peeps);
+  if (mode === "run") env.sharedSecrets = await exportDispatchedVariables(env, peeps);
+  if (mode === "report") env.sharedSecrets = await exportWorkflowVariables(env, peeps);
   const previewUrl2 = await previewBaseUrl(mode, process.env, githubToken);
   if (previewUrl2) process.env.BASE_URL = previewUrl2;
   const dispatched = await dispatchedPreviewUrl(mode, process.env, githubToken, () => headSha(env.workspace));
@@ -9967,21 +10025,21 @@ async function main() {
   const framework = mode === "agent" ? "playwright" : resolveFramework(env);
   if (framework === "pytest" || framework === "appium") {
     console.log(`[peeps] framework=${framework}`);
-    const path30 = framework === "pytest" ? { inventory: runPytestInventory, report: runPytestReport, run: runPytestDispatched } : { inventory: runAppiumInventory, report: runAppiumReport, run: runAppiumDispatched };
+    const path31 = framework === "pytest" ? { inventory: runPytestInventory, report: runPytestReport, run: runPytestDispatched } : { inventory: runAppiumInventory, report: runAppiumReport, run: runAppiumDispatched };
     switch (mode) {
       case "inventory":
-        await path30.inventory(env, peeps);
+        await path31.inventory(env, peeps);
         return;
       case "report":
         if (onDefaultBranch(env)) {
-          await path30.inventory(env, peeps).catch(
+          await path31.inventory(env, peeps).catch(
             (error) => console.log(`[peeps] inventory skipped: ${String(error)}`)
           );
         }
-        await path30.report(env, peeps);
+        await path31.report(env, peeps);
         return;
       case "run":
-        await path30.run(env, peeps);
+        await path31.run(env, peeps);
         return;
       default:
         throw new Error(`unknown mode ${mode}`);

@@ -72,6 +72,7 @@ import { peepsTransport, uploadEvidence } from "./evidence/upload";
 import { computeReach } from "./reach";
 import { localRepository } from "./reach/git";
 import { announceFieldsOf, negotiateTargetedRuns } from "./reach/preflight";
+import { maskedCopy } from "./mask-artifacts";
 import type { PlanFile } from "./reporter";
 import { announceIdentity, announceRun } from "./setup-calls";
 
@@ -580,10 +581,11 @@ export async function executeAndReport(
   const read = input.sets ? await readSets(setsDir!, invocations).catch(() => ({ effective: null, terminals: null })) : null;
   const completion = input.sets ? completionFields(input.sets, { ...read!, isolation: isolationEntries && boundedIsolation(isolationEntries) }) : null;
   const closing = new Closing(peeps, { peepsUrl: env.peepsUrl, dir: undeliveredDir });
+  const uploadDir = await maskedCopy(reportDir, env.sharedSecrets);
   let reportUploaded = false;
   for (const b of input.batches) {
     try {
-      const uploaded = await uploadReport(peeps, b.batchId, reportDir);
+      const uploaded = await uploadReport(peeps, b.batchId, uploadDir);
       reportUploaded = uploaded > 0;
       console.log(`[peeps] uploaded ${uploaded} report file(s) for batch ${b.batchNumber}`);
     } catch (error) {

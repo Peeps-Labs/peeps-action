@@ -152,8 +152,8 @@ async function fetchAndExport(
     return [];
   }
   const { set } = exportSharedVariables(variables, { source: where });
-  // The secrets set, for an agent job's results. The rest are in the
-  // environment now, which its redactor already reads by its own rule.
+  // The secrets set, for an agent job's results and the report's masking. The
+  // rest are in the environment now, which both already read by their own rule.
   return variables.filter((v) => set.includes(v.key) && v.secret !== false).map((v) => v.value);
 }
 
@@ -179,9 +179,9 @@ export async function exportWorkflowVariables(env: RunnerEnv, peeps: PeepsClient
  * A run Peeps started: ask for its batch's environment's variables, before the
  * run mode lists or collects any test. GitHub only, like the rest.
  */
-export async function exportDispatchedVariables(env: RunnerEnv, peeps: PeepsClient): Promise<void> {
-  if (env.platform !== "github" || !env.sessionId) return;
-  await fetchAndExport(
+export async function exportDispatchedVariables(env: RunnerEnv, peeps: PeepsClient): Promise<string[]> {
+  if (env.platform !== "github" || !env.sessionId) return [];
+  return fetchAndExport(
     peeps,
     { batchId: env.sessionId },
     { asked: "this run's Peeps environment", quietWhen: [404] },

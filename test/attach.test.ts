@@ -1,13 +1,14 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { attachConfigSource } from "../src/attach";
+import { readZip } from "../src/footprint/trace-file";
 import { htmlReportDir } from "../src/reporter";
 import type { FullConfig } from "@playwright/test/reporter";
 
@@ -58,7 +59,7 @@ import { test, expect } from "@playwright/test";
 test("checkout works", async ({ page }) => { await page.setContent("<h1>Paid</h1>"); });
 test("refund fails", async ({ page }) => {
   await page.setContent("<h1>Refund</h1>");
-  await expect(page.getByRole("heading")).toHaveText("Refunded", { timeout: 500 });
+  await expect(page.getByRole("heading")).toHaveText(process.env.E2E_USER_PASSWORD ?? "Refunded", { timeout: 500 });
 });
 `);
   return { root, suite, config };
@@ -155,10 +156,10 @@ async function customerRun(suite: string, env: NodeJS.ProcessEnv, attachConfig?:
 }
 
 /** attach-start, the customer's step, attach-finish: the three steps of an attached job. */
-async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreachable", extra: NodeJS.ProcessEnv = {}) {
+async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreachable", extra: NodeJS.ProcessEnv = {}, finishAction = action) {
   const f = await fixture(t);
   const peeps = behaviour === "unreachable" ? { url: "http://127.0.0.1:9", requests: [], network: { dropped: 0, back: false } } : await fakePeeps(t, behaviour);
-  const env = jobEnv(f.root, peeps.url, { PEEPS_ATTACH_DEADLINE_MS: "3000", ...extra });
+  const env = jobEnv(f.root, peeps.url, { PEEPS_ATTACH_DEADLINE_MS: "20000", ...extra });
 
   const baseline = await customerRun(f.suite, env);
 
@@ -167,7 +168,7 @@ async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreacha
   const stepEnv = { ...env, ...vars };
   const attached = await customerRun(f.suite, stepEnv, vars.PEEPS_ATTACH_CONFIG);
   peeps.network.back = true;
-  const finish = await spawnNode([action], f.root, { ...stepEnv, INPUT_MODE: "attach-finish" });
+  const finish = await spawnNode([finishAction], f.root, { ...stepEnv, INPUT_MODE: "attach-finish" });
   return { f, peeps, baseline, start, vars, attached, finish };
 }
 
@@ -213,9 +214,43 @@ test("an attached run reports to Peeps beside the customer's own reporters, and 
   assert.equal(await readFile(path.join(job.f.suite, "playwright.config.ts"), "utf8"), job.f.config);
 });
 
+test("the report Peeps gets has the job's password masked, and theirs is as Playwright wrote it", async (t) => {
+  const password = "made-up-pass";
+  const job = await attachedJob(t, "ok", { E2E_USER_PASSWORD: password });
+  assertUnchanged(job);
+  /** The text of the report's own data, which the page carries as a zip in base64. */
+  const dataOf = async (page: string) => {
+    const zip = path.join(job.f.root, "report-data.zip");
+    await writeFile(zip, Buffer.from(/data:application\/zip;base64,([A-Za-z0-9+/=]+)/.exec(page)![1]!, "base64"));
+    return readZip(zip, () => true).join("\n");
+  };
+  assert.ok((await dataOf(await readFile(path.join(job.f.suite, "report", "index.html"), "utf8"))).includes(password));
+  const uploads = job.peeps.requests.filter((v) => v.pathname.endsWith("/artifacts"));
+  const sent = await dataOf(uploads.find((v) => v.artifact === "index.html")!.bytes.toString());
+  assert.ok(!sent.includes(password), "the report's data holds the password");
+  assert.match(sent, /refund fails/);
+  assert.match(sent, /Expected: .{0,40}••••••••/);
+  for (const upload of uploads) assert.ok(!upload.bytes.includes(password), `${upload.artifact} holds the password`);
+  assert.deepEqual((await readdir(job.f.root, { recursive: true })).filter((name) => name.includes("peeps-masked-")), [], "the copy is gone from the runner");
+});
+
+test("a masker that can't start uploads no report, and the customer's job is as without Peeps", async (t) => {
+  // The action without its vendor/ folder: every masking fails.
+  const broken = await mkdtemp(path.join(tmpdir(), "peeps-no-masker-"));
+  t.after(() => rm(broken, { recursive: true, force: true }));
+  await cp(path.dirname(action), path.join(broken, "dist"), { recursive: true });
+
+  const job = await attachedJob(t, "ok", { E2E_USER_PASSWORD: "made-up-pass" }, path.join(broken, "dist", "index.js"));
+  assertUnchanged(job);
+  assert.match(job.finish.output, /::warning::Peeps could not mask/);
+  assert.deepEqual(job.peeps.requests.filter((v) => v.pathname.endsWith("/artifacts")), []);
+  const complete = job.peeps.requests.find((v) => v.pathname === "/api/v1/ci/batches/batch/complete");
+  assert.deepEqual(JSON.parse(complete!.bytes.toString()), { reportUploaded: false });
+});
+
 for (const behaviour of ["unreachable", "error", "hang"] as const) {
   test(`with Peeps ${behaviour === "error" ? "answering 500" : behaviour}, the customer's run and Zephyr upload are exactly as without Peeps`, async (t) => {
-    const job = await attachedJob(t, behaviour);
+    const job = await attachedJob(t, behaviour, { PEEPS_ATTACH_DEADLINE_MS: "3000" });
     assertUnchanged(job);
     assert.match(job.attached.output, /\[peeps\] attach: could not plan this run with Peeps/);
     assert.equal(events(job.peeps.requests).length, 0);
@@ -237,7 +272,7 @@ test("results the network dropped during the customer's step reach Peeps from at
 });
 
 test("an attached run whose first announce lost its answer sends the same one again, and is reported", async (t) => {
-  const job = await attachedJob(t, "lost-announce", { PEEPS_ATTACH_DEADLINE_MS: "20000" });
+  const job = await attachedJob(t, "lost-announce");
   assertUnchanged(job);
   const announces = job.peeps.requests.filter((v) => v.pathname === "/api/v1/ci/batches").map((v) => v.bytes.toString());
   assert.equal(announces.length, 2, job.attached.output);
@@ -304,7 +339,7 @@ test("the wrapper keeps every reporter the customer configured and adds Peeps la
 });
 
 test("a Peeps that stops answering during attach-finish cannot hold the job", async (t) => {
-  const job = await attachedJob(t, "finish-hang");
+  const job = await attachedJob(t, "finish-hang", { PEEPS_ATTACH_DEADLINE_MS: "3000" });
   assertUnchanged(job);
   assert.equal(events(job.peeps.requests).filter((v) => v.type === "test_end").length, 2);
   assert.match(job.finish.output, /::warning::Peeps could not report this run: gave up after 3s/);
