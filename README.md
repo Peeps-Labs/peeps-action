@@ -609,7 +609,9 @@ step does the masking. **Screenshots and video are not changed**, so a secret
 visible on the page is visible there. Nor does this change the error message
 and output sent with each test's result. The files on the runner are untouched. If
 the masking fails, the job logs a warning and only the files it masked are
-uploaded.
+uploaded: none, when it could not start. The job's result stays as it was. When
+the job has a secret, a file over 256 MiB is left out, and so is one a secret
+can't be removed from.
 
 ## Modes
 
@@ -870,6 +872,10 @@ access token Peeps was given (Maintainer).
   variables named like a credential (`*_TOKEN`, `*_SECRET`, `*_KEY`,
   `*PASSWORD*`…). Screenshots and video are not changed. The files on the
   runner stay as the tests wrote them. See "Secrets in a run's files".
+- When the job has a secret, a file over 256 MiB is no longer uploaded, nor is
+  one a secret can't be removed from. If masking fails, only the files it
+  masked are uploaded, or none if it could not start, and the job's result
+  stays as it was.
 
 ## 1.20.4
 
