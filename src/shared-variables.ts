@@ -20,6 +20,7 @@
 import type { RunnerEnv } from "./env";
 import { nameForLog } from "./environment";
 import { PeepsHttpError, type PeepsClient } from "./peeps";
+import { setupCall } from "./setup-calls";
 
 export interface SharedVariable {
   key: string;
@@ -34,6 +35,9 @@ export interface SharedVariable {
 }
 
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** How long the variables are waited for: a job goes on without them, so they keep out of the job's setup budget. */
+const VARIABLES_BUDGET_MS = 10_000;
 
 /**
  * Names Peeps may not set, whatever an environment holds: what Peeps itself
@@ -124,7 +128,12 @@ async function fetchAndExport(
 ): Promise<string[]> {
   let answer: VariablesAnswer;
   try {
-    answer = await peeps.post<VariablesAnswer>("/api/v1/ci/environment-variables", body);
+    // The token first: it has its own tries, and the calls after this one need it too.
+    await peeps.token();
+    answer = await setupCall<VariablesAnswer>(peeps, "/api/v1/ci/environment-variables", body, {
+      budgetMs: VARIABLES_BUDGET_MS,
+      alone: true,
+    });
   } catch (error) {
     if (error instanceof PeepsHttpError && options.quietWhen.includes(error.status)) {
       console.log("[peeps] no variables from Peeps for this run");

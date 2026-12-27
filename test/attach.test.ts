@@ -20,8 +20,9 @@ interface Request { pathname: string; artifact: string | null; bytes: Buffer }
 /**
  * `finish-hang`: plans and takes results, then never answers the report upload. `drop-events`: the
  * network drops every result sent during the customer's step, and is back for attach-finish.
+ * `lost-announce`: takes the first announce, and the network drops its answer.
  */
-type PeepsBehaviour = "ok" | "error" | "hang" | "finish-hang" | "drop-events";
+type PeepsBehaviour = "ok" | "error" | "hang" | "finish-hang" | "drop-events" | "lost-announce";
 
 /**
  * A customer suite as Kixie's is shaped: a TS config with several reporters of its own, one
@@ -85,6 +86,10 @@ async function fakePeeps(t: TestContext, behaviour: PeepsBehaviour) {
       return;
     }
     let response: unknown = {};
+    if (behaviour === "lost-announce" && url.pathname === "/api/v1/ci/batches" && requests.filter((v) => v.pathname === url.pathname).length === 1) {
+      req.socket.destroy();
+      return;
+    }
     if (url.pathname === "/api/v1/ci/batches") {
       const input = JSON.parse(bytes.toString()) as { tests: Array<{ path: string; titlePath: string; pwProject: string }> };
       const runs = input.tests.map((v, i) => ({ ...v, runId: `run-${i}`, credential: { exp: 99, sig: "test-signature" } }));
@@ -229,6 +234,16 @@ test("results the network dropped during the customer's step reach Peeps from at
   const closed = order.indexOf("/api/v1/ci/batches/batch/complete");
   assert.ok(closed > 0, order.join(" "));
   assert.ok(!order.slice(closed).some((v) => v.endsWith("/events")));
+});
+
+test("an attached run whose first announce lost its answer sends the same one again, and is reported", async (t) => {
+  const job = await attachedJob(t, "lost-announce", { PEEPS_ATTACH_DEADLINE_MS: "20000" });
+  assertUnchanged(job);
+  const announces = job.peeps.requests.filter((v) => v.pathname === "/api/v1/ci/batches").map((v) => v.bytes.toString());
+  assert.equal(announces.length, 2, job.attached.output);
+  assert.equal(announces[0], announces[1]);
+  assert.match((JSON.parse(announces[0]!) as { announceId: string }).announceId, /^[0-9a-f-]{36}$/);
+  assert.equal(events(job.peeps.requests).filter((v) => v.type === "test_end").length, 2);
 });
 
 test("an attach step never fails the job, even on an environment it cannot read", async (t) => {

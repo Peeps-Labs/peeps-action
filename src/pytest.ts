@@ -38,6 +38,7 @@ import { MAX_VIDEO_BYTES } from "./appium-reporter";
 import { requestPlan } from "./plan";
 import type { PlanEntry } from "./reporter";
 import type { PlannedTest } from "./report";
+import { announceIdentity, announceRun, setupCall } from "./setup-calls";
 
 /** A WebdriverIO config: `wdio.conf.ts`, `wdio.android.conf.ts`… (the Appium path). */
 export const WDIO_CONFIG = /^wdio(\..+)?\.conf\.[cm]?[jt]s$/;
@@ -361,7 +362,7 @@ export async function runPytestInventory(env: RunnerEnv, peeps: PeepsClient): Pr
   console.log(
     `[peeps] inventory: ${collection.items.length} pytest items in ${request.files.length} modules at ${request.sha.slice(0, 7)}`,
   );
-  const result = await peeps.post<{ results: unknown[] }>("/api/v1/ci/inventory", request);
+  const result = await setupCall<{ results: unknown[] }>(peeps, "/api/v1/ci/inventory", request);
   console.log(`[peeps] inventory accepted: ${JSON.stringify(result.results)}`);
 }
 
@@ -383,7 +384,8 @@ export async function runPytestReport(env: RunnerEnv, peeps: PeepsClient): Promi
   console.log(`[peeps] report: ${planned.length} tests at ${env.sha.slice(0, 7)} (${env.ref ?? "?"})`);
   const jobUrl =
     env.runUrl;
-  const response = await peeps.post<BatchResponse>("/api/v1/ci/batches", {
+  const response = await announceRun<BatchResponse>(peeps, {
+    ...announceIdentity(),
     sha: env.sha,
     jobUrl,
     baseUrl: process.env.BASE_URL ?? null,

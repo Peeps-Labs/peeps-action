@@ -5,9 +5,12 @@
  * issued the job. Outside either, with PEEPS_API_KEY.
  */
 
+import { describeError, sleep } from "./delivery";
 import type { RunnerEnv } from "./env";
 
 export const PEEPS_OIDC_AUDIENCE = "https://peepsai.com";
+const TOKEN_TRIES = 5;
+const TOKEN_TIMEOUT_MS = 15_000;
 
 /** `exp` of a JWT in ms, or "far future" for an opaque API key. */
 function expiryOf(token: string): number {
@@ -67,17 +70,18 @@ export class PeepsClient {
    * The bearer token Peeps accepts for this job. GitHub's OIDC tokens live
    * about ten minutes and can be re-requested for as long as the job runs, so
    * an agent session lasting longer than that re-mints transparently.
+   * `signal` ends a mint, its tries too.
    */
-  async token(): Promise<string> {
+  async token(signal?: AbortSignal): Promise<string> {
     if (this.tokenPromise && Date.now() < this.tokenExpiresAt - 60_000) return this.tokenPromise;
-    this.tokenPromise = this.mintToken().then((token) => {
+    this.tokenPromise = this.mintToken(signal).then((token) => {
       this.tokenExpiresAt = expiryOf(token);
       return token;
     });
     return this.tokenPromise;
   }
 
-  private async mintToken(): Promise<string> {
+  private async mintToken(signal?: AbortSignal): Promise<string> {
     // OIDC first, and `PEEPS_API_KEY` only as the off-GitHub fallback. The key
     // used to be read at the top of this function, which read as though it
     // were being preferred.
@@ -88,26 +92,38 @@ export class PeepsClient {
       const url = new URL(this.env.oidc.requestUrl);
       url.searchParams.set("audience", PEEPS_OIDC_AUDIENCE);
       // GitHub's token service answers 5xx now and then (a 503 killed one
-      // agent job before it attached); a 4xx is a real permissions problem.
+      // agent job before it attached), and the machine's network can drop; a
+      // 4xx is a real permissions problem.
       for (let attempt = 1; ; attempt++) {
-        const response = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${this.env.oidc.requestToken}`,
-            Accept: "application/json",
-          },
-        });
+        let response: Response;
+        try {
+          response = await fetch(url, {
+            headers: {
+              Authorization: `Bearer ${this.env.oidc.requestToken}`,
+              Accept: "application/json",
+            },
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]) : AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+          });
+        } catch (error) {
+          if (attempt >= TOKEN_TRIES || signal?.aborted) throw error;
+          console.log(`[peeps] OIDC token request failed; retrying (${attempt}/${TOKEN_TRIES}): ${describeError(error)}`);
+          await sleep(2_000 * attempt, signal);
+          signal?.throwIfAborted();
+          continue;
+        }
         if (response.ok) {
           const data = (await response.json()) as { value?: string };
           if (!data.value) throw new Error("GitHub returned no OIDC token value");
           return data.value;
         }
-        if (response.status < 500 || attempt >= 5) {
+        if (response.status < 500 || attempt >= TOKEN_TRIES) {
           throw new Error(
             `Could not obtain a GitHub OIDC token (${response.status}). Does the job have \`permissions: id-token: write\`?`,
           );
         }
-        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/5)`);
-        await new Promise((r) => setTimeout(r, 2_000 * attempt));
+        console.log(`[peeps] OIDC token request returned ${response.status}; retrying (${attempt}/${TOKEN_TRIES})`);
+        await sleep(2_000 * attempt, signal);
+        signal?.throwIfAborted();
       }
     }
     const apiKey = process.env.PEEPS_API_KEY;

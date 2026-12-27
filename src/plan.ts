@@ -10,16 +10,20 @@
  * cause.
  */
 import { PeepsHttpError, type PeepsClient } from "./peeps";
+import { setupCall } from "./setup-calls";
 
 export async function requestPlan<T>(
   peeps: PeepsClient,
   sessionId: string,
   body: unknown,
 ): Promise<T | null> {
+  // Peeps closes a batch it refuses the plan of, too. When the answer to an earlier try was lost,
+  // that refusal reads as `batch_closed` here, and a job that must fail would end as a success.
+  let repeated = false;
   try {
-    return await peeps.post<T>(`/api/v1/ci/batches/${sessionId}/plan`, body);
+    return await setupCall<T>(peeps, `/api/v1/ci/batches/${sessionId}/plan`, body, { onRetry: () => (repeated = true) });
   } catch (error) {
-    if (error instanceof PeepsHttpError && error.status === 409 && error.code === "batch_closed") {
+    if (!repeated && error instanceof PeepsHttpError && error.status === 409 && error.code === "batch_closed") {
       console.log(
         "[peeps] Peeps closed this batch before the job started (it was cancelled, or Peeps stopped waiting for the job); nothing to run.",
       );

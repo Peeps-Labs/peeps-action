@@ -7,8 +7,8 @@
  */
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { describeError, isRetryableStatus, postEvents, type EventBatch } from "./delivery";
-import { PeepsHttpError, type PeepsClient } from "./peeps";
+import { describeError, isTransient, postEvents, type EventBatch } from "./delivery";
+import type { PeepsClient } from "./peeps";
 
 export const CLOSING_BUDGET_MS = 60_000;
 /** Runs sent again at once. */
@@ -19,12 +19,6 @@ const COMPLETE_TIMEOUT_MS = 30_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const waitAfter = (tries: number) => Math.min(MAX_WAIT_MS, 1000 * 2 ** (tries - 1));
-
-/** The network failed (undici's TypeError has a cause, a bug's has none) or Peeps gave an answer that may change. Anything else is final. */
-function isTransient(error: unknown): boolean {
-  if (error instanceof PeepsHttpError) return isRetryableStatus(error.status);
-  return (error instanceof TypeError && error.cause !== undefined) || (error as { name?: unknown } | null)?.name === "TimeoutError";
-}
 
 /** The kept requests by run, each run's in the order they happened: its `run_end` settles it from what came before. */
 async function readUndelivered(dir: string): Promise<EventBatch[][]> {

@@ -124,12 +124,13 @@ const GITHUB_JOB = {
   PEEPS_API_URL: "https://dev.peepsai.com",
 };
 
-/** Answers the OIDC token request, then `peeps` for every Peeps call; records each Peeps call. */
-function answerPeeps(peeps: (url: string, init?: RequestInit) => Response): Array<{ url: string; body: unknown }> {
+/** Answers the OIDC token request, after `tokenErrors` 503s, then `peeps` for every Peeps call; records each Peeps call. */
+function answerPeeps(peeps: (url: string, init?: RequestInit) => Response, tokenErrors = 0): Array<{ url: string; body: unknown }> {
   const calls: Array<{ url: string; body: unknown }> = [];
   globalThis.fetch = ((input: string | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("https://token.example")) {
+      if (tokenErrors-- > 0) return Promise.resolve(new Response(null, { status: 503 }));
       return Promise.resolve(new Response(JSON.stringify({ value: "oidc.jwt" }), { status: 200 }));
     }
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
@@ -212,8 +213,10 @@ test("a run Peeps started with nothing to send says so without a warning", async
   assert.doesNotMatch(lines.join("\n"), /::warning::/);
   assert.match(lines.join("\n"), /no variables from Peeps for this run/);
 
-  answerPeeps(() => new Response(JSON.stringify({ error: "internal" }), { status: 500 }));
+  const calls = answerPeeps(() => new Response(JSON.stringify({ error: "internal" }), { status: 500 }), 2);
   const failed = await withConsole(() => exportDispatchedVariables(env, new PeepsClient(env)));
+  // Tried again for the variables' own 10 seconds, not the job's minute, and without the 6 the token took.
+  assert.equal(calls.length, 4);
   assert.match(failed.lines.join("\n"), /::warning::Could not get the variables of this run's Peeps environment/);
 });
 

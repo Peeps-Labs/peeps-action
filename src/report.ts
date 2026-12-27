@@ -73,6 +73,7 @@ import { computeReach } from "./reach";
 import { localRepository } from "./reach/git";
 import { announceFieldsOf, negotiateTargetedRuns } from "./reach/preflight";
 import type { PlanFile } from "./reporter";
+import { announceIdentity, announceRun } from "./setup-calls";
 
 export interface PlannedTest {
   path: string;
@@ -262,6 +263,7 @@ export async function runReport(
       ...(codecVersion >= 3 && leg ? { leg } : {}),
       // The tested tree, for S3b (review sol 15).
       ...(treeSha ? { treeSha } : {}),
+      ...announceIdentity(),
     };
     let reach = computed;
     // Past Peeps' wire cap, the three sets' fields go, never the announce: they go together, as `announceSetsOf` says.
@@ -274,14 +276,14 @@ export async function runReport(
     };
     let response: BatchResponse;
     try {
-      response = await peeps.post<BatchResponse>("/api/v1/ci/batches", sized({ ...announce, ...(reach ? { reach } : {}), ...(impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {}) }));
+      response = await announceRun<BatchResponse>(peeps, sized({ ...announce, ...(reach ? { reach } : {}), ...(impact ? { impact: { receipts: impact.projects.slice(0, MAX_RECEIPTS).map(({ receipt }) => receipt) } } : {}) }));
     } catch (error) {
       // A reach or an impact receipt the server won't take costs that run its narrowing and recording, never the job.
       if ((!reach && !impact) || !(error instanceof PeepsHttpError) || error.status >= 500 || error.status === 401 || error.status === 403) throw error;
       console.log(`[peeps] Peeps refused what this ${reach ? "pull request reaches" : "job recorded"} (${error.status}), so everything runs and nothing is recorded`);
       reach = undefined;
       impact = null;
-      response = await peeps.post<BatchResponse>("/api/v1/ci/batches", sized(announce));
+      response = await announceRun<BatchResponse>(peeps, sized(announce));
     }
     // Each project Peeps took a receipt for: its footprints follow after the run, under its own batch, for its runs.
     const recorded = impact?.projects

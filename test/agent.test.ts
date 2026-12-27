@@ -160,6 +160,7 @@ function sessionAnswering(answer: Record<string, unknown>, variables: Array<{ ke
       if (polls > 1) throw new Error("GET calls → 410");
       return { call: { id: "c1", seq: 1, tool: "run_tests", args: { file: "tests/test_a.py" } } };
     },
+    token: async () => "t",
   } as unknown as PeepsClient;
   return { peeps, delivered, asked, polls: () => polls };
 }
