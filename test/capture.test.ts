@@ -54,7 +54,7 @@ async function fakePeeps(t: TestContext, dispatched = false) {
     let response: unknown = {};
     if (url.pathname === "/api/v1/ci/batches" || url.pathname.endsWith("/plan")) {
       const input = JSON.parse(bytes.toString()) as { tests: Array<{ path: string; titlePath: string; pwProject: string }> };
-      const tests = dispatched ? input.tests.filter((v) => v.titlePath === "ambiguous Continue fails") : input.tests;
+      const tests = dispatched ? input.tests.filter((v) => v.titlePath === "ambiguous Continue fails" && !v.path.includes("specs/suite/")) : input.tests;
       const runs = tests.map((v, i) => ({ ...v, runId: `run-${i}`, credential: { exp: 99, sig: "test-signature" } }));
       const batch = { projectId: "project", batchId: "batch", batchNumber: 1, runs, unmatched: [] };
       response = dispatched ? batch : { batches: [batch] };
@@ -133,6 +133,25 @@ for (const mode of ["report", "run"] as const) {
     assert.equal(await readFile(path.join(f.suite, "playwright.config.ts"), "utf8"), f.config);
     assert.ok(!(await readdir(f.suite)).some((v) => v.startsWith(".peeps-capture-")), "remove temporary config after nonzero exit");
     assert.ok((await readdir(path.join(f.suite, "results"))).length > 0, "preserve relative outputDir");
+  });
+}
+
+for (const linked of [false, true]) {
+  test(`a dispatched run runs its own file and no other that ends the same${linked ? ", from a checkout reached through a link" : ""}`, async (t) => {
+    const f = await fixture(t);
+    // Its path ends in the planned one's, and its test has the same name.
+    const other = path.join(f.suite, "specs/suite/specs");
+    await mkdir(other, { recursive: true });
+    await writeFile(path.join(other, "capture.spec.ts"), 'import { test } from "@playwright/test";\ntest("ambiguous Continue fails", () => {});\n');
+    const link = `${f.root}-link`;
+    if (linked) {
+      await symlink(f.root, link, "dir");
+      t.after(() => rm(link, { force: true }));
+    }
+    const peeps = await fakePeeps(t, true);
+    const result = await runAction(linked ? link : f.root, peeps.url, { INPUT_MODE: "run", "INPUT_SESSION-ID": "batch" });
+    assert.deepEqual(events(peeps.requests).filter((v) => v.type === "test_end").map((v) => v.status), ["failed"], result.output);
+    assert.equal(result.output.match(/^\s+[✘✓]/gm)?.length, 1, result.output);
   });
 }
 

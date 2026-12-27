@@ -4319,7 +4319,7 @@ async function recordEvidence(env, peeps, impact, scratch, collected, server, wr
 }
 var UNSHARD = "--shard=1/1";
 function selectionArgs(selection) {
-  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, ...selection.files.map((file) => specFilter(`/${file}`).slice(1))];
+  return [...selection.unshard ? [UNSHARD] : [], "--grep", selection.grep, ...selection.files.map(specFilter)];
 }
 function invocationArgs(invocation) {
   if (invocation.files === null) return ["--grep", "(?!)", "--pass-with-no-tests"];
@@ -4630,7 +4630,7 @@ async function runDispatched(env, peeps) {
     await new Closing(peeps).complete(plan.batchId, { reportUploaded: false });
     return;
   }
-  const files = [...new Set(plan.runs.map((r) => r.path))];
+  const files = [...new Set(plan.runs.map((r) => import_node_path19.default.join(env.workspace, r.path)))];
   const environment = planEnvironmentVariables(plan.environment, process.env);
   if (environment.log) console.log(environment.log);
   await executeAndReport(env, peeps, {

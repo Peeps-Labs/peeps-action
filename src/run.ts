@@ -61,7 +61,8 @@ export async function runDispatched(env: RunnerEnv, peeps: PeepsClient): Promise
     return;
   }
 
-  const files = [...new Set(plan.runs.map((r) => r.path))];
+  // As Playwright lists them: `rootDir` was taken from its own, so this gives each file back whole.
+  const files = [...new Set(plan.runs.map((r) => path.join(env.workspace, r.path)))];
   const environment = planEnvironmentVariables(plan.environment, process.env);
   if (environment.log) console.log(environment.log);
   await executeAndReport(env, peeps, {
