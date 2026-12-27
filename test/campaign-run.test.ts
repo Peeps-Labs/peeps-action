@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -179,6 +180,43 @@ test("gets an answer over https", async ({ page, request }) => {
     },
   });
   assert.equal(answer.results[0]!.failure, null);
+});
+
+test("a project keeps the launch options its config gives every project, but for their proxy", async () => {
+  const { run } = await job;
+  const text = `import { test, expect } from "@playwright/test";
+test("starts as the config says", async ({}, info) => { expect(info.project.use.launchOptions).toEqual({ args: ["--lang=nl"] }); });
+`;
+  const answer = await run("", { files: ["e2e/tests/launch.spec.ts"], overlay: { file: "e2e/tests/launch.spec.ts", text } });
+  assert.deepEqual(answer.results.map((r) => r.failure), [null]);
+});
+
+test("the runner's own way out is for the hosts it is meant for: this machine's and those in NO_PROXY are reached without it", async (t) => {
+  const { run, app } = await job;
+  const asked: string[] = [];
+  const wayOut = createServer().on("connect", (req, client) => {
+    asked.push(req.url!);
+    client.end("HTTP/1.1 407 Not here\r\n\r\n");
+  });
+  const before = { ...process.env };
+  t.after(() => {
+    for (const name of ["HTTPS_PROXY", "NO_PROXY"]) before[name] === undefined ? delete process.env[name] : (process.env[name] = before[name]);
+  });
+  process.env.HTTPS_PROXY = await listen(t, wayOut);
+  process.env.NO_PROXY = "inside.invalid";
+  const text = `import { test, expect } from "@playwright/test";
+test("asks around", async ({ request }) => {
+  expect((await request.get("/api/notes")).ok()).toBe(true);
+  for (const host of ["outside", "inside"]) await expect(request.get("https://" + host + ".invalid/")).rejects.toThrow();
+});
+`;
+  const answer = await run("", {
+    app: { origin: app.origin, allowedHosts: ["outside.invalid", "inside.invalid"], shared: null, notWrites: [], answerWithinMs: 5000 },
+    files: ["e2e/tests/around.spec.ts"],
+    overlay: { file: "e2e/tests/around.spec.ts", text },
+  });
+  assert.deepEqual(answer.results.map((r) => r.failure), [null]);
+  assert.deepEqual([...new Set(asked)], ["outside.invalid:443"]);
 });
 
 test("a request the shared app must not get is refused, and the answer says so", async () => {

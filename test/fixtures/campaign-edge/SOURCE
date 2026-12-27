@@ -3,6 +3,6 @@ without its tests. Do not edit it here: change it in peeps, copy it again, and
 set the commit and hash below and EDGE_HASH in src/campaign/edge-hash.ts.
 
 repository: Peeps-Labs/peeps
-commit:     f0188b302d8596bc243cda0fb91c1521671869d9 ("Say what a run on a runner answers when it is cut short")
+commit:     5218d812b1843e2fb041b0350626004540165f55 ("Reach the hosts the outbound proxy is not for without it")
 path:       src/server/coverage-campaign/edge/
-root hash:  03db9250405bff372cd6cadf99b74f861e108c186ec333d4b6aece31eaeff7da (`rootHash` of the folder's own root-hash.ts)
+root hash:  a494b5dbc07034e6ed84dc5d36bf37cab56b3d5dc2ffa293e2b8023bb1159442 (`rootHash` of the folder's own root-hash.ts)

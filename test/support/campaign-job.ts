@@ -67,8 +67,8 @@ export default defineConfig({
   testDir: "./tests", retries: 2, workers: 4, fullyParallel: true, preserveOutput: "never",
   reporter: [["./own-reporter.cjs"]],
   webServer: { command: "touch web-server-started && sleep 60", port: 9 },
-  use: { baseURL: process.env.BASE_URL, proxy: own, trace: "off", launchOptions: { proxy: own } },
-  projects: [{ name: "web", retries: 3, use: { proxy: own, trace: "off", launchOptions: { proxy: own } } }],
+  use: { baseURL: process.env.BASE_URL, proxy: own, trace: "off", launchOptions: { proxy: own, args: ["--lang=nl"] } },
+  projects: [{ name: "web", retries: 3, use: { proxy: own, trace: "off" } }],
 });
 `;
 

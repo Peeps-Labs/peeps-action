@@ -5984,7 +5984,7 @@ function fitAnswer(outcome) {
 }
 
 // src/campaign/edge-hash.ts
-var EDGE_HASH = "03db9250405bff372cd6cadf99b74f861e108c186ec333d4b6aece31eaeff7da";
+var EDGE_HASH = "a494b5dbc07034e6ed84dc5d36bf37cab56b3d5dc2ffa293e2b8023bb1159442";
 
 // src/campaign/tools.ts
 var import_node_child_process11 = require("node:child_process");
@@ -7331,7 +7331,7 @@ var import_node_child_process9 = require("node:child_process");
 var import_promises16 = __toESM(require("node:fs/promises"));
 var import_node_http = __toESM(require("node:http"));
 var import_node_https = __toESM(require("node:https"));
-var import_node_net = __toESM(require("node:net"));
+var import_node_net2 = __toESM(require("node:net"));
 var import_node_os9 = __toESM(require("node:os"));
 var import_node_path25 = __toESM(require("node:path"));
 var import_node_stream = require("node:stream");
@@ -7629,6 +7629,31 @@ function answerFor(recorded, requestBody) {
   return swap(was, is) ? answer : null;
 }
 
+// src/campaign/edge/no-proxy.ts
+var import_node_net = __toESM(require("node:net"));
+var inRange = (host, base, bits) => {
+  const kind = import_node_net.default.isIP(base);
+  if (!kind || import_node_net.default.isIP(host) !== kind || !/^\d+$/.test(bits)) return false;
+  if (Number(bits) > (kind === 4 ? 32 : 128)) return false;
+  const family = kind === 4 ? "ipv4" : "ipv6";
+  const range = new import_node_net.default.BlockList();
+  range.addSubnet(base, Number(bits), family);
+  return range.check(host, family);
+};
+function goesDirect(hostname, port, noProxy) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (noProxy ?? "").split(/[\s,]+/).some((entry) => {
+    const all = entry.toLowerCase();
+    const [, inside, plain2, at] = /^(?:\[(.*)\]|([^:]*|.*:.*:.*))(?::(\d+))?$/.exec(all) ?? [];
+    const name = inside ?? plain2;
+    if (!name || at && Number(at) !== port) return false;
+    if (name === "*" || name === host) return true;
+    const [base, bits] = name.split("/");
+    if (bits !== void 0) return inRange(host, base, bits);
+    return !import_node_net.default.isIP(host) && host.endsWith(`.${name.replace(/^\*?\./, "")}`);
+  });
+}
+
 // src/campaign/edge/breaking-proxy.ts
 var ASSET = /\.(m?js|css|map|svg|png|jpe?g|gif|webp|ico|woff2?)$/i;
 var GOES_ON = /event-stream|ndjson|jsonl/;
@@ -7686,9 +7711,16 @@ function tunnel(proxy, host, port) {
     asked.end();
   });
 }
-var secured = (socket, host, opened) => connectTls({ socket, ...!import_node_net.default.isIP(host) && { servername: host } }, opened);
+var secured = (socket, host, opened) => (
+  // An address can't be a server name, and without either the certificate would
+  // be held against the outbound proxy's own name.
+  connectTls(
+    { socket, host, ...!import_node_net2.default.isIP(host) && { servername: host } },
+    opened
+  )
+);
 var dial = (host, port) => new Promise((ok, no) => {
-  const socket = import_node_net.default.connect(port, host, () => ok(socket));
+  const socket = import_node_net2.default.connect(port, host, () => ok(socket));
   socket.once("error", no);
 });
 var TunnelAgent = class extends import_node_https.default.Agent {
@@ -7712,7 +7744,7 @@ async function makeCertificate(host) {
     await (0, import_node_util4.promisify)(import_node_child_process9.execFile)("openssl", [
       ..."req -x509 -nodes -days 2 -subj /CN=breaking-proxy".split(" "),
       ..."-newkey ec -pkeyopt ec_paramgen_curve:prime256v1".split(" "),
-      ...["-addext", `subjectAltName=${import_node_net.default.isIP(host) ? "IP" : "DNS"}:${host}`],
+      ...["-addext", `subjectAltName=${import_node_net2.default.isIP(host) ? "IP" : "DNS"}:${host}`],
       ...["-keyout", key, "-out", cert]
     ]);
     return { key: await import_promises16.default.readFile(key), cert: await import_promises16.default.readFile(cert) };
@@ -7758,16 +7790,19 @@ async function startBreakingProxy({
   shared,
   notWrites = [],
   outboundProxy = null,
+  noProxy,
   answerWithinMs = ANSWER_WITHIN_MS
 }) {
   const exchanges = [];
   const app = new URL(appOrigin);
   const secure = app.protocol === "https:";
+  const wayTo = (host, port) => goesDirect(host, port, noProxy) ? null : outboundProxy;
+  const wayToApp = wayTo(app.hostname, portOf(app));
   const agents = {
     "http:": new import_node_http.default.Agent({ keepAlive: true }),
-    "https:": outboundProxy ? new TunnelAgent(outboundProxy) : new import_node_https.default.Agent({ keepAlive: true })
+    "https:": wayToApp ? new TunnelAgent(wayToApp) : new import_node_https.default.Agent({ keepAlive: true })
   };
-  const fresh = outboundProxy ? new TunnelAgent(outboundProxy, false) : null;
+  const fresh = wayToApp ? new TunnelAgent(wayToApp, false) : null;
   const sockets = /* @__PURE__ */ new Set();
   const counts = /* @__PURE__ */ new Map();
   const waits = [];
@@ -7995,7 +8030,10 @@ async function startBreakingProxy({
       s2.on("close", () => sockets.delete(s2));
     }
   };
-  const reach = (host, port) => outboundProxy ? tunnel(outboundProxy, host, port) : dial(host, port);
+  const reach = (host, port) => {
+    const by = wayTo(host, port);
+    return by ? tunnel(by, host, port) : dial(host, port);
+  };
   const join = (client, opening, opened) => {
     track(client);
     opening.then(
@@ -8165,7 +8203,7 @@ async function tailOf(log) {
 var overConfig = (proxy, outputDir, reporter) => `
 const behind = (use) => {
   const { proxy, ...launchOptions } = use?.launchOptions ?? {};
-  return { ...use, launchOptions, proxy: { server: ${JSON.stringify(proxy)} }, ignoreHTTPSErrors: true, trace: "on", screenshot: "off", video: "off" };
+  return { ...use, ...(use?.launchOptions && { launchOptions }), proxy: { server: ${JSON.stringify(proxy)} }, ignoreHTTPSErrors: true, trace: "on", screenshot: "off", video: "off" };
 };
 const once = { outputDir: ${JSON.stringify(outputDir)}, retries: 0, repeatEach: 1 };
 withEvidence.use = behind(config.use);
@@ -8405,8 +8443,9 @@ function createCampaignTools(env, deps) {
         allowedHosts: app.allowedHosts,
         shared: app.shared,
         notWrites: app.notWrites.map((source) => new RegExp(source)),
-        // An app this machine runs itself is never reached through a proxy.
-        outboundProxy: app.shared ? process.env.HTTPS_PROXY ?? null : null,
+        outboundProxy: process.env.HTTPS_PROXY ?? process.env.https_proxy ?? null,
+        // This machine's own addresses are never behind that proxy.
+        noProxy: `localhost,127.0.0.0/8,::1,${process.env.NO_PROXY ?? process.env.no_proxy ?? ""}`,
         answerWithinMs: app.answerWithinMs
       });
       try {
@@ -8598,7 +8637,7 @@ var specs = [
 var import_node_child_process12 = require("node:child_process");
 var import_node_fs12 = require("node:fs");
 var import_promises22 = require("node:fs/promises");
-var import_node_net2 = require("node:net");
+var import_node_net3 = require("node:net");
 var import_node_os11 = require("node:os");
 var import_node_path28 = __toESM(require("node:path"));
 var DEFAULT_DEVICE_LIMITS = {
@@ -9150,7 +9189,7 @@ function resolveAppiumBinary(from, pathEnv = process.env.PATH ?? "") {
 }
 function freePort() {
   return new Promise((resolve, reject) => {
-    const server = (0, import_node_net2.createServer)();
+    const server = (0, import_node_net3.createServer)();
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();

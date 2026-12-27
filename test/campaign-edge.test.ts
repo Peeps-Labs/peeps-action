@@ -13,7 +13,7 @@ import { EDGE_HASH } from "../src/campaign/edge-hash";
 const dir = path.resolve(__dirname, "../src/campaign/edge");
 
 test("the copy is the one EDGE_HASH names", () => {
-  assert.deepEqual(sharedFiles(dir), ["breaking-proxy.ts", "edge-break.ts", "exchange.ts", "request-rules.ts", "root-hash.ts", "wire.ts", "words.ts"]);
+  assert.deepEqual(sharedFiles(dir), ["breaking-proxy.ts", "edge-break.ts", "exchange.ts", "no-proxy.ts", "request-rules.ts", "root-hash.ts", "wire.ts", "words.ts"]);
   assert.equal(rootHash(dir), EDGE_HASH);
 });
 

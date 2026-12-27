@@ -40,6 +40,7 @@ import {
   type Exchange,
 } from "./exchange";
 import type { EdgeBreak, Occurrence } from "./edge-break";
+import { goesDirect } from "./no-proxy";
 
 /** Built files a page loads: their names say what they hold, not what they do. */
 const ASSET = /\.(m?js|css|map|svg|png|jpe?g|gif|webp|ico|woff2?)$/i;
@@ -156,7 +157,12 @@ function tunnel(proxy: string, host: string, port: number) {
 
 /** The app's own https on an open connection, its certificate checked. */
 const secured = (socket: net.Socket, host: string, opened?: () => void) =>
-  connectTls({ socket, ...(!net.isIP(host) && { servername: host }) }, opened);
+  // An address can't be a server name, and without either the certificate would
+  // be held against the outbound proxy's own name.
+  connectTls(
+    { socket, host, ...(!net.isIP(host) && { servername: host }) },
+    opened,
+  );
 
 const dial = (host: string, port: number) =>
   new Promise<net.Socket>((ok, no) => {
@@ -258,6 +264,7 @@ export async function startBreakingProxy({
   shared,
   notWrites = [],
   outboundProxy = null,
+  noProxy,
   answerWithinMs = ANSWER_WITHIN_MS,
 }: {
   appOrigin: string;
@@ -273,6 +280,8 @@ export async function startBreakingProxy({
   notWrites?: readonly RegExp[];
   /** The proxy this machine reaches https through, as in `HTTPS_PROXY`. */
   outboundProxy?: string | null;
+  /** The hosts it reaches without that proxy, as in `NO_PROXY`. */
+  noProxy?: string | null;
   /** How long an answer may take; a read through that proxy is then asked for
    *  again. */
   answerWithinMs?: number;
@@ -280,14 +289,17 @@ export async function startBreakingProxy({
   const exchanges: Exchange[] = [];
   const app = new URL(appOrigin);
   const secure = app.protocol === "https:";
+  const wayTo = (host: string, port: number) =>
+    goesDirect(host, port, noProxy) ? null : outboundProxy;
+  const wayToApp = wayTo(app.hostname, portOf(app));
   const agents = {
     "http:": new http.Agent({ keepAlive: true }),
-    "https:": outboundProxy
-      ? new TunnelAgent(outboundProxy)
+    "https:": wayToApp
+      ? new TunnelAgent(wayToApp)
       : new https.Agent({ keepAlive: true }),
   };
   /** A new connection each time, for what must not meet one that has died. */
-  const fresh = outboundProxy ? new TunnelAgent(outboundProxy, false) : null;
+  const fresh = wayToApp ? new TunnelAgent(wayToApp, false) : null;
   const sockets = new Set<Duplex>();
   const counts = new Map<string, number>();
   const waits: Omit<Wait, "over">[] = [];
@@ -584,8 +596,10 @@ export async function startBreakingProxy({
       s.on("close", () => sockets.delete(s));
     }
   };
-  const reach = (host: string, port: number) =>
-    outboundProxy ? tunnel(outboundProxy, host, port) : dial(host, port);
+  const reach = (host: string, port: number) => {
+    const by = wayTo(host, port);
+    return by ? tunnel(by, host, port) : dial(host, port);
+  };
   /** Ties a client to a connection still being opened for it. */
   const join = (
     client: Duplex,
