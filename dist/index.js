@@ -6326,12 +6326,20 @@ async function maskedCopy(dir, shared = [], budgetMs = MASK_BUDGET_MS) {
   const spec = import_node_path23.default.join(scratch, "secrets.json");
   const masked = import_node_path23.default.join(scratch, "files");
   let code = null;
+  let child;
+  process.once("exit", () => {
+    child?.kill("SIGKILL");
+    try {
+      (0, import_node_fs11.rmSync)(scratch, { recursive: true, force: true });
+    } catch {
+    }
+  });
   try {
     await (0, import_promises15.mkdir)(scratch, { mode: 448 });
     await (0, import_promises15.writeFile)(spec, JSON.stringify({ headers: [], baseUrls: [], secrets }), { mode: 384 });
     code = await new Promise((resolve) => {
       const env = { ...process.env, NODE_OPTIONS: "" };
-      const child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env, timeout: budgetMs, killSignal: "SIGKILL" });
+      child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env, timeout: budgetMs, killSignal: "SIGKILL" });
       child.on("error", () => resolve(null));
       child.on("close", resolve);
     });

@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -156,7 +156,7 @@ async function customerRun(suite: string, env: NodeJS.ProcessEnv, attachConfig?:
 }
 
 /** attach-start, the customer's step, attach-finish: the three steps of an attached job. */
-async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreachable", extra: NodeJS.ProcessEnv = {}) {
+async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreachable", extra: NodeJS.ProcessEnv = {}, finishAction = action) {
   const f = await fixture(t);
   const peeps = behaviour === "unreachable" ? { url: "http://127.0.0.1:9", requests: [], network: { dropped: 0, back: false } } : await fakePeeps(t, behaviour);
   const env = jobEnv(f.root, peeps.url, { PEEPS_ATTACH_DEADLINE_MS: "20000", ...extra });
@@ -168,7 +168,7 @@ async function attachedJob(t: TestContext, behaviour: PeepsBehaviour | "unreacha
   const stepEnv = { ...env, ...vars };
   const attached = await customerRun(f.suite, stepEnv, vars.PEEPS_ATTACH_CONFIG);
   peeps.network.back = true;
-  const finish = await spawnNode([action], f.root, { ...stepEnv, INPUT_MODE: "attach-finish" });
+  const finish = await spawnNode([finishAction], f.root, { ...stepEnv, INPUT_MODE: "attach-finish" });
   return { f, peeps, baseline, start, vars, attached, finish };
 }
 
@@ -231,6 +231,21 @@ test("the report Peeps gets has the job's password masked, and theirs is as Play
   assert.match(sent, /refund fails/);
   assert.match(sent, /Expected: .{0,40}••••••••/);
   for (const upload of uploads) assert.ok(!upload.bytes.includes(password), `${upload.artifact} holds the password`);
+  assert.deepEqual((await readdir(job.f.root, { recursive: true })).filter((name) => name.includes("peeps-masked-")), [], "the copy is gone from the runner");
+});
+
+test("a masker that can't start uploads no report, and the customer's job is as without Peeps", async (t) => {
+  // The action without its vendor/ folder: every masking fails.
+  const broken = await mkdtemp(path.join(tmpdir(), "peeps-no-masker-"));
+  t.after(() => rm(broken, { recursive: true, force: true }));
+  await cp(path.dirname(action), path.join(broken, "dist"), { recursive: true });
+
+  const job = await attachedJob(t, "ok", { E2E_USER_PASSWORD: "made-up-pass" }, path.join(broken, "dist", "index.js"));
+  assertUnchanged(job);
+  assert.match(job.finish.output, /::warning::Peeps could not mask/);
+  assert.deepEqual(job.peeps.requests.filter((v) => v.pathname.endsWith("/artifacts")), []);
+  const complete = job.peeps.requests.find((v) => v.pathname === "/api/v1/ci/batches/batch/complete");
+  assert.deepEqual(JSON.parse(complete!.bytes.toString()), { reportUploaded: false });
 });
 
 for (const behaviour of ["unreachable", "error", "hang"] as const) {

@@ -10,9 +10,9 @@
  * `vendor/README.md`. It runs as its own process, so files too large for it
  * can't take the job down.
  */
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -51,7 +51,8 @@ export function jobSecrets(env: NodeJS.ProcessEnv, shared: ReadonlyArray<string>
  * The folder to upload `dir` from: itself when the job has no secret,
  * else a masked copy. When masking fails, the copy holds only what was masked,
  * so a file can be missing from what Peeps gets but never unmasked. Like the
- * upload, it never fails the job.
+ * upload, it never fails the job. The copy is removed when the action ends,
+ * its own deadline included: a runner can be kept between jobs.
  */
 export async function maskedCopy(dir: string, shared: ReadonlyArray<string> = [], budgetMs = MASK_BUDGET_MS): Promise<string> {
   const secrets = jobSecrets(process.env, shared);
@@ -60,13 +61,22 @@ export async function maskedCopy(dir: string, shared: ReadonlyArray<string> = []
   const spec = path.join(scratch, "secrets.json");
   const masked = path.join(scratch, "files");
   let code: number | null = null;
+  let child: ChildProcess | undefined;
+  process.once("exit", () => {
+    child?.kill("SIGKILL");
+    try {
+      rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      // Best effort: a folder that can't be removed fails nothing.
+    }
+  });
   try {
     await mkdir(scratch, { mode: 0o700 });
     await writeFile(spec, JSON.stringify({ headers: [], baseUrls: [], secrets }), { mode: 0o600 });
     code = await new Promise<number | null>((resolve) => {
       // The job's NODE_OPTIONS are for its tests: a loader there could break this.
       const env = { ...process.env, NODE_OPTIONS: "" };
-      const child = spawn(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env, timeout: budgetMs, killSignal: "SIGKILL" });
+      child = spawn(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env, timeout: budgetMs, killSignal: "SIGKILL" });
       child.on("error", () => resolve(null));
       child.on("close", resolve);
     });

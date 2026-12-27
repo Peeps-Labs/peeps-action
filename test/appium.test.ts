@@ -999,6 +999,39 @@ test("a run writes a wrapper beside the config, uploads what the workers staged,
   }
 });
 
+test("a masker that can't start uploads no file, and the job ends as its tests did", async () => {
+  const peeps = await fakePeeps();
+  const { execPath, exitCode } = process;
+  process.env.PEEPS_API_KEY = "test-key";
+  process.env.APP_PASSWORD = "Xk9!made-up"; // a made-up password
+  try {
+    const { root, suite } = workspace();
+    const env = envFor(root, { "INPUT_WORKING-DIRECTORY": "mobile", PEEPS_API_URL: peeps.url });
+    process.exitCode = 0;
+    await executeAppiumAndReport(env, new PeepsClient(env), {
+      configPath: path.join(suite, "wdio.conf.ts"),
+      runs: [run("r-1", "mobile/test/specs/login.spec.ts", "Login › signs in")],
+      batches: [{ batchId: "b-1", batchNumber: 1 }],
+      selection: { specs: [path.join(suite, "test", "specs", "login.spec.ts")], grep: "signs in" },
+      runner: async (_wrapper, extra) => {
+        const upload = path.join(extra.PEEPS_ARTIFACTS_DIR!, "upload");
+        mkdirSync(upload);
+        writeFileSync(path.join(upload, "r-1-evidence-page-source.xml.dat"), '<EditText text="Xk9!made-up"/>');
+        process.execPath = "/no/such/node"; // what the masker is started with
+        return 0;
+      },
+    });
+    assert.ok(!process.exitCode, "a passing suite passes");
+    assert.deepEqual(peeps.received.artifacts, []);
+    assert.deepEqual(peeps.received.completed, [{ batchId: "b-1", body: { reportUploaded: false } }]);
+  } finally {
+    delete process.env.APP_PASSWORD;
+    process.execPath = execPath;
+    process.exitCode = exitCode;
+    peeps.close();
+  }
+});
+
 test("a WebdriverIO that cannot start still closes its batches and fails the job", async () => {
   const peeps = await fakePeeps();
   process.env.PEEPS_API_KEY = "test-key";
