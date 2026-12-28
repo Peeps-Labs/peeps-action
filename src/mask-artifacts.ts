@@ -25,6 +25,9 @@ const MASKER = path.join(__dirname, "..", "vendor", "artifact-scrubber.mjs");
 /** Inside attach-finish's own deadline, with time left to upload. */
 const MASK_BUDGET_MS = 5 * 60_000;
 
+/** For a masker out of time to write down which files it did not get to. */
+const STOP_GRACE_MS = 5_000;
+
 /** An environment variable named like a credential: the pytest plugin's rule. */
 const SECRET_NAME = /TOKEN|SECRET|PASSW(OR)?D|API_?KEY|PRIVATE|CREDENTIAL|COOKIE|SESSION|_KEY$|^KEY$/i;
 
@@ -71,7 +74,10 @@ export async function maskInto(
       child = spawn(process.execPath, [MASKER, spec, dir, to], { stdio: "ignore", env });
       // Not spawn's own `timeout`: when the masker can't start, Node leaves that
       // timer running, and the action would wait it out before it ends.
-      deadline = setTimeout(kill, budgetMs);
+      deadline = setTimeout(() => {
+        child?.kill("SIGTERM");
+        deadline = setTimeout(kill, STOP_GRACE_MS);
+      }, budgetMs);
       child.on("error", () => resolve(null));
       child.on("close", resolve);
     });

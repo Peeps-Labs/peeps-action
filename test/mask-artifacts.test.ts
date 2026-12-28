@@ -52,6 +52,21 @@ test("the copy to upload holds no secret, and the report itself is untouched", a
   assert.deepEqual(left, []);
 });
 
+test("a recorded response too complex to check is left out alone, and the rest of its file is kept", async (t) => {
+  const { dir } = await report(t);
+  const token = "Zx9-made-up-Token_42";
+  const complex = `%${"25".repeat(8)}5A${token.slice(1)}`;
+  const har = (...texts: string[]) => JSON.stringify({ log: { entries: texts.map((text) => ({ response: { status: 200, content: { text } } })) } });
+  await writeFile(path.join(dir, "data", "requests.har"), har(`token ${token}`, complex, "an ordinary page"));
+
+  const masked = await maskedCopy(dir, [token]);
+
+  assert.equal(
+    await readFile(path.join(masked, "data", "requests.har"), "utf8"),
+    har("token ••••••••", "Left out by Peeps: this could not be checked for secret values.", "an ordinary page"),
+  );
+});
+
 test("a job with no secret uploads its own report", async (t) => {
   const { dir } = await report(t);
   // This machine's own credentials too, for the length of the test.
@@ -74,6 +89,32 @@ test("masking that runs out of time says so and leaves nothing unmasked to uploa
   for (const file of files.filter((name) => name.endsWith(".md") || name.endsWith(".json"))) {
     assert.doesNotMatch(await readFile(path.join(masked, file), "utf8"), new RegExp(PASSWORD));
   }
+});
+
+/** A masker of our own in place of the real one: a shell script, given the same arguments. */
+async function standIn(t: TestContext, root: string, script: string) {
+  const { execPath } = process;
+  const file = path.join(root, "masker.sh");
+  await writeFile(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  process.execPath = file;
+  t.after(() => { process.execPath = execPath; });
+  t.mock.method(console, "log", () => {});
+}
+
+test("a masker out of time can still say which files it did not get to", async (t) => {
+  const { root, dir } = await report(t);
+  await standIn(t, root, `mkdir -p "$4"; trap 'echo late > "$4/left-out"; exit 1' TERM; while :; do sleep 0.1; done`);
+  const masked = await maskedCopy(dir, [], 2_000);
+  assert.equal(await readFile(path.join(masked, "left-out"), "utf8"), "late\n");
+});
+
+test("a masker that does not stop when asked is killed", async (t) => {
+  const { root, dir } = await report(t);
+  // Ends by itself in the end, so that one never killed fails the test instead of hanging it.
+  await standIn(t, root, `trap '' TERM; i=0; while [ $i -lt 150 ]; do sleep 0.1; i=$((i + 1)); done`);
+  const startedAt = Date.now();
+  await maskedCopy(dir, [], 500);
+  assert.ok(Date.now() - startedAt < 12_000);
 });
 
 test("a masker that can't start keeps nothing waiting", async (t) => {
