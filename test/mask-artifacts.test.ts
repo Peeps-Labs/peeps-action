@@ -110,10 +110,11 @@ test("a masker out of time can still say which files it did not get to", async (
 
 test("a masker that does not stop when asked is killed", async (t) => {
   const { root, dir } = await report(t);
-  await standIn(t, root, `trap '' TERM; while :; do sleep 0.1; done`);
+  // Ends by itself in the end, so that one never killed fails the test instead of hanging it.
+  await standIn(t, root, `trap '' TERM; i=0; while [ $i -lt 150 ]; do sleep 0.1; i=$((i + 1)); done`);
   const startedAt = Date.now();
   await maskedCopy(dir, [], 500);
-  assert.ok(Date.now() - startedAt < 20_000);
+  assert.ok(Date.now() - startedAt < 12_000);
 });
 
 test("a masker that can't start keeps nothing waiting", async (t) => {
