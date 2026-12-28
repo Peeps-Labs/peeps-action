@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { campaignRunCall, campaignSignInsCall, MAX_RUN_MS } from "../src/campaign/call";
 import type { CampaignRunAnswer, CampaignRunCall } from "../src/campaign/edge/wire";
 import { ANSWER_MAX_BYTES, fitted } from "../src/campaign/tools";
-import { cookieHeader, parseStorageState, secretsOf, type StorageState } from "../src/campaign/sign-ins";
+import { cookieHeader, parseStorageState, rolesOf, secretsOf, type StorageState } from "../src/campaign/sign-ins";
 
 const app = { origin: "https://staging.example.com", allowedHosts: ["cdn.example.com", "10.0.0.7:8080"], shared: { neverDo: ["retry a run"] }, notWrites: ["\\.preview$"], answerWithinMs: 5000 };
 const call: CampaignRunCall = { runId: "run-1", files: ["e2e/a.spec.ts"], app, edge: null, overlay: null, timeoutMs: 60_000 };
@@ -118,6 +118,17 @@ test("the cookie header holds what a browser sends the app's pages, and nothing 
   assert.deepEqual(names("https://staging.example.com"), ["host", "wide", "secure", "lasting", "session"]);
   assert.deepEqual(names("http://staging.example.com"), ["host", "wide", "lasting", "session"]);
   assert.equal(cookieHeader(made, "https://other.example.org"), "");
+});
+
+test("a request was sent as every role all of whose cookies it holds, and nobody else", () => {
+  const signIns = [
+    { role: "owner", cookies: "session=o; org=1" },
+    { role: "admin", cookies: "session=o" },
+    { role: "guest", cookies: "session=g; org=1" },
+    { role: "nobody", cookies: "" },
+  ];
+  assert.deepEqual(rolesOf("theme=dark; session=o;org=1", signIns), ["owner", "admin"]);
+  assert.deepEqual(rolesOf("session=o2; org=1", signIns), []);
 });
 
 test("only Playwright's own shape is a sign-in", () => {

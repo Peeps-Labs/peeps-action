@@ -13,12 +13,13 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { RunnerEnv } from "../env";
 import { jsonBytes } from "../json-fit";
+import { jobSecrets, maskInto } from "../mask-artifacts";
 import type { HookPlan } from "../pytest-run-tool";
 import { commitPaths, MASKED_WRITE, REDACTED, ToolError, type ToolHandler, type ToolSpec } from "../tools";
 import { campaignRunCall, campaignSignInsCall } from "./call";
@@ -28,11 +29,14 @@ import type { Exchange } from "./edge/exchange";
 import type { CampaignRunAnswer, CampaignRunCall, CampaignSignInsAnswer, RecordedAt } from "./edge/wire";
 import { runPlaywright } from "./playwright";
 import { runToTheEnd, tailOf } from "./processes";
-import { cookieHeader, parseStorageState, secretsOf, SIGN_IN_HOOK, type StorageState } from "./sign-ins";
+import { cookieHeader, decoded, parseStorageState, rolesOf, secretsOf, SIGN_IN_HOOK, SIGNED_IN_AS, type StorageState } from "./sign-ins";
 
 /** Under the 256 KB Peeps takes in an answer, with room for what goes round it. */
 export const ANSWER_MAX_BYTES = 240 * 1024;
 const REPORT_MAX_BYTES = 100 * 1024 * 1024;
+/** Together with the run these end before Peeps stops waiting: it adds 5 minutes for them. */
+const MASK_MS = 60_000;
+const PACK_MS = 60_000;
 const UPLOAD_MS = 2 * 60_000;
 const SIGN_IN_MS = 5 * 60_000;
 const MAX_STATE_BYTES = 1024 * 1024;
@@ -43,6 +47,8 @@ export interface CampaignDeps {
   /** Masks the repository's own text, such as a test's title. */
   redactSource: (text: string) => string;
   addSecrets: (values: string[]) => void;
+  /** Every value to mask that has no name to tell it by: what Peeps sent and the sign-ins hold. */
+  secrets: () => string[];
   hookAt: (hook: string, scratchDir: string) => Promise<HookPlan>;
   /** The session's environment, as `run_tests` gives it to a test. */
   testEnv: () => Record<string, string>;
@@ -62,6 +68,8 @@ export interface CampaignTools {
 export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): CampaignTools {
   const stopping = new AbortController();
   const running = new Set<Promise<unknown>>();
+  /** What the sign-ins hold that could let someone in. Nobody said that it does. */
+  const signedInWith = new Set<string>();
   let home: Promise<string> | null = null;
   /** Made when it is first needed, for this user only (0700). */
   const privateFolder = () =>
@@ -107,8 +115,53 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
     };
   }
 
-  /** The report as one archive, sent to the address Peeps gave. Null, with a line in the log, when it can't be. */
-  async function sendReport(dir: string, address: string): Promise<CampaignRunAnswer["report"]> {
+  /** The secrets that came with the job, not with a sign-in. */
+  const jobsOwn = () => jobSecrets(process.env, deps.secrets().filter((value) => !signedInWith.has(value)));
+
+  /**
+   * What to mask in a run's report. Pages keep addresses beside a sign-in, such
+   * as the one to go back to. One the run asked for, or the start of one, lets
+   * nobody in, and masked it would take the app's own address out of the report.
+   */
+  function secretsIn(exchanges: Exchange[], origin: string): string[] {
+    const asked = [...new Set(exchanges.map(({ url }) => decoded(url.split("?")[0]!)))];
+    const isAddress = (value: string) => new URL(origin).host === value || asked.some((address) => address.startsWith(value) || address.startsWith(origin + value));
+    return [...jobsOwn(), ...[...signedInWith].filter((value) => !isAddress(decoded(value)))];
+  }
+
+  /**
+   * Says in a masked copy of what a run recorded what Peeps needs to know of each
+   * request: the roles whose sign-in it was sent with, and its path, where an id
+   * a page also keeps was masked.
+   */
+  async function nameRequests(copy: string, exchanges: Exchange[], origin: string): Promise<void> {
+    const files = await readdir(path.dirname(await stateOf("any"))).catch(() => []);
+    const signIns = await Promise.all(
+      files.map(async (file) => {
+        const role = path.basename(file, ".json");
+        return { role, cookies: cookieHeader(JSON.parse(await readFile(await stateOf(role), "utf8")) as StorageState, origin) };
+      }),
+    );
+    const masked = JSON.parse(await readFile(copy, "utf8")) as Exchange[];
+    // The masker leaves a shorter one in a path, where it is a word like any other.
+    const own = jobsOwn().filter((secret) => secret.length >= 8);
+    masked.forEach((copied, i) => {
+      const { url, requestHeaders: { cookie } } = exchanges[i]!;
+      const [address, ...query] = copied.url.split("?");
+      const asked = url.split("?")[0]!;
+      if (asked !== address && !own.some((secret) => decoded(asked).includes(secret))) copied.url = [asked, ...query].join("?");
+      if (cookie) copied.requestHeaders.cookie = [copied.requestHeaders.cookie, ...rolesOf(cookie, signIns).map((role) => `${SIGNED_IN_AS}=${role}`)].join("; ");
+    });
+    await rm(copy);
+    await keep(copy, JSON.stringify(masked));
+  }
+
+  /**
+   * The report as one archive with the job's secrets masked, sent to the address
+   * Peeps gave. Null, with a line in the log, when it can't be. What the run
+   * recorded stays as it was, since a later run may be answered with it.
+   */
+  async function sendReport(dir: string, address: string, origin: string): Promise<CampaignRunAnswer["report"]> {
     const notSent = (why: string) => {
       // The address is a credential: neither it nor an error that may say it is printed.
       console.log(`[peeps] the campaign run's report was not sent: ${why}`);
@@ -122,8 +175,25 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
       .map((file) => path.join("test-results", file));
     const archive = path.join(dir, "report.tar.gz");
     const names = [...(report === null ? [] : ["report.json"]), "exchanges.json", "waits.json", ...traces];
+    const exchanges = JSON.parse(await readFile(path.join(dir, "exchanges.json"), "utf8")) as Exchange[];
+    const secrets = secretsIn(exchanges, origin);
+    const masked = secrets.length === 0 ? dir : path.join(dir, "masked");
+    if (masked !== dir) {
+      const whole = path.join(dir, "whole");
+      try {
+        for (const name of names) {
+          await mkdir(path.dirname(path.join(whole, name)), { recursive: true, mode: 0o700 });
+          await link(path.join(dir, name), path.join(whole, name));
+        }
+        const done = await maskInto({ dir: whole, to: masked, spec: path.join(dir, "secrets.json"), secrets }, { budgetMs: MASK_MS, signal: stopping.signal });
+        if (!done) return notSent("its secrets could not be masked");
+        await nameRequests(path.join(masked, "exchanges.json"), exchanges, origin);
+      } catch {
+        return notSent("what it recorded could not be masked");
+      }
+    }
     try {
-      await promisify(execFile)("tar", ["-czf", archive, "-C", dir, "--", ...names], { timeout: UPLOAD_MS, signal: stopping.signal });
+      await promisify(execFile)("tar", ["-czf", archive, "-C", masked, "--", ...names], { timeout: PACK_MS, signal: stopping.signal });
     } catch {
       return notSent("it could not be packed");
     }
@@ -236,7 +306,7 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
         refusedHosts: seen.refusedHosts.map(deps.redact),
         refusedRequests: masked(seen.refusedRequests),
         slow: waits.filter(({ from, to }) => to - from > app.answerWithinMs).map((wait) => ({ ...wait, what: deps.redact(wait.what) })),
-        report: call.token === undefined ? null : await sendReport(dir, call.token),
+        report: call.token === undefined ? null : await sendReport(dir, call.token, app.origin),
       });
     } finally {
       // Later runs need only what this one recorded; the traces would fill the disk.
@@ -269,7 +339,11 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
         const info = await lstat(file).catch(() => null);
         const state = info?.isFile() && info.size <= MAX_STATE_BYTES ? parseStorageState(await readFile(file, "utf8")) : null;
         // Before anything the script said is passed on, whichever role it said it about.
-        if (state) deps.addSecrets(secretsOf(state));
+        if (state) {
+          const values = secretsOf(state);
+          for (const value of values) signedInWith.add(value);
+          deps.addSecrets(values);
+        }
         made.push({ role, state: state && JSON.stringify(state), why: info ? `it wrote no Playwright storageState for this role, or one over ${MAX_STATE_BYTES / 1024} KB` : "it wrote no file for this role" });
       }
       const ending = ended === "out of time" ? `it did not finish in ${SIGN_IN_MS / 60_000} minutes` : `it ended with ${code ?? "no exit code"}`;

@@ -68,15 +68,16 @@ function textsIn(value: unknown): string[] {
  */
 const mayLetIn = (min: number) => (text: string) => text.length >= min && !/\s/.test(text) && !/^[^@]+@[^@]+$/.test(text);
 
+export function decoded(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** What must be masked from now on: whatever in a cookie or the pages' storage could be a token. */
 export function secretsOf(state: StorageState): string[] {
-  const decoded = (value: string) => {
-    try {
-      return decodeURIComponent(value);
-    } catch {
-      return value;
-    }
-  };
   const cookies = state.cookies.flatMap(({ value }) => [value, ...textsIn(decoded(value))]).filter(mayLetIn(8));
   const stored = state.origins.flatMap(({ origin: _name, localStorage, ...rest }) => [
     ...localStorage.flatMap(({ value }) => textsIn(value)),
@@ -104,4 +105,13 @@ export function cookieHeader(state: StorageState, origin: string, now = Date.now
     )
     .map((c) => `${c.name}=${c.value}`)
     .join("; ");
+}
+
+/** How a report says which roles sent a request, among its cookies. Peeps reads it under this name. */
+export const SIGNED_IN_AS = "peeps-signed-in-as";
+
+/** The roles all of whose cookies a request's `Cookie` header holds. */
+export function rolesOf(header: string, signIns: { role: string; cookies: string }[]): string[] {
+  const sent = header.split(/;\s*/);
+  return signIns.filter(({ cookies }) => cookies !== "" && cookies.split("; ").every((cookie) => sent.includes(cookie))).map(({ role }) => role);
 }
