@@ -112,7 +112,7 @@ async function fakePeeps(t: TestContext, behaviour: PeepsBehaviour) {
 function jobEnv(root: string, peepsUrl: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
-    if (/^(?:GITHUB_|GITLAB_|CI_|ACTIONS_|INPUT_|PEEPS_|PLAYWRIGHT_)/.test(name) && name !== "PLAYWRIGHT_BROWSERS_PATH") delete env[name];
+    if (/^(?:GITHUB_|GITLAB_|CI_|ACTIONS_|INPUT_|PEEPS_|PLAYWRIGHT_|FC_)/.test(name) && name !== "PLAYWRIGHT_BROWSERS_PATH") delete env[name];
   }
   return {
     ...env,
@@ -191,6 +191,7 @@ test("an attached run reports to Peeps beside the customer's own reporters, and 
   const job = await attachedJob(t, "ok");
   assertUnchanged(job);
   assert.equal(path.dirname(job.vars.PEEPS_ATTACH_CONFIG!), await realpath(job.f.suite), "the wrapper sits beside their config");
+  assert.equal(job.vars.FC_FONTATIONS, "1", "their step's Chromium gets its startup variable preset (src/chromium-env.ts)");
 
   const batch = job.peeps.requests.find((v) => v.pathname === "/api/v1/ci/batches");
   const body = JSON.parse(batch!.bytes.toString()) as { sha: string; tests: unknown[]; files: Array<{ path: string; blobSha: string }> };
@@ -212,6 +213,16 @@ test("an attached run reports to Peeps beside the customer's own reporters, and 
 
   assert.ok(!(await readdir(job.f.suite)).some((v) => v.startsWith(".peeps-attach-")), "attach-finish removes the wrapper");
   assert.equal(await readFile(path.join(job.f.suite, "playwright.config.ts"), "utf8"), job.f.config);
+});
+
+test("attach-start leaves a job's own value of Chromium's startup variable alone", async (t) => {
+  const f = await fixture(t);
+  const env = jobEnv(f.root, "http://127.0.0.1:9", { FC_FONTATIONS: "0", INPUT_MODE: "attach-start", "INPUT_WORKING-DIRECTORY": "suite" });
+  const start = await spawnNode([action], f.root, env);
+  assert.equal(start.code, 0, start.output);
+  const vars = await exported(f.root);
+  assert.ok(vars.PEEPS_ATTACH_CONFIG, start.output);
+  assert.equal(vars.FC_FONTATIONS, undefined);
 });
 
 test("the report Peeps gets has the job's password masked, and theirs is as Playwright wrote it", async (t) => {
