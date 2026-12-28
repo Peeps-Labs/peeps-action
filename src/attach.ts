@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { configLocation, isModule } from "./capture-config";
+import { CHROMIUM_ENV_VAR } from "./chromium-env";
 import { Closing } from "./closing";
 import { describeError, UNDELIVERED_DIR } from "./delivery";
 import type { RunnerEnv } from "./env";
@@ -108,6 +109,9 @@ export async function runAttachStart(env: RunnerEnv): Promise<void> {
     PEEPS_ATTACH_CONFIG: configPath,
     PEEPS_ATTACH_DIR: stateDir,
     PEEPS_API_URL: env.peepsUrl,
+    // Their step starts the browser, so it needs main.ts's preset too. Any other value is
+    // the job's own, which that step already has.
+    ...(process.env[CHROMIUM_ENV_VAR] === "1" ? { [CHROMIUM_ENV_VAR]: "1" } : {}),
   });
   console.log(`[peeps] attach: the run reports to Peeps when Playwright is given --config ${configPath}`);
 }

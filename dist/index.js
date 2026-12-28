@@ -972,7 +972,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path8 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.21.2";
+var ACTION_VERSION = "1.21.3";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -9630,6 +9630,14 @@ var import_promises25 = require("node:fs/promises");
 var import_node_os13 = require("node:os");
 var import_node_path30 = __toESM(require("node:path"));
 var import_node_url4 = require("node:url");
+
+// src/chromium-env.ts
+var CHROMIUM_ENV_VAR = "FC_FONTATIONS";
+function presetChromiumEnv(env) {
+  env[CHROMIUM_ENV_VAR] ??= "1";
+}
+
+// src/attach.ts
 var ATTACH_STATE_FILE = "state.json";
 var CONFIG_RECORD = "config-path";
 async function exportVariables(vars) {
@@ -9690,7 +9698,10 @@ async function runAttachStart(env) {
   await exportVariables({
     PEEPS_ATTACH_CONFIG: configPath,
     PEEPS_ATTACH_DIR: stateDir,
-    PEEPS_API_URL: env.peepsUrl
+    PEEPS_API_URL: env.peepsUrl,
+    // Their step starts the browser, so it needs main.ts's preset too. Any other value is
+    // the job's own, which that step already has.
+    ...process.env[CHROMIUM_ENV_VAR] === "1" ? { [CHROMIUM_ENV_VAR]: "1" } : {}
   });
   console.log(`[peeps] attach: the run reports to Peeps when Playwright is given --config ${configPath}`);
 }
@@ -10064,6 +10075,7 @@ function onDefaultBranch(env) {
 async function main() {
   const githubToken = takeGithubToken(process.env);
   const matrixLeg = takeMatrixLeg(process.env);
+  presetChromiumEnv(process.env);
   const requested = resolveMode(process.env).trim();
   const attach = (process.env["INPUT_MODE"] ?? process.env.PEEPS_MODE ?? "").trim();
   if (attach === "attach-start" || attach === "attach-finish") {

@@ -872,6 +872,15 @@ Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
 
+## 1.21.3
+
+- The Chromium of Playwright 1.57 to 1.60 no longer crashes at random as it
+  starts on Linux (`browserType.launch: Target page, context or browser has been
+  closed`). Playwright 1.61 and later don't have this crash. The action sets
+  `FC_FONTATIONS=1`, a value that Chromium sets for itself, before your tests
+  start; `attach-start` exports it for the job's later steps. A value your job
+  already sets is kept.
+
 ## 1.21.2
 
 - When a job has a secret, one response or text that can't be checked for it no

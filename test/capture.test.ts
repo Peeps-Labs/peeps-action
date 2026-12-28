@@ -30,7 +30,11 @@ export default defineConfig({
   use: { viewport: { width: 640, height: 360 }, deviceScaleFactor: 2, ${use} }
 });\n`;
   await writeFile(path.join(suite, "playwright.config.ts"), config);
-  await writeFile(path.join(suite, "setup.ts"), 'export default () => { process.env.PEEPS_CAPTURE_SETUP = "ready"; };\n');
+  await writeFile(path.join(suite, "setup.ts"), `import { writeFileSync } from "node:fs";
+export default () => {
+  process.env.PEEPS_CAPTURE_SETUP = "ready";
+  writeFileSync(${JSON.stringify(path.join(root, "chromium-env"))}, process.env.FC_FONTATIONS ?? "unset");
+};\n`);
   await writeFile(path.join(suite, "specs/capture.spec.ts"), `
 import { test, expect } from "@playwright/test";
 test("ambiguous Continue fails", async ({ page }) => {
@@ -71,7 +75,7 @@ async function runAction(root: string, url: string, extra: NodeJS.ProcessEnv = {
   const env = { ...process.env };
   // Fake CI/auth only. No job credentials from this machine reach the child.
   for (const name of Object.keys(env)) {
-    if (/^(?:GITHUB_|GITLAB_|CI_|ACTIONS_|INPUT_|PEEPS_)/.test(name)) delete env[name];
+    if (/^(?:GITHUB_|GITLAB_|CI_|ACTIONS_|INPUT_|PEEPS_|FC_)/.test(name)) delete env[name];
   }
   Object.assign(env, {
     GITHUB_WORKSPACE: root, GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
@@ -115,6 +119,7 @@ for (const mode of ["report", "run"] as const) {
         PEEPS_ID_TOKEN: "fake-gitlab-id-token" } : {}),
     });
     assert.equal(result.code, 1, result.output);
+    assert.equal(await readFile(path.join(f.root, "chromium-env"), "utf8"), "1", "Chromium's startup variable is preset (src/chromium-env.ts)");
     const ended = events(peeps.requests).filter((v) => v.type === "test_end");
     assert.equal(ended.filter((v) => v.status === "failed").length, 1, result.output);
     assert.match(ended.find((v) => v.status === "failed")!.error!, /strict mode violation/);

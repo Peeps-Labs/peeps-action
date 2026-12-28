@@ -34,6 +34,7 @@ import {
   runAttachStep,
 } from "./attach";
 import { warnIfBrowsersMissing } from "./browser-check";
+import { presetChromiumEnv } from "./chromium-env";
 import { PREVIEW_URL_VAR, dispatchedPreviewUrl, headSha, previewBaseUrl, takeGithubToken } from "./preview";
 import { takeMatrixLeg } from "./three-sets";
 import {
@@ -59,6 +60,8 @@ async function main(): Promise<void> {
   const githubToken = takeGithubToken(process.env);
   // And the job's matrix leg (A13): read, then out of the environment children copy.
   const matrixLeg = takeMatrixLeg(process.env);
+  // Every process the action starts copies this environment, so any browser gets it.
+  presetChromiumEnv(process.env);
   // The attach steps sit in the customer's own workflow, around their own test step, so
   // nothing in them may fail the job: not even an environment Peeps cannot read.
   const requested = resolveMode(process.env).trim();
