@@ -52,6 +52,21 @@ test("the copy to upload holds no secret, and the report itself is untouched", a
   assert.deepEqual(left, []);
 });
 
+test("a recorded response too complex to check is left out alone, and the rest of its file is kept", async (t) => {
+  const { dir } = await report(t);
+  const token = "Zx9-made-up-Token_42";
+  const complex = `%${"25".repeat(8)}5A${token.slice(1)}`;
+  const har = (...texts: string[]) => JSON.stringify({ log: { entries: texts.map((text) => ({ response: { status: 200, content: { text } } })) } });
+  await writeFile(path.join(dir, "data", "requests.har"), har(`token ${token}`, complex, "an ordinary page"));
+
+  const masked = await maskedCopy(dir, [token]);
+
+  assert.equal(
+    await readFile(path.join(masked, "data", "requests.har"), "utf8"),
+    har("token ••••••••", "Left out by Peeps: this could not be checked for secret values.", "an ordinary page"),
+  );
+});
+
 test("a job with no secret uploads its own report", async (t) => {
   const { dir } = await report(t);
   // This machine's own credentials too, for the length of the test.
