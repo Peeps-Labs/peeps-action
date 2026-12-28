@@ -8460,11 +8460,13 @@ function createCampaignTools(env, deps) {
       allowed: await cookiesOf2(edge.allowed, app.origin)
     };
   }
-  function secretsIn(exchanges) {
+  const jobsOwn = () => jobSecrets(process.env, deps.secrets().filter((value) => !signedInWith.has(value)));
+  function secretsIn(exchanges, origin2) {
     const asked = [...new Set(exchanges.map(({ url }) => decoded2(url.split("?")[0])))];
-    return jobSecrets(process.env, deps.secrets().filter((value) => !(signedInWith.has(value) && asked.some((address) => address.includes(decoded2(value))))));
+    const isAddress = (value) => new URL(origin2).host === value || asked.some((address) => address.startsWith(value) || address.startsWith(origin2 + value));
+    return [...jobsOwn(), ...[...signedInWith].filter((value) => !isAddress(decoded2(value)))];
   }
-  async function nameRoles(copy, exchanges, origin2) {
+  async function nameRequests(copy, exchanges, origin2) {
     const files = await (0, import_promises22.readdir)(import_node_path28.default.dirname(await stateOf("any"))).catch(() => []);
     const signIns = await Promise.all(
       files.map(async (file) => {
@@ -8473,9 +8475,13 @@ function createCampaignTools(env, deps) {
       })
     );
     const masked = JSON.parse(await (0, import_promises22.readFile)(copy, "utf8"));
-    masked.forEach(({ requestHeaders }, i) => {
-      const { cookie } = exchanges[i].requestHeaders;
-      if (cookie) requestHeaders.cookie = [requestHeaders.cookie, ...rolesOf(cookie, signIns).map((role2) => `${SIGNED_IN_AS}=${role2}`)].join("; ");
+    const own = jobsOwn().filter((secret) => secret.length >= 8);
+    masked.forEach((copied, i) => {
+      const { url, requestHeaders: { cookie } } = exchanges[i];
+      const [address, ...query] = copied.url.split("?");
+      const asked = url.split("?")[0];
+      if (asked !== address && !own.some((secret) => decoded2(asked).includes(secret))) copied.url = [asked, ...query].join("?");
+      if (cookie) copied.requestHeaders.cookie = [copied.requestHeaders.cookie, ...rolesOf(cookie, signIns).map((role2) => `${SIGNED_IN_AS}=${role2}`)].join("; ");
     });
     await (0, import_promises22.rm)(copy);
     await keep(copy, JSON.stringify(masked));
@@ -8491,18 +8497,18 @@ function createCampaignTools(env, deps) {
     const archive = import_node_path28.default.join(dir, "report.tar.gz");
     const names = [...report === null ? [] : ["report.json"], "exchanges.json", "waits.json", ...traces];
     const exchanges = JSON.parse(await (0, import_promises22.readFile)(import_node_path28.default.join(dir, "exchanges.json"), "utf8"));
-    const secrets = secretsIn(exchanges);
+    const secrets = secretsIn(exchanges, origin2);
     const masked = secrets.length === 0 ? dir : import_node_path28.default.join(dir, "masked");
     if (masked !== dir) {
       const whole3 = import_node_path28.default.join(dir, "whole");
-      for (const name of names) {
-        await (0, import_promises22.mkdir)(import_node_path28.default.dirname(import_node_path28.default.join(whole3, name)), { recursive: true, mode: 448 });
-        await (0, import_promises22.link)(import_node_path28.default.join(dir, name), import_node_path28.default.join(whole3, name));
-      }
       try {
+        for (const name of names) {
+          await (0, import_promises22.mkdir)(import_node_path28.default.dirname(import_node_path28.default.join(whole3, name)), { recursive: true, mode: 448 });
+          await (0, import_promises22.link)(import_node_path28.default.join(dir, name), import_node_path28.default.join(whole3, name));
+        }
         const done = await maskInto({ dir: whole3, to: masked, spec: import_node_path28.default.join(dir, "secrets.json"), secrets }, { budgetMs: MASK_MS, signal: stopping.signal });
         if (!done) return notSent("its secrets could not be masked");
-        await nameRoles(import_node_path28.default.join(masked, "exchanges.json"), exchanges, origin2);
+        await nameRequests(import_node_path28.default.join(masked, "exchanges.json"), exchanges, origin2);
       } catch {
         return notSent("what it recorded could not be masked");
       }

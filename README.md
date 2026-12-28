@@ -602,8 +602,14 @@ in (URL and form encoded, JSON, HTML, base64). What the action looks for:
   `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE`, `CREDENTIAL`, `COOKIE` or
   `SESSION`, or ends in `_KEY`.
 
+In a coverage campaign it also looks for what the campaign's sign-ins hold: their
+cookies, and what the pages stored, from 8 and 16 characters. A request sent with
+one names its role instead (`peeps-signed-in-as`). Two things stay readable: an
+address of your app, and the path of each request, where an id a page also keeps
+often stands. A campaign's report that can't be masked is not sent at all.
+
 It can't see a secret with another name, or one your tests read from a file or
-get while they run, such as a session cookie. In attach modes, set the variable
+get while they run, such as the session cookie of a sign-in in the test. In attach modes, set the variable
 for the `attach-finish` step too (at the job level, for example), since that
 step does the masking. **Screenshots and video are not changed**, so a secret
 visible on the page is visible there. Nor does this change the error message

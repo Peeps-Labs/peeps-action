@@ -289,10 +289,10 @@ What leaves the runner, only to Peeps and only when it asks:
   they are live sessions of the accounts it signs in as, so use test accounts;
 - a report of a run, sent to a signed https address Peeps gives: Playwright's
   JSON report and traces, and every request the run sent the app with its answer.
-  The job's secrets and the values of the sign-ins are masked in it, and a request
-  sent with one names its role instead (see "Secrets in a run's files" in the
-  README). It still holds page content, and a session a test opened itself. When
-  masking fails it is not sent. 100 MB at the most.
+  The job's secrets and the values of the sign-ins are masked in it (see "Secrets
+  in a run's files" in the README). It still holds page content, a session a test
+  opened itself, and the path of each request as it was asked for, whatever a
+  sign-in also holds of it. When masking fails it is not sent. 100 MB at the most.
 
 On the runner, the sign-ins and the recorded requests are kept in a temporary
 folder only the job's user can read, and deleted when the session ends or the

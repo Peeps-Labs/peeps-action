@@ -115,19 +115,26 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
     };
   }
 
+  /** The secrets that came with the job, not with a sign-in. */
+  const jobsOwn = () => jobSecrets(process.env, deps.secrets().filter((value) => !signedInWith.has(value)));
+
   /**
-   * What to mask in a run's report. Pages keep more than a token beside a
-   * sign-in, such as the address to go back to or the organization someone last
-   * had open. What is part of an address the run asked for is no secret, and
-   * without it Peeps could not tell which request that was.
+   * What to mask in a run's report. Pages keep addresses beside a sign-in, such
+   * as the one to go back to. One the run asked for, or the start of one, lets
+   * nobody in, and masked it would take the app's own address out of the report.
    */
-  function secretsIn(exchanges: Exchange[]): string[] {
+  function secretsIn(exchanges: Exchange[], origin: string): string[] {
     const asked = [...new Set(exchanges.map(({ url }) => decoded(url.split("?")[0]!)))];
-    return jobSecrets(process.env, deps.secrets().filter((value) => !(signedInWith.has(value) && asked.some((address) => address.includes(decoded(value))))));
+    const isAddress = (value: string) => new URL(origin).host === value || asked.some((address) => address.startsWith(value) || address.startsWith(origin + value));
+    return [...jobsOwn(), ...[...signedInWith].filter((value) => !isAddress(decoded(value)))];
   }
 
-  /** Names in a masked copy of what a run recorded the roles whose sign-in each request was sent with. */
-  async function nameRoles(copy: string, exchanges: Exchange[], origin: string): Promise<void> {
+  /**
+   * Says in a masked copy of what a run recorded what Peeps needs to know of each
+   * request: the roles whose sign-in it was sent with, and its path, where an id
+   * a page also keeps was masked.
+   */
+  async function nameRequests(copy: string, exchanges: Exchange[], origin: string): Promise<void> {
     const files = await readdir(path.dirname(await stateOf("any"))).catch(() => []);
     const signIns = await Promise.all(
       files.map(async (file) => {
@@ -136,9 +143,14 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
       }),
     );
     const masked = JSON.parse(await readFile(copy, "utf8")) as Exchange[];
-    masked.forEach(({ requestHeaders }, i) => {
-      const { cookie } = exchanges[i]!.requestHeaders;
-      if (cookie) requestHeaders.cookie = [requestHeaders.cookie, ...rolesOf(cookie, signIns).map((role) => `${SIGNED_IN_AS}=${role}`)].join("; ");
+    // The masker leaves a shorter one in a path, where it is a word like any other.
+    const own = jobsOwn().filter((secret) => secret.length >= 8);
+    masked.forEach((copied, i) => {
+      const { url, requestHeaders: { cookie } } = exchanges[i]!;
+      const [address, ...query] = copied.url.split("?");
+      const asked = url.split("?")[0]!;
+      if (asked !== address && !own.some((secret) => decoded(asked).includes(secret))) copied.url = [asked, ...query].join("?");
+      if (cookie) copied.requestHeaders.cookie = [copied.requestHeaders.cookie, ...rolesOf(cookie, signIns).map((role) => `${SIGNED_IN_AS}=${role}`)].join("; ");
     });
     await rm(copy);
     await keep(copy, JSON.stringify(masked));
@@ -164,18 +176,18 @@ export function createCampaignTools(env: RunnerEnv, deps: CampaignDeps): Campaig
     const archive = path.join(dir, "report.tar.gz");
     const names = [...(report === null ? [] : ["report.json"]), "exchanges.json", "waits.json", ...traces];
     const exchanges = JSON.parse(await readFile(path.join(dir, "exchanges.json"), "utf8")) as Exchange[];
-    const secrets = secretsIn(exchanges);
+    const secrets = secretsIn(exchanges, origin);
     const masked = secrets.length === 0 ? dir : path.join(dir, "masked");
     if (masked !== dir) {
       const whole = path.join(dir, "whole");
-      for (const name of names) {
-        await mkdir(path.dirname(path.join(whole, name)), { recursive: true, mode: 0o700 });
-        await link(path.join(dir, name), path.join(whole, name));
-      }
       try {
+        for (const name of names) {
+          await mkdir(path.dirname(path.join(whole, name)), { recursive: true, mode: 0o700 });
+          await link(path.join(dir, name), path.join(whole, name));
+        }
         const done = await maskInto({ dir: whole, to: masked, spec: path.join(dir, "secrets.json"), secrets }, { budgetMs: MASK_MS, signal: stopping.signal });
         if (!done) return notSent("its secrets could not be masked");
-        await nameRoles(path.join(masked, "exchanges.json"), exchanges, origin);
+        await nameRequests(path.join(masked, "exchanges.json"), exchanges, origin);
       } catch {
         return notSent("what it recorded could not be masked");
       }
