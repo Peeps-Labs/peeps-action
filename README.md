@@ -619,7 +619,8 @@ uploaded: none, when it could not start. The job's result stays as it was. When
 the job has a secret, a file over 256 MiB is left out, and so is one a secret
 can't be removed from. In a trace, a HAR file or Playwright's HTML report, a
 single response or text that can't be checked, such as a very complex script, is
-emptied or replaced by a note that says so, and the rest of the file is kept.
+emptied or replaced by a note that says so, and the rest of the file is kept. A
+HAR file with an address, a name or an id that can't be checked is left out.
 
 ## Modes
 
