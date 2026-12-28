@@ -91,6 +91,31 @@ test("masking that runs out of time says so and leaves nothing unmasked to uploa
   }
 });
 
+/** A masker of our own in place of the real one: a shell script, given the same arguments. */
+async function standIn(t: TestContext, root: string, script: string) {
+  const { execPath } = process;
+  const file = path.join(root, "masker.sh");
+  await writeFile(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  process.execPath = file;
+  t.after(() => { process.execPath = execPath; });
+  t.mock.method(console, "log", () => {});
+}
+
+test("a masker out of time can still say which files it did not get to", async (t) => {
+  const { root, dir } = await report(t);
+  await standIn(t, root, `mkdir -p "$4"; trap 'echo late > "$4/left-out"; exit 1' TERM; while :; do sleep 0.1; done`);
+  const masked = await maskedCopy(dir, [], 2_000);
+  assert.equal(await readFile(path.join(masked, "left-out"), "utf8"), "late\n");
+});
+
+test("a masker that does not stop when asked is killed", async (t) => {
+  const { root, dir } = await report(t);
+  await standIn(t, root, `trap '' TERM; while :; do sleep 0.1; done`);
+  const startedAt = Date.now();
+  await maskedCopy(dir, [], 500);
+  assert.ok(Date.now() - startedAt < 20_000);
+});
+
 test("a masker that can't start keeps nothing waiting", async (t) => {
   const { dir } = await report(t);
   t.mock.method(console, "log", () => {});

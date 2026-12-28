@@ -6308,6 +6308,7 @@ function runCapture(cmd, args, cwd, timeoutMs, extraEnv = {}) {
 // src/mask-artifacts.ts
 var MASKER = import_node_path23.default.join(__dirname, "..", "vendor", "artifact-scrubber.mjs");
 var MASK_BUDGET_MS = 5 * 6e4;
+var STOP_GRACE_MS = 5e3;
 var SECRET_NAME = /TOKEN|SECRET|PASSW(OR)?D|API_?KEY|PRIVATE|CREDENTIAL|COOKIE|SESSION|_KEY$|^KEY$/i;
 var NOT_SECRET = /* @__PURE__ */ new Set(["PEEPS_SESSION_ID", "INPUT_SESSION-ID"]);
 var MIN_NAMED_LENGTH = 8;
@@ -6332,7 +6333,10 @@ async function maskInto({ dir, to, spec, secrets }, { budgetMs = MASK_BUDGET_MS,
     code = await new Promise((resolve) => {
       const env = { ...process.env, NODE_OPTIONS: "" };
       child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, to], { stdio: "ignore", env });
-      deadline = setTimeout(kill, budgetMs);
+      deadline = setTimeout(() => {
+        child?.kill("SIGTERM");
+        deadline = setTimeout(kill, STOP_GRACE_MS);
+      }, budgetMs);
       child.on("error", () => resolve(null));
       child.on("close", resolve);
     });

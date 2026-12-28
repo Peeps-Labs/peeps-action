@@ -617,10 +617,11 @@ and output sent with each test's result. The files on the runner are untouched. 
 the masking fails, the job logs a warning and only the files it masked are
 uploaded: none, when it could not start. The job's result stays as it was. When
 the job has a secret, a file over 256 MiB is left out, and so is one a secret
-can't be removed from. In a trace, a HAR file or Playwright's HTML report, a
-single response or text that can't be checked, such as a very complex script, is
-emptied or replaced by a note that says so, and the rest of the file is kept. A
-HAR file with an address, a name or an id that can't be checked is left out.
+can't be removed from, or one the runner's disk has no room to copy. In a trace,
+a HAR file or Playwright's HTML report, a single response or text that can't be
+checked, such as a very complex script, is emptied or replaced by a note that
+says so, and the rest of the file is kept. A HAR file with an address, a name or
+an id that can't be checked is left out.
 
 ## Modes
 
@@ -877,7 +878,10 @@ access token Peeps was given (Maintainer).
   longer costs the whole trace, HAR file or HTML report. That part alone is
   emptied or replaced by a note, and the rest is uploaded. An address, a name or
   an id in a HAR file that can't be checked still leaves the file out.
-- Masking a large run's files takes less time.
+- When a report's file can't be uploaded, the test's page in Peeps says which one
+  and why.
+- Masking a large run's files takes less time, and leaves files out rather than
+  fill the runner's disk.
 
 ## 1.21.1
 
