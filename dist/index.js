@@ -546,10 +546,10 @@ function withProjectLinks(list2, file) {
   } catch {
     hooks = {};
   }
-  const byName = new Map(links.map((link) => [link.name, link]));
+  const byName = new Map(links.map((link2) => [link2.name, link2]));
   const projects = (list2.config.projects ?? []).map((project) => {
-    const link = byName.get(project.name);
-    return link ? { ...project, dependencies: link.dependencies ?? [], ...link.teardown ? { teardown: link.teardown } : {}, ...link.use ? { use: link.use } : {} } : project;
+    const link2 = byName.get(project.name);
+    return link2 ? { ...project, dependencies: link2.dependencies ?? [], ...link2.teardown ? { teardown: link2.teardown } : {}, ...link2.use ? { use: link2.use } : {} } : project;
   });
   return { ...list2, config: { ...list2.config, projects, ...hooks.setups && hooks.teardowns ? { globalSetups: hooks.setups, globalTeardowns: hooks.teardowns } : {} } };
 }
@@ -972,7 +972,7 @@ var import_node_zlib2 = require("node:zlib");
 var import_node_path8 = __toESM(require("node:path"));
 
 // src/version.ts
-var ACTION_VERSION = "1.21.0";
+var ACTION_VERSION = "1.21.1";
 
 // src/evidence/server/bound-types.ts
 var ROUTE_FLAGS = ["opaque_dispatch", "prerendered", "unplaced"];
@@ -6319,38 +6319,47 @@ function jobSecrets(env, shared = []) {
     ])
   ];
 }
-async function maskedCopy(dir, shared = [], budgetMs = MASK_BUDGET_MS) {
-  const secrets = jobSecrets(process.env, shared);
-  if (secrets.length === 0 || !(0, import_node_fs11.existsSync)(dir)) return dir;
-  const scratch = import_node_path23.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os8.tmpdir)(), `peeps-masked-${(0, import_node_crypto11.randomUUID)()}`);
-  const spec = import_node_path23.default.join(scratch, "secrets.json");
-  const masked = import_node_path23.default.join(scratch, "files");
+async function maskInto({ dir, to, spec, secrets }, { budgetMs = MASK_BUDGET_MS, signal } = {}) {
   let code = null;
   let child;
   let deadline;
-  process.once("exit", () => {
-    child?.kill("SIGKILL");
-    try {
-      (0, import_node_fs11.rmSync)(scratch, { recursive: true, force: true });
-    } catch {
-    }
-  });
+  const kill = () => void child?.kill("SIGKILL");
+  process.once("exit", kill);
+  signal?.addEventListener("abort", kill);
   try {
-    await (0, import_promises15.mkdir)(scratch, { mode: 448 });
     await (0, import_promises15.writeFile)(spec, JSON.stringify({ headers: [], baseUrls: [], secrets }), { mode: 384 });
+    signal?.throwIfAborted();
     code = await new Promise((resolve) => {
       const env = { ...process.env, NODE_OPTIONS: "" };
-      child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env });
-      deadline = setTimeout(() => child?.kill("SIGKILL"), budgetMs);
+      child = (0, import_node_child_process8.spawn)(process.execPath, [MASKER, spec, dir, to], { stdio: "ignore", env });
+      deadline = setTimeout(kill, budgetMs);
       child.on("error", () => resolve(null));
       child.on("close", resolve);
     });
   } catch {
   }
   clearTimeout(deadline);
+  process.off("exit", kill);
+  signal?.removeEventListener("abort", kill);
   await (0, import_promises15.rm)(spec, { force: true }).catch(() => {
   });
-  if (code !== 0) console.log("::warning::Peeps could not mask the job's secrets in all of the run's files, so some of them are not uploaded.");
+  return code === 0;
+}
+async function maskedCopy(dir, shared = [], budgetMs = MASK_BUDGET_MS) {
+  const secrets = jobSecrets(process.env, shared);
+  if (secrets.length === 0 || !(0, import_node_fs11.existsSync)(dir)) return dir;
+  const scratch = import_node_path23.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os8.tmpdir)(), `peeps-masked-${(0, import_node_crypto11.randomUUID)()}`);
+  const masked = import_node_path23.default.join(scratch, "files");
+  await (0, import_promises15.mkdir)(scratch, { mode: 448 }).catch(() => {
+  });
+  const done = maskInto({ dir, to: masked, spec: import_node_path23.default.join(scratch, "secrets.json"), secrets }, { budgetMs });
+  process.once("exit", () => {
+    try {
+      (0, import_node_fs11.rmSync)(scratch, { recursive: true, force: true });
+    } catch {
+    }
+  });
+  if (!await done) console.log("::warning::Peeps could not mask the job's secrets in all of the run's files, so some of them are not uploaded.");
   return masked;
 }
 
@@ -8373,14 +8382,14 @@ function textsIn(value) {
   return [value];
 }
 var mayLetIn = (min) => (text4) => text4.length >= min && !/\s/.test(text4) && !/^[^@]+@[^@]+$/.test(text4);
+function decoded2(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 function secretsOf(state) {
-  const decoded2 = (value) => {
-    try {
-      return decodeURIComponent(value);
-    } catch {
-      return value;
-    }
-  };
   const cookies = state.cookies.flatMap(({ value }) => [value, ...textsIn(decoded2(value))]).filter(mayLetIn(8));
   const stored = state.origins.flatMap(({ origin: _name, localStorage, ...rest }) => [
     ...localStorage.flatMap(({ value }) => textsIn(value)),
@@ -8396,16 +8405,24 @@ function cookieHeader(state, origin2, now = Date.now()) {
     (c) => (c.domain.startsWith(".") ? `.${hostname}`.endsWith(c.domain) : c.domain === hostname) && c.path === "/" && (!c.secure || protocol === "https:" || local) && (c.expires === void 0 || c.expires <= 0 || c.expires * 1e3 > now)
   ).map((c) => `${c.name}=${c.value}`).join("; ");
 }
+var SIGNED_IN_AS = "peeps-signed-in-as";
+function rolesOf(header, signIns) {
+  const sent = header.split(/;\s*/);
+  return signIns.filter(({ cookies }) => cookies !== "" && cookies.split("; ").every((cookie) => sent.includes(cookie))).map(({ role: role2 }) => role2);
+}
 
 // src/campaign/tools.ts
 var ANSWER_MAX_BYTES = 240 * 1024;
 var REPORT_MAX_BYTES = 100 * 1024 * 1024;
+var MASK_MS = 6e4;
+var PACK_MS = 6e4;
 var UPLOAD_MS = 2 * 6e4;
 var SIGN_IN_MS = 5 * 6e4;
 var MAX_STATE_BYTES = 1024 * 1024;
 function createCampaignTools(env, deps) {
   const stopping = new AbortController();
   const running = /* @__PURE__ */ new Set();
+  const signedInWith = /* @__PURE__ */ new Set();
   let home = null;
   const privateFolder = () => home ??= (0, import_promises22.mkdtemp)(import_node_path28.default.join(process.env.RUNNER_TEMP ?? (0, import_node_os11.tmpdir)(), "peeps-campaign-")).then((dir) => (0, import_promises22.realpath)(dir));
   const keep = (file, text4) => (0, import_promises22.writeFile)(file, text4, { mode: 384 });
@@ -8443,7 +8460,27 @@ function createCampaignTools(env, deps) {
       allowed: await cookiesOf2(edge.allowed, app.origin)
     };
   }
-  async function sendReport(dir, address) {
+  function secretsIn(exchanges) {
+    const asked = [...new Set(exchanges.map(({ url }) => decoded2(url.split("?")[0])))];
+    return jobSecrets(process.env, deps.secrets().filter((value) => !(signedInWith.has(value) && asked.some((address) => address.includes(decoded2(value))))));
+  }
+  async function nameRoles(copy, exchanges, origin2) {
+    const files = await (0, import_promises22.readdir)(import_node_path28.default.dirname(await stateOf("any"))).catch(() => []);
+    const signIns = await Promise.all(
+      files.map(async (file) => {
+        const role2 = import_node_path28.default.basename(file, ".json");
+        return { role: role2, cookies: cookieHeader(JSON.parse(await (0, import_promises22.readFile)(await stateOf(role2), "utf8")), origin2) };
+      })
+    );
+    const masked = JSON.parse(await (0, import_promises22.readFile)(copy, "utf8"));
+    masked.forEach(({ requestHeaders }, i) => {
+      const { cookie } = exchanges[i].requestHeaders;
+      if (cookie) requestHeaders.cookie = [requestHeaders.cookie, ...rolesOf(cookie, signIns).map((role2) => `${SIGNED_IN_AS}=${role2}`)].join("; ");
+    });
+    await (0, import_promises22.rm)(copy);
+    await keep(copy, JSON.stringify(masked));
+  }
+  async function sendReport(dir, address, origin2) {
     const notSent = (why) => {
       console.log(`[peeps] the campaign run's report was not sent: ${why}`);
       return null;
@@ -8453,8 +8490,25 @@ function createCampaignTools(env, deps) {
     const traces = (await (0, import_promises22.readdir)(import_node_path28.default.join(dir, "test-results"), { recursive: true }).catch(() => [])).filter((file) => import_node_path28.default.basename(file) === "trace.zip").map((file) => import_node_path28.default.join("test-results", file));
     const archive = import_node_path28.default.join(dir, "report.tar.gz");
     const names = [...report === null ? [] : ["report.json"], "exchanges.json", "waits.json", ...traces];
+    const exchanges = JSON.parse(await (0, import_promises22.readFile)(import_node_path28.default.join(dir, "exchanges.json"), "utf8"));
+    const secrets = secretsIn(exchanges);
+    const masked = secrets.length === 0 ? dir : import_node_path28.default.join(dir, "masked");
+    if (masked !== dir) {
+      const whole3 = import_node_path28.default.join(dir, "whole");
+      for (const name of names) {
+        await (0, import_promises22.mkdir)(import_node_path28.default.dirname(import_node_path28.default.join(whole3, name)), { recursive: true, mode: 448 });
+        await (0, import_promises22.link)(import_node_path28.default.join(dir, name), import_node_path28.default.join(whole3, name));
+      }
+      try {
+        const done = await maskInto({ dir: whole3, to: masked, spec: import_node_path28.default.join(dir, "secrets.json"), secrets }, { budgetMs: MASK_MS, signal: stopping.signal });
+        if (!done) return notSent("its secrets could not be masked");
+        await nameRoles(import_node_path28.default.join(masked, "exchanges.json"), exchanges, origin2);
+      } catch {
+        return notSent("what it recorded could not be masked");
+      }
+    }
     try {
-      await (0, import_node_util6.promisify)(import_node_child_process12.execFile)("tar", ["-czf", archive, "-C", dir, "--", ...names], { timeout: UPLOAD_MS, signal: stopping.signal });
+      await (0, import_node_util6.promisify)(import_node_child_process12.execFile)("tar", ["-czf", archive, "-C", masked, "--", ...names], { timeout: PACK_MS, signal: stopping.signal });
     } catch {
       return notSent("it could not be packed");
     }
@@ -8563,7 +8617,7 @@ function createCampaignTools(env, deps) {
         refusedHosts: seen.refusedHosts.map(deps.redact),
         refusedRequests: masked(seen.refusedRequests),
         slow: waits.filter(({ from, to }) => to - from > app.answerWithinMs).map((wait) => ({ ...wait, what: deps.redact(wait.what) })),
-        report: call.token === void 0 ? null : await sendReport(dir, call.token)
+        report: call.token === void 0 ? null : await sendReport(dir, call.token, app.origin)
       });
     } finally {
       for (const name of await (0, import_promises22.readdir)(dir)) if (name !== "exchanges.json") await (0, import_promises22.rm)(import_node_path28.default.join(dir, name), { recursive: true, force: true });
@@ -8592,7 +8646,11 @@ function createCampaignTools(env, deps) {
         const file = import_node_path28.default.join(out, `${role2}.json`);
         const info = await (0, import_promises22.lstat)(file).catch(() => null);
         const state = info?.isFile() && info.size <= MAX_STATE_BYTES ? parseStorageState(await (0, import_promises22.readFile)(file, "utf8")) : null;
-        if (state) deps.addSecrets(secretsOf(state));
+        if (state) {
+          const values = secretsOf(state);
+          for (const value of values) signedInWith.add(value);
+          deps.addSecrets(values);
+        }
         made.push({ role: role2, state: state && JSON.stringify(state), why: info ? `it wrote no Playwright storageState for this role, or one over ${MAX_STATE_BYTES / 1024} KB` : "it wrote no file for this role" });
       }
       const ending = ended === "out of time" ? `it did not finish in ${SIGN_IN_MS / 6e4} minutes` : `it ended with ${code ?? "no exit code"}`;
@@ -9385,6 +9443,7 @@ async function runAgent(env, peeps, options = {}) {
         jobRedact = makeRedactor(process.env, secrets);
         server.addSecrets(values);
       },
+      secrets: () => secrets,
       hookAt: server.hookAt,
       testEnv: () => testVars
     });

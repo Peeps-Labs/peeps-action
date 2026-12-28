@@ -19,6 +19,8 @@ export async function listen(t: Pick<TestContext, "after">, server: Server): Pro
 
 export const OWNER_COOKIE = "session=owner-session-4f1c9e";
 export const GUEST_COOKIE = "session=guest-session-77ab02";
+/** What the app's pages keep beside a sign-in, as long as a token and no secret. */
+export const LAST_TEAM = "0b6f2f0e-1111-4c1c-9a3f-0a1b2c3d4e5f";
 
 const PAGE = `<!doctype html><h1>Notes</h1><p id="count"></p><button>Add</button><p id="said"></p><script>
 const count = async () => { document.querySelector("#count").textContent = "Notes: " + (await (await fetch("/api/notes")).json()).length; };
@@ -131,8 +133,8 @@ for (const role of roles) {
   if (role === "odd") writeFileSync(out + "/odd.json", '{"cookies":"nonsense"}');
   if (!sessions[role]) { console.error("no account for " + role + " beside " + sessions.owner.split("=")[1]); process.exitCode = 3; continue; }
   writeFileSync(out + "/" + role + ".json", JSON.stringify({
-    cookies: [cookie(sessions[role]), { ...cookie("other=for-someone-else"), domain: "id.example.com" }],
-    origins: [{ origin, localStorage: [{ name: "auth", value: JSON.stringify({ token: "stored-token-" + role, ready: true }) }, { name: "seen", value: "true" }] }],
+    cookies: [cookie(sessions[role]), { ...cookie("back-to=" + encodeURIComponent(origin)), path: "/auth" }, { ...cookie("other=for-someone-else"), domain: "id.example.com" }],
+    origins: [{ origin, localStorage: [{ name: "auth", value: JSON.stringify({ token: "stored-token-" + role, ready: true }) }, { name: "seen", value: "true" }, { name: "last-team", value: ${JSON.stringify(LAST_TEAM)} }] }],
   }));
 }
 `;

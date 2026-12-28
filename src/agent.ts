@@ -89,6 +89,7 @@ export async function runAgent(env: RunnerEnv, peeps: PeepsClient, options: Agen
         jobRedact = makeRedactor(process.env, secrets);
         server.addSecrets(values);
       },
+      secrets: () => secrets,
       hookAt: server.hookAt,
       testEnv: () => testVars,
     });

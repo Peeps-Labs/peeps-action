@@ -17,7 +17,7 @@ import type { Exchange } from "../src/campaign/edge/exchange";
 import type { CampaignRunAnswer, CampaignRunCall, CampaignSignInsAnswer } from "../src/campaign/edge/wire";
 import { createCampaignTools, type CampaignDeps } from "../src/campaign/tools";
 import { createToolServer, makeRedactor } from "../src/tools";
-import { changes, GUEST_COOKIE, listen, notesApp, notesRepository, OWNER_COOKIE, processesOf } from "./support/campaign-job";
+import { changes, GUEST_COOKIE, LAST_TEAM, listen, notesApp, notesRepository, OWNER_COOKIE, processesOf } from "./support/campaign-job";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 const file = { after: (fn: () => Promise<unknown>) => void cleanups.unshift(fn) } as never;
@@ -39,6 +39,7 @@ const job = (async () => {
     redact: (text) => makeRedactor(process.env, secrets)(text),
     redactSource: server.redactSource,
     addSecrets: (values) => void secrets.push(...values),
+    secrets: () => secrets,
     hookAt: server.hookAt,
     testEnv: () => ({ BASE_URL: app.origin }),
     fetch: async (url, init) => {
@@ -357,6 +358,85 @@ test("the script runs as committed, and not at all once .peeps/ was changed", as
 });
 
 // ---------------------------------------------------------------- what stays private
+
+/** Every file in a folder, with what each archive among them holds, as one text. */
+async function allText(dir: string): Promise<string> {
+  let all = "";
+  for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    if (!entry.isFile()) continue;
+    all += file.endsWith(".zip") ? execFileSync("unzip", ["-p", file], { encoding: "latin1", maxBuffer: 1 << 28 }) : await readFile(file, "latin1");
+  }
+  return all;
+}
+
+test("a report leaves the job without its sign-ins, passwords and keys, and a later run still answers with what was recorded", async (t) => {
+  const { run, uploads, temp, deps } = await job;
+  await signIns(["owner", "guest"]);
+  process.env.E2E_USER_PASSWORD = "made-up-pass/word";
+  // A password that is also a role's name takes nothing from that name.
+  const { secrets } = deps;
+  deps.secrets = () => [...secrets(), "guest"];
+  t.after(() => {
+    delete process.env.E2E_USER_PASSWORD;
+    deps.secrets = secrets;
+  });
+  const overlay = {
+    file: "e2e/tests/secret.spec.ts",
+    text: `import { test, expect } from "@playwright/test";
+test("sends what must stay here", async ({ page, context }) => {
+  await context.addCookies([{ name: "session", value: ${JSON.stringify(GUEST_COOKIE.split("=")[1])}, url: process.env.BASE_URL }]);
+  await page.goto("/plans");
+  await page.goto("/teams/${LAST_TEAM}");
+  const send = (body) => page.evaluate((body) => fetch("/api/notes", { method: "POST", body }).then((r) => r.status), body);
+  expect(await send(JSON.stringify({ text: process.env.E2E_USER_PASSWORD }))).toBe(200);
+  expect(await send("stored-token-guest")).toBe(200);
+  expect(await send(new URLSearchParams({ text: process.env.E2E_USER_PASSWORD }).toString())).toBe(200);
+});
+`,
+  };
+  const before = uploads.length;
+  const answer = await run("secret", { ...report, runId: "secret", overlay });
+  assert.deepEqual([answer.error, answer.results.map((r) => [r.passed, r.failure])], [null, [[true, null]]]);
+  const { body } = uploads[before]!;
+  assert.deepEqual(answer.report, { bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") });
+
+  const unpacked = path.join(temp, "secret-report");
+  await mkdir(unpacked);
+  await writeFile(path.join(temp, "secret.tar.gz"), body);
+  execFileSync("tar", ["-xzf", path.join(temp, "secret.tar.gz"), "-C", unpacked]);
+  const sent = await allText(unpacked);
+  assert.match(sent, /sends what must stay here/);
+  assert.ok(sent.includes(Buffer.from("••••••••").toString("latin1")), "what was masked shows as masked");
+  for (const secret of [GUEST_COOKIE.split("=")[1]!, "stored-token-guest", "made-up-pass"]) assert.equal(sent.includes(secret), false, secret);
+
+  // The places Peeps breaks a run at are the same ones, and what is kept here for that is whole.
+  const exchanges = JSON.parse(await readFile(path.join(unpacked, "exchanges.json"), "utf8")) as Exchange[];
+  const [home] = (await readdir(temp)).filter((name) => name.startsWith("peeps-campaign-"));
+  const runDir = path.join(temp, home!, "runs/secret");
+  const kept = JSON.parse(await readFile(path.join(runDir, "exchanges.json"), "utf8")) as Exchange[];
+  assert.deepEqual(exchanges.map((e) => [e.at, e.method, e.url, e.status]), kept.map((e) => [e.at, e.method, e.url, e.status]));
+  assert.ok(JSON.stringify(kept).includes(GUEST_COOKIE));
+  // Nor is it lost who asked: the role is named beside what was masked.
+  assert.deepEqual([...new Set(exchanges.map((e) => e.requestHeaders.cookie))], ["session=••••••••; peeps-signed-in-as=guest"]);
+  assert.deepEqual(await readdir(runDir), ["exchanges.json"]);
+});
+
+test("a report whose secrets can't be masked stays in the job", async (t) => {
+  const { run, uploads } = await job;
+  process.env.E2E_USER_PASSWORD = "made-up-pass/word";
+  const { execPath } = process;
+  t.after(() => {
+    delete process.env.E2E_USER_PASSWORD;
+    process.execPath = execPath;
+  });
+  const log = t.mock.method(console, "log", () => {});
+  process.execPath = "/no/such/node";
+  const sent = uploads.length;
+  const answer = await run("add", report);
+  assert.deepEqual([answer.report, answer.results[0]!.passed, uploads.length], [null, true, sent]);
+  assert.match(log.mock.calls.map((c) => String(c.arguments[0])).join("\n"), /report was not sent: its secrets could not be masked/);
+});
 
 test("a report that can't be sent is null, and the log says why without the address", async (t) => {
   const { run, answerUploads, deps, uploads } = await job;

@@ -58,7 +58,7 @@ This is more than "test results". Concretely:
 | The runner's name and whether GitHub or your team hosts it (`RUNNER_NAME`, `RUNNER_ENVIRONMENT`), shown masked on the batch page | all modes, GitHub Actions |
 | The sha actually checked out (`git rev-parse HEAD`), and this action's version | `agent` |
 | Tool results in an agent session: file contents, diffs, test output (for a failed Playwright test, its `error-context.md`, which holds the page's accessibility snapshot at the failure: up to 16 KB each and 128 KB per run, masked like every result. It is read only when it is a regular file, not a symlink, named `error-context.md`, inside the workspace or a Playwright project's output directory. Those checks stop a mistaken attachment, not a hostile spec: the output directory comes from the Playwright config, which an agent can edit, and a hard link passes them; for a failed Appium test, its page source), and the sha256 of each changed file's contents (files up to 5 MB; symlinks are never followed) | `agent` |
-| In a coverage campaign only (`PEEPS_CAMPAIGN=1`): sign-ins your own script made, and reports of runs with traces and recorded requests, both unmasked (see "Coverage campaigns") | `agent` |
+| In a coverage campaign only (`PEEPS_CAMPAIGN=1`): sign-ins your own script made, unmasked, and reports of runs with traces and recorded requests, with the job's secrets and those sign-ins masked (see "Coverage campaigns") | `agent` |
 | Appium, only when the project's **Record video** setting is on in Peeps: a **screen recording of every planned test, pass or fail**, from its first `beforeEach` to its end, and for a failed test up to 8 still frames from the end of it | `report`, `run` |
 | Appium, only with `device-tools: true`: what the device tools read from the app under test, when Peeps' agent calls them: **page source** of the screen (native hierarchy XML, or a WebView's HTML), element texts and positions, context names, **device logs** (logcat or syslog), and **screenshots** | `agent` |
 
@@ -289,7 +289,10 @@ What leaves the runner, only to Peeps and only when it asks:
   they are live sessions of the accounts it signs in as, so use test accounts;
 - a report of a run, sent to a signed https address Peeps gives: Playwright's
   JSON report and traces, and every request the run sent the app with its answer.
-  **It is not masked** and holds cookies and page content. 100 MB at the most.
+  The job's secrets and the values of the sign-ins are masked in it, and a request
+  sent with one names its role instead (see "Secrets in a run's files" in the
+  README). It still holds page content, and a session a test opened itself. When
+  masking fails it is not sent. 100 MB at the most.
 
 On the runner, the sign-ins and the recorded requests are kept in a temporary
 folder only the job's user can read, and deleted when the session ends or the

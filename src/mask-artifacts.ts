@@ -48,6 +48,44 @@ export function jobSecrets(env: NodeJS.ProcessEnv, shared: ReadonlyArray<string>
 }
 
 /**
+ * Writes a copy of `dir` at `to` with `secrets` masked, and says whether all of
+ * it is there: when not, `to` holds only what was masked. `spec` is where the
+ * values are for as long as that takes. Nothing here throws.
+ */
+export async function maskInto(
+  { dir, to, spec, secrets }: { dir: string; to: string; spec: string; secrets: string[] },
+  { budgetMs = MASK_BUDGET_MS, signal }: { budgetMs?: number; signal?: AbortSignal } = {},
+): Promise<boolean> {
+  let code: number | null = null;
+  let child: ChildProcess | undefined;
+  let deadline: NodeJS.Timeout | undefined;
+  const kill = () => void child?.kill("SIGKILL");
+  process.once("exit", kill);
+  signal?.addEventListener("abort", kill);
+  try {
+    await writeFile(spec, JSON.stringify({ headers: [], baseUrls: [], secrets }), { mode: 0o600 });
+    signal?.throwIfAborted();
+    code = await new Promise<number | null>((resolve) => {
+      // The job's NODE_OPTIONS are for its tests: a loader there could break this.
+      const env = { ...process.env, NODE_OPTIONS: "" };
+      child = spawn(process.execPath, [MASKER, spec, dir, to], { stdio: "ignore", env });
+      // Not spawn's own `timeout`: when the masker can't start, Node leaves that
+      // timer running, and the action would wait it out before it ends.
+      deadline = setTimeout(kill, budgetMs);
+      child.on("error", () => resolve(null));
+      child.on("close", resolve);
+    });
+  } catch {
+    // No room for the copy, most likely: the caller says so, like any other failure.
+  }
+  clearTimeout(deadline);
+  process.off("exit", kill);
+  signal?.removeEventListener("abort", kill);
+  await rm(spec, { force: true }).catch(() => {});
+  return code === 0;
+}
+
+/**
  * The folder to upload `dir` from: itself when the job has no secret,
  * else a masked copy. When masking fails, the copy holds only what was masked,
  * so a file can be missing from what Peeps gets but never unmasked. Like the
@@ -58,37 +96,17 @@ export async function maskedCopy(dir: string, shared: ReadonlyArray<string> = []
   const secrets = jobSecrets(process.env, shared);
   if (secrets.length === 0 || !existsSync(dir)) return dir;
   const scratch = path.join(process.env.RUNNER_TEMP ?? tmpdir(), `peeps-masked-${randomUUID()}`);
-  const spec = path.join(scratch, "secrets.json");
   const masked = path.join(scratch, "files");
-  let code: number | null = null;
-  let child: ChildProcess | undefined;
-  let deadline: NodeJS.Timeout | undefined;
+  await mkdir(scratch, { mode: 0o700 }).catch(() => {});
+  const done = maskInto({ dir, to: masked, spec: path.join(scratch, "secrets.json"), secrets }, { budgetMs });
+  // After the masker's own, which stops it first.
   process.once("exit", () => {
-    child?.kill("SIGKILL");
     try {
       rmSync(scratch, { recursive: true, force: true });
     } catch {
       // Best effort: a folder that can't be removed fails nothing.
     }
   });
-  try {
-    await mkdir(scratch, { mode: 0o700 });
-    await writeFile(spec, JSON.stringify({ headers: [], baseUrls: [], secrets }), { mode: 0o600 });
-    code = await new Promise<number | null>((resolve) => {
-      // The job's NODE_OPTIONS are for its tests: a loader there could break this.
-      const env = { ...process.env, NODE_OPTIONS: "" };
-      child = spawn(process.execPath, [MASKER, spec, dir, masked], { stdio: "ignore", env });
-      // Not spawn's own `timeout`: when the masker can't start, Node leaves that
-      // timer running, and the action would wait it out before it ends.
-      deadline = setTimeout(() => child?.kill("SIGKILL"), budgetMs);
-      child.on("error", () => resolve(null));
-      child.on("close", resolve);
-    });
-  } catch {
-    // No room for the copy, most likely: said below, like any other failure.
-  }
-  clearTimeout(deadline);
-  await rm(spec, { force: true }).catch(() => {});
-  if (code !== 0) console.log("::warning::Peeps could not mask the job's secrets in all of the run's files, so some of them are not uploaded.");
+  if (!(await done)) console.log("::warning::Peeps could not mask the job's secrets in all of the run's files, so some of them are not uploaded.");
   return masked;
 }

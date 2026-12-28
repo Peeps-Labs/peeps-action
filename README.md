@@ -862,6 +862,13 @@ Peeps starts pipelines with variables, so the project's **minimum role to use
 pipeline variables** (Settings → CI/CD → Variables) must allow the role of the
 access token Peeps was given (Maintainer).
 
+## 1.21.1
+
+- In a coverage campaign, the report of a run is masked before it is sent: the
+  passwords and API keys Peeps sent the job, the job's own variables named like a
+  credential, and what the campaign's sign-ins hold. A report that can't be masked
+  is not sent. Other modes are unchanged.
+
 ## 1.21.0
 
 - Secrets are masked in a run's files before they are uploaded, in `report`,
